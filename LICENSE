@@ -1,0 +1,31 @@
+Axon Forge
+
+Copyright (c) 2026 Axon Forge Contributors
+All rights reserved.
+
+License (MIT)
+------------------------------------------------------------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+Third Party Content
+------------------------------------------------------------------------------------------
+Axon Forge bundles and interacts with open-source libraries, local runtimes, and
+developer tools distributed under their respective open-source licenses (such
+as MIT, Apache-2.0, BSD, and ISC). Please review each component's notice for
+applicable terms.
+
+Disclaimer
+------------------------------------------------------------------------------------------
+THIS SOFTWARE IS DISTRIBUTED "AS-IS" WITHOUT ANY WARRANTIES, CONDITIONS AND
+REPRESENTATIONS WHETHER EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION THE
+IMPLIED WARRANTIES AND CONDITIONS OF MERCHANTABILITY, MERCHANTABILITY QUALITY,
+FITNESS FOR A PARTICULAR PURPOSE, DURABILITY, NON-INFRINGEMENT, PERFORMANCE AND
+THOSE ARISING BY STATUTE OR FROM CUSTOM OR USAGE OF TRADE OR COURSE OF DEALING.

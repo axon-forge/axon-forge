@@ -618,7 +618,8 @@ pub fn ensure_axiom_inspector_injected(proj_dir: &std::path::Path) {
                     || content.contains("(?:src/(?:app|pages|components|hooks|lib|utils|services|models)/")
                     || content.contains("rawText.match(/(?:")
                     || content.contains("styleEl.textContent = \\`")
-                    || content.contains("const rawText = (root !== document && root.textContent)");
+                    || content.contains("const rawText = (root !== document && root.textContent)")
+                    || content.contains(" as any)?.tagName");
                 if needs_upgrade {
                     let cleaned = strip_axiom_inspector_script(&content);
 
@@ -999,7 +1000,48 @@ pub fn ensure_directory_barrel_files(proj_dir: &std::path::Path) {
                     }
                 }
 
+                let is_reserved_js_kw = |s: &str| {
+                    matches!(
+                        s,
+                        "default"
+                            | "class"
+                            | "function"
+                            | "return"
+                            | "import"
+                            | "export"
+                            | "const"
+                            | "let"
+                            | "var"
+                            | "type"
+                            | "interface"
+                            | "enum"
+                            | "from"
+                            | "as"
+                            | "new"
+                            | "void"
+                            | "this"
+                            | "super"
+                            | "extends"
+                            | "implements"
+                            | "if"
+                            | "else"
+                            | "for"
+                            | "while"
+                            | "switch"
+                            | "case"
+                            | "break"
+                            | "continue"
+                            | "delete"
+                            | "typeof"
+                            | "in"
+                            | "instanceof"
+                    )
+                };
+
                 for sym in still_missing_syms {
+                    if is_reserved_js_kw(&sym) {
+                        continue;
+                    }
                     if !has_named_export_symbol(&repaired, &sym) && !stems.contains(&sym) {
                         let stub = if is_component_dir && sym.chars().next().map_or(false, |c| c.is_ascii_uppercase()) {
                             format!("export const {}: any = () => null;", sym)
@@ -1064,7 +1106,27 @@ pub fn ensure_directory_barrel_files(proj_dir: &std::path::Path) {
         // PascalCase in types/other -> safe type alias (`export type Foo = any;`)
         // camelCase / other -> safe stub hook or function (`export const useFoo: any = () => ({} as any);`)
         for sym in demanded_symbols {
-            if stems.contains(&sym) {
+            if stems.contains(&sym)
+                || matches!(
+                    sym.as_str(),
+                    "default"
+                        | "class"
+                        | "function"
+                        | "return"
+                        | "import"
+                        | "export"
+                        | "const"
+                        | "let"
+                        | "var"
+                        | "type"
+                        | "interface"
+                        | "enum"
+                        | "from"
+                        | "as"
+                        | "new"
+                        | "void"
+                )
+            {
                 continue;
             }
             let is_defined = combined_existing_content.contains(&format!("interface {}", sym))
@@ -1525,6 +1587,16 @@ pub fn reconcile_server_prisma_enum_usage(
 
     let mut out = content.to_string();
     let mut enums_to_import: Vec<String> = Vec::new();
+    let model_delegates: std::collections::HashSet<String> = contract
+        .get("models")
+        .and_then(|m| m.as_object())
+        .map(|models_map| {
+            models_map
+                .values()
+                .filter_map(|v| v.get("delegate").and_then(|d| d.as_str()).map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
 
     for enum_name in enums_obj.keys() {
         let esc = regex::escape(enum_name);
@@ -1535,16 +1607,63 @@ pub fn reconcile_server_prisma_enum_usage(
             }
         }
 
+        // Schema-driven guard: if the LLM mistakenly queried a Prisma `enum` as a DB delegate
+        // (`await prisma.<camelEnum>.findMany()` / `.create(...)`), rewrite to `Object.values(<EnumName>)`
+        // ONLY when no real Prisma `model` shares that delegate name.
+        let mut rewrote_enum_delegate = false;
+        let enum_delegate = {
+            let mut chars = enum_name.chars();
+            match chars.next() {
+                Some(first) => first.to_lowercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        };
+        if !enum_delegate.is_empty() && !model_delegates.contains(&enum_delegate) {
+            let esc_del = regex::escape(&enum_delegate);
+            if let Ok(re_enum_call) = regex::Regex::new(&format!(
+                r"(?:await\s+)?\bprisma\s*\.\s*{}\s*\.\s*(findMany|findFirst|findUnique|create|update|upsert|delete|count)\s*\(",
+                esc_del
+            )) {
+                for _ in 0..16 {
+                    let Some(cap) = re_enum_call.captures(&out) else {
+                        break;
+                    };
+                    let full_m = cap.get(0).unwrap();
+                    let method = cap.get(1).map_or("", |m| m.as_str());
+                    let open_paren = full_m.end() - 1;
+                    let Some(close_paren) = find_matching_paren_byte(&out, open_paren) else {
+                        break;
+                    };
+                    let replacement = match method {
+                        "findMany" => format!(
+                            "Object.values({}).map((name, idx) => ({{ id: String(idx + 1), name }}))",
+                            enum_name
+                        ),
+                        "count" => format!("Object.values({}).length", enum_name),
+                        "findFirst" | "findUnique" => {
+                            format!("({{ id: '1', name: Object.values({})[0] }} as any)", enum_name)
+                        }
+                        _ => format!(
+                            "({{ id: 'enum-' + Date.now(), name: Object.values({})[0] }} as any)",
+                            enum_name
+                        ),
+                    };
+                    out.replace_range(full_m.start()..close_paren, &replacement);
+                    rewrote_enum_delegate = true;
+                }
+            }
+        }
+
         let used_member = regex::Regex::new(&format!(r"\b{}\.[A-Z][A-Z0-9_]*\b", esc))
             .map(|r| r.is_match(&out))
             .unwrap_or(false);
         let used_type_or_z = regex::Regex::new(&format!(
-            r"(?::\s*{}|\bz\.nativeEnum\s*\(\s*{}\s*\))",
-            esc, esc
+            r"(?::\s*{}|\bz\.nativeEnum\s*\(\s*{}\s*\)|\bObject\.values\s*\(\s*{}\s*\))",
+            esc, esc, esc
         ))
         .map(|r| r.is_match(&out))
         .unwrap_or(false);
-        if !used_member && !used_type_or_z {
+        if !rewrote_enum_delegate && !used_member && !used_type_or_z {
             continue;
         }
 
@@ -1595,6 +1714,1557 @@ pub fn reconcile_server_prisma_enum_usage(
     }
 
     format!("import {{ {} }} from '@prisma/client';\n{}", enums_to_import.join(", "), out)
+}
+
+fn find_matching_paren_byte(src: &str, open_paren: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    if bytes.get(open_paren).copied() != Some(b'(') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = open_paren;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_tick = false;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    let mut esc = false;
+    while i < src.len() {
+        let ch = src[i..].chars().next()?;
+        let next_ch = src[i + ch.len_utf8()..].chars().next();
+        if in_line_comment {
+            if ch == '\n' {
+                in_line_comment = false;
+            }
+        } else if in_block_comment {
+            if ch == '*' && next_ch == Some('/') {
+                in_block_comment = false;
+                i += 2;
+                continue;
+            }
+        } else if esc {
+            esc = false;
+        } else if ch == '\\' && (in_single || in_double || in_tick) {
+            esc = true;
+        } else if ch == '\'' && !in_double && !in_tick {
+            in_single = !in_single;
+        } else if ch == '"' && !in_single && !in_tick {
+            in_double = !in_double;
+        } else if ch == '`' && !in_single && !in_double {
+            in_tick = !in_tick;
+        } else if !in_single && !in_double && !in_tick {
+            if ch == '/' && next_ch == Some('/') {
+                in_line_comment = true;
+                i += 2;
+                continue;
+            } else if ch == '/' && next_ch == Some('*') {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            } else if ch == '(' {
+                depth += 1;
+            } else if ch == ')' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+        }
+        i += ch.len_utf8();
+    }
+    None
+}
+
+/// Splits top-level comma-separated entries inside a JS/TS object literal body `{ ... }`,
+/// preserving nested braces/brackets/parens/strings intact.
+fn split_top_level_object_entries(body: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut start = 0usize;
+    let mut brace_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_tick = false;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    let mut esc = false;
+
+    let mut i = 0usize;
+    while i < body.len() {
+        let Some(ch) = body[i..].chars().next() else { break };
+        let next_ch = body[i + ch.len_utf8()..].chars().next();
+        if in_line_comment {
+            if ch == '\n' {
+                in_line_comment = false;
+            }
+        } else if in_block_comment {
+            if ch == '*' && next_ch == Some('/') {
+                in_block_comment = false;
+                i += 2;
+                continue;
+            }
+        } else if esc {
+            esc = false;
+        } else if ch == '\\' && (in_single || in_double || in_tick) {
+            esc = true;
+        } else if ch == '\'' && !in_double && !in_tick {
+            in_single = !in_single;
+        } else if ch == '"' && !in_single && !in_tick {
+            in_double = !in_double;
+        } else if ch == '`' && !in_single && !in_double {
+            in_tick = !in_tick;
+        } else if !in_single && !in_double && !in_tick {
+            if ch == '/' && next_ch == Some('/') {
+                in_line_comment = true;
+                i += 2;
+                continue;
+            } else if ch == '/' && next_ch == Some('*') {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            } else if ch == '{' {
+                brace_depth += 1;
+            } else if ch == '}' {
+                brace_depth = brace_depth.saturating_sub(1);
+            } else if ch == '[' {
+                bracket_depth += 1;
+            } else if ch == ']' {
+                bracket_depth = bracket_depth.saturating_sub(1);
+            } else if ch == '(' {
+                paren_depth += 1;
+            } else if ch == ')' {
+                paren_depth = paren_depth.saturating_sub(1);
+            } else if ch == ',' && brace_depth == 0 && bracket_depth == 0 && paren_depth == 0 {
+                let seg = body[start..i].trim();
+                if !seg.is_empty() {
+                    entries.push(seg.to_string());
+                }
+                start = i + 1;
+            }
+        }
+        i += ch.len_utf8();
+    }
+    let tail = body[start..].trim();
+    if !tail.is_empty() {
+        entries.push(tail.to_string());
+    }
+    entries
+}
+
+/// Extracts the property key identifier from a JS/TS object literal entry (e.g. `doctor: true` -> `Some("doctor")`).
+/// Returns `None` for comments-only, spread (`...x`), or computed keys (`[k]: true`).
+fn extract_object_entry_key(entry: &str) -> Option<String> {
+    let mut s = entry.trim();
+    // Skip leading comments
+    loop {
+        if let Some(rest) = s.strip_prefix("//") {
+            match rest.find('\n') {
+                Some(nl) => s = rest[nl + 1..].trim_start(),
+                None => return None,
+            }
+        } else if let Some(rest) = s.strip_prefix("/*") {
+            match rest.find("*/") {
+                Some(end) => s = rest[end + 2..].trim_start(),
+                None => return None,
+            }
+        } else {
+            break;
+        }
+    }
+    if s.is_empty() || s.starts_with("...") || s.starts_with('[') {
+        return None;
+    }
+    if let Some(q) = s.chars().next().filter(|&c| c == '\'' || c == '"') {
+        let rest = &s[1..];
+        let end_q = rest.find(q)?;
+        let key = rest[..end_q].trim();
+        let after = rest[end_q + 1..].trim_start();
+        if after.starts_with(':') && !key.is_empty() {
+            return Some(key.to_string());
+        }
+        return None;
+    }
+    let key: String = s
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+        .collect();
+    if key.is_empty() {
+        return None;
+    }
+    let after = s[key.len()..].trim_start();
+    if after.is_empty() || after.starts_with(':') {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+/// Schema-driven Prisma `include` sanitizer: parses `prisma/schema.prisma` relations per model and
+/// strips any non-existent relation key from `prisma.<model>.<method>({ ... include: { ... } })`
+/// (eliminating `TS2322: Type '{ x: true }' is not assignable to type 'never'` and `TS2353`).
+/// Never touches models absent from `schema.prisma`, never touches `_count`, and removes the whole
+/// `include: { ... }` property cleanly when all keys were invalid.
+pub fn reconcile_server_prisma_includes(
+    proj_dir: &std::path::Path,
+    file_path: &str,
+    content: &str,
+) -> String {
+    let path_low = file_path.replace('\\', "/").to_lowercase();
+    if !(path_low.ends_with(".ts") || path_low.ends_with(".tsx") || path_low.ends_with(".js") || path_low.ends_with(".jsx")) {
+        return content.to_string();
+    }
+    if !content.contains("prisma.") || !content.contains("include") {
+        return content.to_string();
+    }
+    let trimmed = content.trim_start();
+    if trimmed.starts_with("\"use client\"") || trimmed.starts_with("'use client'") {
+        return content.to_string();
+    }
+
+    let Some(schema_path) = [
+        proj_dir.join("prisma/schema.prisma"),
+        proj_dir.join("schema.prisma"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file()) else {
+        return content.to_string();
+    };
+    let Ok(schema_src) = std::fs::read_to_string(&schema_path) else {
+        return content.to_string();
+    };
+    let contract = crate::orchestrator::extract_prisma_schema_contract(&schema_src);
+    let Some(models_obj) = contract.get("models").and_then(|m| m.as_object()) else {
+        return content.to_string();
+    };
+
+    let mut valid_relations: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    for model_val in models_obj.values() {
+        let Some(delegate) = model_val.get("delegate").and_then(|d| d.as_str()) else {
+            continue;
+        };
+        let mut rels = std::collections::HashSet::new();
+        if let Some(rel_arr) = model_val.get("relations").and_then(|r| r.as_array()) {
+            for r in rel_arr {
+                if let Some(s) = r.as_str() {
+                    if let Some(field) = s.split(':').next() {
+                        let f = field.trim();
+                        if !f.is_empty() {
+                            rels.insert(f.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        valid_relations.insert(delegate.to_string(), rels);
+    }
+    if valid_relations.is_empty() {
+        return content.to_string();
+    }
+
+    // Also collect declared fields per model and relation targets for nested `include: { rel: { select: { ... } } }` validation.
+    let mut model_fields: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    let mut delegate_rel_target: std::collections::HashMap<(String, String), String> =
+        std::collections::HashMap::new();
+    if let Ok(model_re) = regex::Regex::new(r"(?ms)^model\s+(\w+)\s*\{([^}]+)\}") {
+        let mut parsed_models: Vec<(String, String)> = Vec::new();
+        let mut model_name_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for cap in model_re.captures_iter(&schema_src) {
+            let mname = cap[1].to_string();
+            model_name_set.insert(mname.clone());
+            parsed_models.push((mname, cap[2].to_string()));
+        }
+        for (mname, body) in &parsed_models {
+            let mdel = to_prisma_delegate_name(mname);
+            let mut fields = std::collections::HashSet::new();
+            for line in body.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with("//") || t.starts_with("@@") || t.starts_with('@') || t.starts_with("/*") {
+                    continue;
+                }
+                let parts: Vec<&str> = t.split_whitespace().collect();
+                if parts.len() >= 2 {
+                    let fname = parts[0].to_string();
+                    let target = parts[1].replace(['?', '[', ']'], "");
+                    fields.insert(fname.clone());
+                    if model_name_set.contains(&target) {
+                        delegate_rel_target.insert((mdel.clone(), fname), target);
+                    }
+                }
+            }
+            model_fields.insert(mname.clone(), fields);
+        }
+    }
+
+    let Ok(re_call) = regex::Regex::new(
+        r"\bprisma\s*\.\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\.\s*(?:findMany|findFirst|findFirstOrThrow|findUnique|findUniqueOrThrow|create|update|upsert|delete)\s*\(",
+    ) else {
+        return content.to_string();
+    };
+
+    let mut out = content.to_string();
+    for _pass in 0..24 {
+        let mut pending_edit: Option<(usize, usize, String)> = None;
+        for cap in re_call.captures_iter(&out) {
+            let full_m = cap.get(0).unwrap();
+            let delegate = cap.get(1).map_or("", |m| m.as_str());
+            let Some(valid_rels) = valid_relations.get(delegate) else {
+                continue;
+            };
+            let open_paren = full_m.end() - 1;
+            let Some(close_paren) = find_matching_paren_byte(&out, open_paren) else {
+                continue;
+            };
+            let args_slice = &out[open_paren + 1..close_paren - 1];
+            let Some(rel_open_brace) = args_slice.find('{') else {
+                continue;
+            };
+            let opts_open = open_paren + 1 + rel_open_brace;
+            let Some(opts_end) = find_matching_brace_byte(&out, opts_open) else {
+                continue;
+            };
+            if opts_end > close_paren {
+                continue;
+            }
+
+            // Scan top-level inside opts `{ ... }` for `include: { ... }`
+            let mut i = opts_open + 1;
+            let mut depth = 0usize;
+            let mut in_single = false;
+            let mut in_double = false;
+            let mut in_tick = false;
+            let mut in_line_comment = false;
+            let mut in_block_comment = false;
+            let mut esc = false;
+
+            while i < opts_end - 1 {
+                let Some(ch) = out[i..].chars().next() else { break };
+                let next_ch = out[i + ch.len_utf8()..].chars().next();
+                if in_line_comment {
+                    if ch == '\n' {
+                        in_line_comment = false;
+                    }
+                    i += ch.len_utf8();
+                    continue;
+                }
+                if in_block_comment {
+                    if ch == '*' && next_ch == Some('/') {
+                        in_block_comment = false;
+                        i += 2;
+                        continue;
+                    }
+                    i += ch.len_utf8();
+                    continue;
+                }
+                if esc {
+                    esc = false;
+                    i += ch.len_utf8();
+                    continue;
+                }
+                if ch == '\\' && (in_single || in_double || in_tick) {
+                    esc = true;
+                    i += ch.len_utf8();
+                    continue;
+                }
+                if ch == '\'' && !in_double && !in_tick {
+                    in_single = !in_single;
+                    i += 1;
+                    continue;
+                }
+                if ch == '"' && !in_single && !in_tick {
+                    in_double = !in_double;
+                    i += 1;
+                    continue;
+                }
+                if ch == '`' && !in_single && !in_double {
+                    in_tick = !in_tick;
+                    i += 1;
+                    continue;
+                }
+                if !in_single && !in_double && !in_tick {
+                    if ch == '/' && next_ch == Some('/') {
+                        in_line_comment = true;
+                        i += 2;
+                        continue;
+                    }
+                    if ch == '/' && next_ch == Some('*') {
+                        in_block_comment = true;
+                        i += 2;
+                        continue;
+                    }
+                    if ch == '{' || ch == '[' || ch == '(' {
+                        depth += 1;
+                        i += 1;
+                        continue;
+                    }
+                    if ch == '}' || ch == ']' || ch == ')' {
+                        depth = depth.saturating_sub(1);
+                        i += 1;
+                        continue;
+                    }
+                    if depth == 0 && out[i..].starts_with("include") {
+                        let prev_ok = i == 0
+                            || !out[..i]
+                                .chars()
+                                .next_back()
+                                .map_or(false, |c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+                        let after_inc = &out[i + "include".len()..opts_end - 1];
+                        let after_ws = after_inc.trim_start();
+                        if prev_ok && after_ws.starts_with(':') {
+                            let colon_offset = i + "include".len() + (after_inc.len() - after_ws.len());
+                            let after_colon = &out[colon_offset + 1..opts_end - 1];
+                            let after_colon_ws = after_colon.trim_start();
+                            if after_colon_ws.starts_with('{') {
+                                let inc_open = colon_offset + 1 + (after_colon.len() - after_colon_ws.len());
+                                if let Some(inc_end) = find_matching_brace_byte(&out, inc_open) {
+                                    let inc_body = &out[inc_open + 1..inc_end - 1];
+                                    let entries = split_top_level_object_entries(inc_body);
+                                    let mut kept = Vec::new();
+                                    let mut dropped = false;
+                                    for ent in entries {
+                                        match extract_object_entry_key(&ent) {
+                                            Some(key) if key == "_count" || valid_rels.contains(&key) => {
+                                                let mut next_ent = ent.clone();
+                                                if key != "_count" && ent.contains("select") && ent.contains('{') {
+                                                    if let Some(target_model) = delegate_rel_target.get(&(delegate.to_string(), key.clone())) {
+                                                        if let Some(target_fields) = model_fields.get(target_model) {
+                                                            let target_del = to_prisma_delegate_name(target_model);
+                                                            let user_fields = delegate_rel_target
+                                                                .get(&(target_del, "user".to_string()))
+                                                                .and_then(|um| model_fields.get(um));
+                                                            if let Some(colon_i) = ent.find(':') {
+                                                                if let Some(rel_b) = ent[colon_i..].find('{') {
+                                                                    let rel_val_open = colon_i + rel_b;
+                                                                    if let Some(rel_val_end) = find_matching_brace_byte(&ent, rel_val_open) {
+                                                                        if let Some((sel_prop_start, sel_open, sel_end)) =
+                                                                            find_top_level_object_prop_brace(&ent, rel_val_open, rel_val_end, "select")
+                                                                        {
+                                                                            let sel_body = &ent[sel_open + 1..sel_end - 1];
+                                                                            let sel_entries = split_top_level_object_entries(sel_body);
+                                                                            let mut valid_sel: Vec<String> = Vec::new();
+                                                                            let mut user_moved: Vec<String> = Vec::new();
+                                                                            let mut sel_changed = false;
+                                                                            let mut has_user_entry = false;
+
+                                                                            for se in sel_entries {
+                                                                                match extract_object_entry_key(&se) {
+                                                                                    Some(sk) if sk == "_count" || target_fields.contains(&sk) => {
+                                                                                        if sk == "user" {
+                                                                                            has_user_entry = true;
+                                                                                        }
+                                                                                        valid_sel.push(se);
+                                                                                    }
+                                                                                    Some(sk) => {
+                                                                                        sel_changed = true;
+                                                                                        if target_fields.contains("user")
+                                                                                            && user_fields.map_or(false, |uf| uf.contains(&sk))
+                                                                                        {
+                                                                                            user_moved.push(se);
+                                                                                        }
+                                                                                    }
+                                                                                    None => valid_sel.push(se),
+                                                                                }
+                                                                            }
+
+                                                                            if sel_changed {
+                                                                                dropped = true;
+                                                                                if !user_moved.is_empty() && !has_user_entry {
+                                                                                    valid_sel.push(format!(
+                                                                                        "user: {{ select: {{ {} }} }}",
+                                                                                        user_moved.join(", ")
+                                                                                    ));
+                                                                                }
+                                                                                if valid_sel.is_empty() {
+                                                                                    next_ent = format!("{}: true", key);
+                                                                                } else {
+                                                                                    let mut updated = ent.clone();
+                                                                                    updated.replace_range(
+                                                                                        sel_prop_start..sel_end,
+                                                                                        &format!("select: {{ {} }}", valid_sel.join(", ")),
+                                                                                    );
+                                                                                    next_ent = updated;
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                kept.push(next_ent);
+                                            }
+                                            Some(_) => {
+                                                dropped = true;
+                                            }
+                                            None => {
+                                                // Preserve spread / comment-only / computed keys safely
+                                                kept.push(ent);
+                                            }
+                                        }
+                                    }
+                                    if dropped {
+                                        if kept.is_empty() {
+                                            // Strip entire `include: { ... }` property cleanly
+                                            let mut del_start = i;
+                                            while del_start > opts_open + 1
+                                                && matches!(out.as_bytes()[del_start - 1], b' ' | b'\t')
+                                            {
+                                                del_start -= 1;
+                                            }
+                                            let mut del_end = inc_end;
+                                            while del_end < opts_end - 1
+                                                && matches!(out.as_bytes()[del_end], b' ' | b'\t')
+                                            {
+                                                del_end += 1;
+                                            }
+                                            if del_end < opts_end - 1 && out.as_bytes()[del_end] == b',' {
+                                                del_end += 1;
+                                            }
+                                            if del_end < opts_end - 1 && out.as_bytes()[del_end] == b'\r' {
+                                                del_end += 1;
+                                            }
+                                            if del_end < opts_end - 1 && out.as_bytes()[del_end] == b'\n' {
+                                                del_end += 1;
+                                            }
+                                            pending_edit = Some((del_start, del_end, String::new()));
+                                        } else {
+                                            pending_edit = Some((
+                                                i,
+                                                inc_end,
+                                                format!("include: {{ {} }}", kept.join(", ")),
+                                            ));
+                                        }
+                                        break;
+                                    }
+                                    i = inc_end;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+                i += ch.len_utf8();
+            }
+            if pending_edit.is_some() {
+                break;
+            }
+        }
+        if let Some((s, e, rep)) = pending_edit {
+            out.replace_range(s..e, &rep);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn to_prisma_delegate_name(model_name: &str) -> String {
+    let mut chars = model_name.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_lowercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn find_top_level_object_prop_brace(
+    src: &str,
+    opts_open: usize,
+    opts_end: usize,
+    prop_name: &str,
+) -> Option<(usize, usize, usize)> {
+    let mut i = opts_open + 1;
+    let mut depth = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_tick = false;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    let mut esc = false;
+
+    while i < opts_end.saturating_sub(1) {
+        let ch = src[i..].chars().next()?;
+        let next_ch = src[i + ch.len_utf8()..].chars().next();
+        if in_line_comment {
+            if ch == '\n' {
+                in_line_comment = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if in_block_comment {
+            if ch == '*' && next_ch == Some('/') {
+                in_block_comment = false;
+                i += 2;
+                continue;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if esc {
+            esc = false;
+            i += ch.len_utf8();
+            continue;
+        }
+        if ch == '\\' && (in_single || in_double || in_tick) {
+            esc = true;
+            i += ch.len_utf8();
+            continue;
+        }
+        if ch == '\'' && !in_double && !in_tick {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if ch == '"' && !in_single && !in_tick {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if ch == '`' && !in_single && !in_double {
+            in_tick = !in_tick;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double && !in_tick {
+            if ch == '/' && next_ch == Some('/') {
+                in_line_comment = true;
+                i += 2;
+                continue;
+            }
+            if ch == '/' && next_ch == Some('*') {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+            if ch == '{' || ch == '[' || ch == '(' {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            if ch == '}' || ch == ']' || ch == ')' {
+                depth = depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if depth == 0 && src[i..].starts_with(prop_name) {
+                let prev_ok = i == 0
+                    || !src[..i]
+                        .chars()
+                        .next_back()
+                        .map_or(false, |c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+                let after_prop = &src[i + prop_name.len()..opts_end.saturating_sub(1)];
+                let after_ws = after_prop.trim_start();
+                if prev_ok && after_ws.starts_with(':') {
+                    let colon_off = i + prop_name.len() + (after_prop.len() - after_ws.len());
+                    let after_colon = &src[colon_off + 1..opts_end.saturating_sub(1)];
+                    let after_colon_ws = after_colon.trim_start();
+                    if after_colon_ws.starts_with('{') {
+                        let prop_open = colon_off + 1 + (after_colon.len() - after_colon_ws.len());
+                        if let Some(prop_end) = find_matching_brace_byte(src, prop_open) {
+                            return Some((i, prop_open, prop_end));
+                        }
+                    }
+                }
+            }
+        }
+        i += ch.len_utf8();
+    }
+    None
+}
+
+/// Schema-driven Prisma `create` required foreign-key reconciler:
+/// when `prisma.<model>.create({ data: { ... } })` omits a required non-nullable scalar FK
+/// (e.g. `patientId`) and its corresponding relation field (`patient`) is also absent (no spread),
+/// injects a `findFirst` lookup for that target model before the `create` call and passes `<fk>`
+/// inside `data: { ... }` (eliminating `TS2322: doctorId is not assignable to type 'never'`).
+pub fn reconcile_server_prisma_create_fks(
+    proj_dir: &std::path::Path,
+    file_path: &str,
+    content: &str,
+) -> String {
+    let path_low = file_path.replace('\\', "/").to_lowercase();
+    if !(path_low.ends_with(".ts")
+        || path_low.ends_with(".tsx")
+        || path_low.ends_with(".js")
+        || path_low.ends_with(".jsx"))
+    {
+        return content.to_string();
+    }
+    if !content.contains("prisma.") || !content.contains(".create(") || !content.contains("data") {
+        return content.to_string();
+    }
+    let trimmed_start = content.trim_start();
+    if trimmed_start.starts_with("\"use client\"") || trimmed_start.starts_with("'use client'") {
+        return content.to_string();
+    }
+
+    let Some(schema_path) = [
+        proj_dir.join("prisma/schema.prisma"),
+        proj_dir.join("schema.prisma"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file()) else {
+        return content.to_string();
+    };
+    let Ok(schema_src) = std::fs::read_to_string(&schema_path) else {
+        return content.to_string();
+    };
+    let Ok(model_re) = regex::Regex::new(r"(?ms)^model\s+(\w+)\s*\{([^}]+)\}") else {
+        return content.to_string();
+    };
+    let Ok(fields_re) = regex::Regex::new(r"fields:\s*\[([^\]]+)\]") else {
+        return content.to_string();
+    };
+    let Ok(refs_re) = regex::Regex::new(r"references:\s*\[([^\]]+)\]") else {
+        return content.to_string();
+    };
+
+    let mut parsed_models: Vec<(String, String)> = Vec::new();
+    let mut model_name_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for cap in model_re.captures_iter(&schema_src) {
+        let name = cap[1].to_string();
+        let body = cap[2].to_string();
+        model_name_set.insert(name.clone());
+        parsed_models.push((name, body));
+    }
+    if parsed_models.is_empty() {
+        return content.to_string();
+    }
+
+    let mut model_req_fks: std::collections::HashMap<String, Vec<(String, String, String, String)>> =
+        std::collections::HashMap::new();
+
+    for (model_name, body) in &parsed_models {
+        let mut scalars: std::collections::HashMap<String, (bool, bool)> = std::collections::HashMap::new();
+        for line in body.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with("//") || t.starts_with("@@") || t.starts_with('@') || t.starts_with("/*") {
+                continue;
+            }
+            let parts: Vec<&str> = t.split_whitespace().collect();
+            if parts.len() < 2 {
+                continue;
+            }
+            let base_ty = parts[1].replace(['?', '[', ']'], "");
+            if !model_name_set.contains(&base_ty) {
+                let is_opt = parts[1].ends_with('?') || parts[1].ends_with("[]");
+                let has_def = t.contains("@default(") || t.contains("@updatedAt");
+                scalars.insert(parts[0].to_string(), (is_opt, has_def));
+            }
+        }
+
+        let mut req_list: Vec<(String, String, String, String)> = Vec::new();
+        for line in body.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with("//") || t.starts_with("@@") || t.starts_with('@') || t.starts_with("/*") {
+                continue;
+            }
+            if !t.contains("@relation(") || !t.contains("fields:") || !t.contains("references:") {
+                continue;
+            }
+            let parts: Vec<&str> = t.split_whitespace().collect();
+            if parts.len() < 2 || parts[1].contains('[') {
+                continue;
+            }
+            let rel_field = parts[0].to_string();
+            let target_model = parts[1].replace(['?', '[', ']'], "");
+            if !model_name_set.contains(&target_model) {
+                continue;
+            }
+            let (Some(fc), Some(rc)) = (fields_re.captures(t), refs_re.captures(t)) else {
+                continue;
+            };
+            let fks: Vec<&str> = fc[1].split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            let refs: Vec<&str> = rc[1].split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            if fks.len() != 1 || refs.len() != 1 {
+                continue;
+            }
+            let fk = fks[0];
+            let ref_col = refs[0];
+            if matches!(scalars.get(fk), Some((false, false))) {
+                let target_del = to_prisma_delegate_name(&target_model);
+                req_list.push((fk.to_string(), rel_field, target_del, ref_col.to_string()));
+            }
+        }
+
+        if !req_list.is_empty() {
+            model_req_fks.insert(to_prisma_delegate_name(model_name), req_list);
+        }
+    }
+
+    let mut out = content.to_string();
+    if !model_req_fks.is_empty() {
+        if let Ok(re_create) = regex::Regex::new(r"\bprisma\s*\.\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\.\s*create\s*\(") {
+            for _pass in 0..24 {
+        let mut applied = false;
+        let snapshot = out.clone();
+        for cap in re_create.captures_iter(&snapshot) {
+            let full_m = cap.get(0).unwrap();
+            let delegate = cap.get(1).map_or("", |m| m.as_str());
+            let Some(req_fks) = model_req_fks.get(delegate) else {
+                continue;
+            };
+            let line_start = snapshot[..full_m.start()].rfind('\n').map_or(0, |i| i + 1);
+            let line_prefix = &snapshot[line_start..full_m.start()];
+            if line_prefix.contains("=>") && !line_prefix.contains('{') {
+                continue;
+            }
+            let open_paren = full_m.end() - 1;
+            let Some(close_paren) = find_matching_paren_byte(&snapshot, open_paren) else {
+                continue;
+            };
+            let args_slice = &snapshot[open_paren + 1..close_paren - 1];
+            let Some(rel_opts) = args_slice.find('{') else {
+                continue;
+            };
+            let opts_open = open_paren + 1 + rel_opts;
+            let Some(opts_end) = find_matching_brace_byte(&snapshot, opts_open) else {
+                continue;
+            };
+            if opts_end > close_paren {
+                continue;
+            }
+            let Some((_data_k, data_open, data_end)) =
+                find_top_level_object_prop_brace(&snapshot, opts_open, opts_end, "data")
+            else {
+                continue;
+            };
+            let data_body = &snapshot[data_open + 1..data_end - 1];
+            let entries = split_top_level_object_entries(data_body);
+            if entries.iter().any(|e| e.trim_start().starts_with("...")) {
+                continue;
+            }
+            let present_keys: std::collections::HashSet<String> = entries
+                .iter()
+                .filter_map(|e| extract_object_entry_key(e))
+                .collect();
+
+            let missing: Vec<&(String, String, String, String)> = req_fks
+                .iter()
+                .filter(|(fk, rel, _, _)| !present_keys.contains(fk) && !present_keys.contains(rel))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+
+            let indent: String = line_prefix
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            let inner_indent = format!("{}  ", indent);
+            let mut lookups = String::new();
+            let mut data_fields = String::new();
+            let mut used_vars: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for (fk, _rel, target_del, ref_col) in missing {
+                let mut var_name = format!("__axiomFk_{}", fk);
+                let mut seq = 1usize;
+                while snapshot.contains(&var_name) || used_vars.contains(&var_name) {
+                    seq += 1;
+                    var_name = format!("__axiomFk_{}_{}", fk, seq);
+                }
+                used_vars.insert(var_name.clone());
+                lookups.push_str(&format!(
+                    "{}const {} = (await prisma.{}.findFirst({{ select: {{ {}: true }} }}))?.{} ?? '';\n",
+                    indent, var_name, target_del, ref_col, ref_col
+                ));
+                data_fields.push_str(&format!("\n{}{}: {},", inner_indent, fk, var_name));
+            }
+
+            out.insert_str(data_open + 1, &data_fields);
+            out.insert_str(line_start, &lookups);
+            applied = true;
+            break;
+        }
+        if !applied {
+            break;
+        }
+            }
+        }
+    }
+
+    // Generic User-FK Zod relaxation & fallback: when a created model has a required FK targeting
+    // `User` (e.g. `reportedById`, `authorId`, `userId`) and a POST handler expects it in Zod /
+    // `validatedBody`, make the FK optional in Zod, neutralize strict missing-FK throws/400s,
+    // fall back to `prisma.user.findFirst()`, and wrap `data: { <fk>: <expr> }` with a DB fallback.
+    let fk_ir = crate::templates::parse_prisma_schema(&schema_src);
+    for m in &fk_ir.models {
+        if m.name.is_empty() {
+            continue;
+        }
+        let del = format!("{}{}", m.name[..1].to_ascii_lowercase(), &m.name[1..]);
+        if !(out.contains(&format!("prisma.{}.create(", del))
+            || out.contains(&format!("prisma.{}.create (", del)))
+        {
+            continue;
+        }
+        let user_rels: Vec<&crate::templates::PrismaField> = m
+            .fields
+            .iter()
+            .filter(|f| f.is_relation && !f.list && f.ty == "User")
+            .collect();
+        let mut user_fks: Vec<String> = Vec::new();
+        if !m.name.eq_ignore_ascii_case("User") && !user_rels.is_empty() {
+            for f in &m.fields {
+                if f.is_relation || f.list || f.optional || !f.name.ends_with("Id") || f.name.len() <= 2 {
+                    continue;
+                }
+                let stem = &f.name[..f.name.len() - 2];
+                let matches_user_rel = user_rels.iter().any(|r| r.name.eq_ignore_ascii_case(stem))
+                    || schema_src.contains(&format!("fields: [{}]", f.name)) && user_rels.len() == 1
+                    || (user_rels.len() == 1
+                        && matches!(
+                            f.name.as_str(),
+                            "userId" | "authorId" | "reportedById" | "creatorId" | "createdById" | "ownerId"
+                        ));
+                if matches_user_rel && !user_fks.contains(&f.name) {
+                    user_fks.push(f.name.clone());
+                }
+            }
+            if let Some(model_pos) = schema_src.find(&format!("model {} ", m.name)) {
+                let block_slice = &schema_src[model_pos..];
+                let block_end = block_slice.find('}').unwrap_or(block_slice.len());
+                for line in block_slice[..block_end].lines() {
+                    let code = line.split("//").next().unwrap_or("").trim();
+                    let mut toks = code.split_whitespace();
+                    let _fname = toks.next().unwrap_or("");
+                    let ftype = toks.next().unwrap_or("");
+                    if (ftype == "User" || ftype == "User?") && code.contains("@relation") {
+                        if let Some(fi) = code.find("fields:") {
+                            let after = &code[fi + 7..];
+                            if let (Some(lb), Some(rb)) = (after.find('['), after.find(']')) {
+                                for fk_raw in after[lb + 1..rb].split(',') {
+                                    let fk = fk_raw.trim();
+                                    if !fk.is_empty()
+                                        && m.fields.iter().any(|mf| mf.name == fk && !mf.optional)
+                                        && !user_fks.iter().any(|x| x == fk)
+                                    {
+                                        user_fks.push(fk.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for fk in user_fks {
+            let fk_esc = regex::escape(&fk);
+            // 1) Relax Zod `<fk>: z.string()...` to `.optional()` when not already optional/nullable
+            if let Ok(re_zod) = regex::Regex::new(&format!(
+                r"(\b{}\s*:\s*z\.string\([^)]*\)(?:\s*\.\s*(?:min|max|trim|nonempty|cuid|uuid|email|regex)\([^)]*\))*)",
+                fk_esc
+            )) {
+                let snap = out.clone();
+                let mut next = String::with_capacity(snap.len() + 32);
+                let mut last = 0usize;
+                for cap in re_zod.captures_iter(&snap) {
+                    let Some(m0) = cap.get(0) else { continue };
+                    let tail = snap[m0.end()..].trim_start();
+                    if tail.starts_with(".optional(")
+                        || tail.starts_with(".nullable(")
+                        || tail.starts_with(".nullish(")
+                    {
+                        continue;
+                    }
+                    next.push_str(&snap[last..m0.end()]);
+                    next.push_str(".optional()");
+                    last = m0.end();
+                }
+                if last > 0 {
+                    next.push_str(&snap[last..]);
+                    out = next;
+                }
+            }
+
+            // 2) Relax explicit missing-FK guard throws / 400 returns
+            if let Ok(re_guard_blk) = regex::Regex::new(&format!(
+                r"if\s*\(\s*!\s*(?:[A-Za-z_$][A-Za-z0-9_$.]*\.)?{}\s*\)\s*\{{\s*(?:throw\s+[^;}}]+;?|return\s+NextResponse\.json\([^;}}]+\);?)\s*\}}",
+                fk_esc
+            )) {
+                out = re_guard_blk.replace_all(&out, "/* optional user FK resolved automatically */").into_owned();
+            }
+            if let Ok(re_guard_inline) = regex::Regex::new(&format!(
+                r"(?m)if\s*\(\s*!\s*(?:[A-Za-z_$][A-Za-z0-9_$.]*\.)?{}\s*\)\s*(?:throw\s+[^;\n]+;|return\s+NextResponse\.json\([^;\n]+\);)",
+                fk_esc
+            )) {
+                out = re_guard_inline.replace_all(&out, "/* optional user FK resolved automatically */").into_owned();
+            }
+
+            // 3) Guard `prisma.user.findUnique/findFirst({ where: { id: validatedBody.<fk> } })`
+            if let Ok(re_user_find) = regex::Regex::new(&format!(
+                r"await\s+prisma\.user\.(?:findFirst|findUnique)\(\{{\s*where:\s*\{{\s*id:\s*([A-Za-z_$][A-Za-z0-9_$.]*\.{})\s*\}}\s*\}}\)",
+                fk_esc
+            )) {
+                out = re_user_find
+                    .replace_all(
+                        &out,
+                        "((${1}) ? await prisma.user.findFirst({ where: { id: ${1} } }) : await prisma.user.findFirst())",
+                    )
+                    .into_owned();
+            }
+
+            // 4) Wrap `data: { ..., <fk>: <expr> }` with fallback lookup when `<expr>` is falsy
+            if let Ok(re_data_fk) = regex::Regex::new(&format!(
+                r"(\b{}\s*:\s*)([A-Za-z_$][A-Za-z0-9_$.]*\.{}|\b{})(\s*[,}}\n])",
+                fk_esc, fk_esc, fk_esc
+            )) {
+                let snap = out.clone();
+                let mut next = String::with_capacity(snap.len() + 64);
+                let mut last = 0usize;
+                for cap in re_data_fk.captures_iter(&snap) {
+                    let Some(m0) = cap.get(0) else { continue };
+                    let expr = &cap[2];
+                    next.push_str(&snap[last..m0.start()]);
+                    next.push_str(&format!(
+                        "{}({} || (await prisma.user.findFirst({{ select: {{ id: true }} }}))?.id || ''){}",
+                        &cap[1], expr, &cap[3]
+                    ));
+                    last = m0.end();
+                }
+                if last > 0 {
+                    next.push_str(&snap[last..]);
+                    out = next;
+                }
+            }
+        }
+
+        // 5) Prevent Prisma Checked vs Unchecked CreateInput XOR (`TS2322`) when mixing scalar `*Id` with `<rel>: { connect: { id: <expr> } }`
+        let has_any_scalar_fk_in_out = m.fields.iter().any(|sf| {
+            !sf.is_relation
+                && !sf.list
+                && sf.name.ends_with("Id")
+                && out.contains(&format!("{}:", sf.name))
+        });
+        if has_any_scalar_fk_in_out {
+            for r in &m.fields {
+                if !r.is_relation || r.list {
+                    continue;
+                }
+                let expected_fk = m
+                    .fields
+                    .iter()
+                    .find(|sf| {
+                        !sf.is_relation
+                            && !sf.list
+                            && sf.name.ends_with("Id")
+                            && sf.name[..sf.name.len() - 2].eq_ignore_ascii_case(&r.name)
+                    })
+                    .map(|sf| (sf.name.clone(), sf.optional, r.ty == "User"));
+                if let Some((scalar_fk, is_opt, is_user)) = expected_fk {
+                    if let Ok(re_conn) = regex::Regex::new(&format!(
+                        r"\b{}\s*:\s*\{{\s*connect\s*:\s*\{{\s*id\s*:\s*([^}}\n]+?)\s*\}}\s*\}}",
+                        regex::escape(&r.name)
+                    )) {
+                        let snap = out.clone();
+                        let mut next = String::with_capacity(snap.len() + 64);
+                        let mut last = 0usize;
+                        for cap in re_conn.captures_iter(&snap) {
+                            let Some(m0) = cap.get(0) else { continue };
+                            let expr = cap[1].trim();
+                            let repl = if is_user && !is_opt {
+                                format!(
+                                    "{}: ({} || (await prisma.user.findFirst({{ select: {{ id: true }} }}))?.id || '')",
+                                    scalar_fk, expr
+                                )
+                            } else if is_opt {
+                                format!("{}: ({}) || undefined", scalar_fk, expr)
+                            } else {
+                                format!("{}: {}", scalar_fk, expr)
+                            };
+                            next.push_str(&snap[last..m0.start()]);
+                            next.push_str(&repl);
+                            last = m0.end();
+                        }
+                        if last > 0 {
+                            next.push_str(&snap[last..]);
+                            out = next;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6) Cast dynamic enum field assignments (`status: validatedBody.status`) -> `(validatedBody.status as any)`
+        //    so Zod `z.string()` values never fail TS2322 against Prisma enum columns inside `create`.
+        for ef in &m.fields {
+            if !ef.is_enum || ef.list {
+                continue;
+            }
+            if let Ok(re_enum_assign) = regex::Regex::new(&format!(
+                r"(\b{}\s*:\s*)([a-z_$][A-Za-z0-9_$.]*(?:\.[A-Za-z_$][A-Za-z0-9_$.]*)?)(\s*[,}}\n])",
+                regex::escape(&ef.name)
+            )) {
+                let snap = out.clone();
+                let mut next = String::with_capacity(snap.len() + 32);
+                let mut last = 0usize;
+                for cap in re_enum_assign.captures_iter(&snap) {
+                    let Some(m0) = cap.get(0) else { continue };
+                    let expr = cap[2].trim();
+                    if matches!(expr, "string" | "number" | "boolean" | "any" | "unknown" | "undefined" | "null") {
+                        continue;
+                    }
+                    // Skip TS interface/type context where `{ status: ... }` precedes `;` or `type ` or `interface `
+                    let line_start = snap[..m0.start()].rfind('\n').map(|p| p + 1).unwrap_or(0);
+                    let line_prefix = snap[line_start..m0.start()].trim_start();
+                    if line_prefix.starts_with("interface ") || line_prefix.starts_with("type ") {
+                        continue;
+                    }
+                    next.push_str(&snap[last..m0.start()]);
+                    next.push_str(&format!("{}({} as any){}", &cap[1], expr, &cap[3]));
+                    last = m0.end();
+                }
+                if last > 0 {
+                    next.push_str(&snap[last..]);
+                    out = next;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn find_balanced_delimiter_end(s: &str, open_idx: usize, open_ch: char, close_ch: char) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.get(open_idx).copied() != Some(open_ch as u8) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    let mut quote: Option<u8> = None;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_block_comment {
+            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_block_comment = false;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'`') {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == open_ch as u8 {
+            depth += 1;
+        } else if b == close_ch as u8 {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn split_top_level_js_object_props(obj_with_braces: &str) -> Vec<(String, String)> {
+    let trimmed = obj_with_braces.trim();
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        return Vec::new();
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    let bytes = inner.as_bytes();
+    let mut entries = Vec::new();
+    let mut start = 0usize;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut brace = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+
+    let push_entry = |seg: &str, out: &mut Vec<(String, String)>| {
+        let t = seg.trim();
+        if t.is_empty() {
+            return;
+        }
+        if let Some(colon) = t.find(':') {
+            let k = t[..colon].trim().trim_matches(|c| c == '\'' || c == '"').to_string();
+            let v = t[colon + 1..].trim().to_string();
+            if !k.is_empty() && !v.is_empty() {
+                out.push((k, v));
+            }
+        }
+    };
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'`') {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b',' if paren == 0 && bracket == 0 && brace == 0 => {
+                push_entry(&inner[start..i], &mut entries);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    push_entry(&inner[start..], &mut entries);
+    entries
+}
+
+/// Rewrites `prisma.<model>.upsert({ where: { a_b: { a, b } }, create, update })` calls whose
+/// compound key `a_b` does NOT exist as a `@@unique([a, b])` / `@@id([a, b])` constraint on the
+/// Prisma model into a safe `findFirst` + `update` / `create` flow, eliminating `TS2353`.
+pub fn reconcile_prisma_nonunique_upsert(
+    proj_dir: &std::path::Path,
+    file_path: &str,
+    content: &str,
+) -> String {
+    let path_low = file_path.replace('\\', "/").to_lowercase();
+    if !(path_low.ends_with(".ts")
+        || path_low.ends_with(".tsx")
+        || path_low.ends_with(".js")
+        || path_low.ends_with(".jsx"))
+    {
+        return content.to_string();
+    }
+    if !(content.contains(".upsert(") || content.contains(".upsert (")) {
+        return content.to_string();
+    }
+    let Some(schema_path) = [
+        proj_dir.join("prisma/schema.prisma"),
+        proj_dir.join("schema.prisma"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file()) else {
+        return content.to_string();
+    };
+    let Ok(schema_src) = std::fs::read_to_string(&schema_path) else {
+        return content.to_string();
+    };
+    let ir = crate::templates::parse_prisma_schema(&schema_src);
+    if ir.models.is_empty() {
+        return content.to_string();
+    }
+
+    let mut declared_compounds: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    let mut scalar_uniques: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    let mut id_fields: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+
+    for m in &ir.models {
+        let m_low = m.name.to_lowercase();
+        let mut comp_set = std::collections::HashSet::new();
+        let mut uniq_set = std::collections::HashSet::new();
+        let mut id_col = "id".to_string();
+        if let Some(mp) = schema_src.find(&format!("model {} ", m.name)) {
+            let slice = &schema_src[mp..];
+            let mend = slice.find('}').unwrap_or(slice.len());
+            for line in slice[..mend].lines() {
+                let code = line.split("//").next().unwrap_or("").trim();
+                if code.contains("@id") {
+                    if let Some(fname) = code.split_whitespace().next() {
+                        if !fname.starts_with("@@") {
+                            id_col = fname.to_string();
+                            uniq_set.insert(fname.to_string());
+                        }
+                    }
+                }
+                if code.contains("@unique") && !code.starts_with("@@") {
+                    if let Some(fname) = code.split_whitespace().next() {
+                        uniq_set.insert(fname.to_string());
+                    }
+                }
+                if code.starts_with("@@unique") || code.starts_with("@@id") {
+                    if let (Some(lb), Some(rb)) = (code.find('['), code.find(']')) {
+                        let fields: Vec<String> = code[lb + 1..rb]
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if fields.len() >= 2 {
+                            comp_set.insert(fields.join("_"));
+                        }
+                    }
+                    if let Some(np) = code.find("name:") {
+                        let rest = code[np + 5..].trim();
+                        if let Some(q) = rest.strip_prefix('"').or_else(|| rest.strip_prefix('\'')) {
+                            if let Some(endq) = q.find('"').or_else(|| q.find('\'')) {
+                                comp_set.insert(q[..endq].to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        declared_compounds.insert(m_low.clone(), comp_set);
+        scalar_uniques.insert(m_low.clone(), uniq_set);
+        id_fields.insert(m_low, id_col);
+    }
+
+    let Ok(re_upsert) = regex::Regex::new(r"\b(?:await\s+)?prisma\.([A-Za-z0-9_]+)\.upsert\s*\(") else {
+        return content.to_string();
+    };
+
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+    for cap in re_upsert.captures_iter(content) {
+        let Some(m0) = cap.get(0) else { continue };
+        let del = &cap[1];
+        let del_low = del.to_lowercase();
+        let Some(id_col) = id_fields.get(&del_low) else { continue };
+        let open_paren = m0.end() - 1;
+        let Some(close_paren) = find_balanced_delimiter_end(content, open_paren, '(', ')') else {
+            continue;
+        };
+        let call_args = content[open_paren + 1..close_paren].trim();
+        let props = split_top_level_js_object_props(call_args);
+        let where_expr = props.iter().find(|(k, _)| k == "where").map(|(_, v)| v.as_str());
+        let create_expr = props.iter().find(|(k, _)| k == "create").map(|(_, v)| v.as_str());
+        let update_expr = props.iter().find(|(k, _)| k == "update").map(|(_, v)| v.as_str());
+        let (Some(where_obj), Some(create_val), Some(update_val)) = (where_expr, create_expr, update_expr) else {
+            continue;
+        };
+        let where_props = split_top_level_js_object_props(where_obj);
+        if where_props.len() != 1 {
+            continue;
+        }
+        let (compound_key, inner_where) = &where_props[0];
+        let is_scalar_unique = scalar_uniques
+            .get(&del_low)
+            .map_or(false, |s| s.contains(compound_key));
+        let is_declared_compound = declared_compounds
+            .get(&del_low)
+            .map_or(false, |s| s.contains(compound_key));
+        if is_scalar_unique || is_declared_compound || !compound_key.contains('_') {
+            continue;
+        }
+        if !(inner_where.trim().starts_with('{') && inner_where.trim().ends_with('}')) {
+            continue;
+        }
+        let repl = format!(
+            "await (async () => {{ const __existing = await prisma.{del}.findFirst({{ where: {inner} }}); return __existing ? prisma.{del}.update({{ where: {{ {id_col}: __existing.{id_col} }}, data: {upd} }}) : prisma.{del}.create({{ data: {cre} }}); }})()",
+            del = del,
+            inner = inner_where.trim(),
+            id_col = id_col,
+            upd = update_val.trim(),
+            cre = create_val.trim(),
+        );
+        replacements.push((m0.start(), close_paren + 1, repl));
+    }
+
+    if replacements.is_empty() {
+        return content.to_string();
+    }
+    replacements.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut candidate = content.to_string();
+    let mut last_start = usize::MAX;
+    for (s, e, repl) in replacements {
+        if e <= last_start && e <= candidate.len() && s <= e {
+            candidate.replace_range(s..e, &repl);
+            last_start = s;
+        }
+    }
+    crate::ast_engine::verified_rewrite(file_path, content, candidate)
+        .unwrap_or_else(|| content.to_string())
+}
+
+/// Collection API `GET` delegate reconciler:
+/// when a top-level collection REST route `/api/<plural>/route.ts` (matching primary Prisma model `M`,
+/// e.g. `/api/doctors` -> `Doctor`) returns `prisma.<child_del>.findMany(...)` for a child/slot model
+/// (e.g. `TimeSlot` which points to `Doctor`) instead of `prisma.<primary_del>.findMany(...)`,
+/// rewrites the `GET` handler to query the primary model `M` (including `M`'s array relation to `<child>`
+/// and singular `User` relation if declared), fixing both list pages and FK `<select>` IDs.
+pub fn reconcile_server_prisma_api_collection_delegate(
+    proj_dir: &std::path::Path,
+    file_path: &str,
+    content: &str,
+) -> String {
+    let path_low = file_path.replace('\\', "/").trim_start_matches("./").to_lowercase();
+    let Ok(re_route) = regex::Regex::new(r"^(?:src/)?app/api/([a-z0-9_-]+)/route\.(?:ts|js)$") else {
+        return content.to_string();
+    };
+    let Some(caps) = re_route.captures(&path_low) else {
+        return content.to_string();
+    };
+    let slug = caps.get(1).map_or("", |m| m.as_str());
+    if matches!(
+        slug,
+        "auth" | "register" | "login" | "logout" | "session" | "health" | "status"
+            | "webhook" | "webhooks" | "checkout" | "stripe" | "upload" | "search"
+            | "export" | "analytics" | "stats" | "dashboard" | "metrics" | "me" | "profile"
+    ) {
+        return content.to_string();
+    }
+    if !content.contains("prisma.") || !content.contains(".findMany(") || !content.contains("GET") {
+        return content.to_string();
+    }
+
+    let Some(schema_path) = [
+        proj_dir.join("prisma/schema.prisma"),
+        proj_dir.join("schema.prisma"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file()) else {
+        return content.to_string();
+    };
+    let Ok(schema_src) = std::fs::read_to_string(&schema_path) else {
+        return content.to_string();
+    };
+    let ir = crate::templates::parse_prisma_schema(&schema_src);
+    let Some(primary_model) = find_prisma_model_for_slug(&ir, slug) else {
+        return content.to_string();
+    };
+    if matches!(
+        primary_model.name.as_str(),
+        "User" | "Account" | "Session" | "VerificationToken"
+    ) {
+        return content.to_string();
+    }
+    let primary_del = to_prisma_delegate_name(&primary_model.name);
+
+    let Ok(re_get) = regex::Regex::new(
+        r"(?m)export\s+async\s+function\s+GET\s*\([^)]*\)\s*(?::[^{]+)?\{",
+    ) else {
+        return content.to_string();
+    };
+    let Some(get_m) = re_get.find(content) else {
+        return content.to_string();
+    };
+    let open_brace = get_m.end() - 1;
+    let Some(close_brace) = find_balanced_delimiter_bytes(content, open_brace, b'{', b'}') else {
+        return content.to_string();
+    };
+    let get_body = &content[open_brace + 1..close_brace];
+    if get_body.contains(&format!("prisma.{}.", primary_del)) {
+        return content.to_string();
+    }
+
+    let Ok(re_fm) = regex::Regex::new(r"\bprisma\.([A-Za-z_][A-Za-z0-9_]*)\.findMany\s*\(") else {
+        return content.to_string();
+    };
+    let mut matched_child_model: Option<String> = None;
+    for fm_cap in re_fm.captures_iter(get_body) {
+        let other_del = fm_cap.get(1).map_or("", |m| m.as_str());
+        if let Some(om) = ir
+            .models
+            .iter()
+            .find(|m| to_prisma_delegate_name(&m.name) == other_del)
+        {
+            if om.name != primary_model.name
+                && om
+                    .fields
+                    .iter()
+                    .any(|f| f.is_relation && !f.list && f.ty == primary_model.name)
+            {
+                matched_child_model = Some(om.name.clone());
+                break;
+            }
+        }
+    }
+
+    let Some(child_name) = matched_child_model else {
+        return content.to_string();
+    };
+
+    let mut include_entries: Vec<String> = Vec::new();
+    for rf in &primary_model.fields {
+        if !rf.is_relation {
+            continue;
+        }
+        if rf.list && rf.ty == child_name {
+            include_entries.push(format!("        {}: true,", rf.name));
+        } else if !rf.list && rf.ty == "User" {
+            let user_cols: Vec<&str> = ir
+                .models
+                .iter()
+                .find(|m| m.name == "User")
+                .map(|um| {
+                    let mut cols = vec!["id"];
+                    if um.fields.iter().any(|f| f.name == "name") {
+                        cols.push("name");
+                    }
+                    if um.fields.iter().any(|f| f.name == "email") {
+                        cols.push("email");
+                    }
+                    cols
+                })
+                .unwrap_or_else(|| vec!["id", "email"]);
+            let sel = user_cols
+                .iter()
+                .map(|c| format!("{}: true", c))
+                .collect::<Vec<_>>()
+                .join(", ");
+            include_entries.push(format!("        {}: {{ select: {{ {} }} }},", rf.name, sel));
+        }
+    }
+
+    let new_body = if include_entries.is_empty() {
+        format!(
+            "\n  try {{\n    const items = await prisma.{primary_del}.findMany();\n    return NextResponse.json(items);\n  }} catch (err) {{\n    console.error(err);\n    return NextResponse.json({{ error: 'Database error' }}, {{ status: 500 }});\n  }}\n",
+            primary_del = primary_del
+        )
+    } else {
+        format!(
+            "\n  try {{\n    const items = await prisma.{primary_del}.findMany({{\n      include: {{\n{inc}\n      }},\n    }});\n    return NextResponse.json(items);\n  }} catch (err) {{\n    console.error(err);\n    return NextResponse.json({{ error: 'Database error' }}, {{ status: 500 }});\n  }}\n",
+            primary_del = primary_del,
+            inc = include_entries.join("\n")
+        )
+    };
+
+    let mut out = String::with_capacity(content.len() + new_body.len());
+    out.push_str(&content[..open_brace + 1]);
+    out.push_str(&new_body);
+    out.push_str(&content[close_brace..]);
+    out
 }
 
 fn find_matching_brace_byte(src: &str, open_brace: usize) -> Option<usize> {
@@ -1956,6 +3626,298 @@ pub fn reconcile_client_prisma_enum_mocks(
             caps[0].to_string()
         })
         .to_string()
+}
+
+/// Schema-driven JSX child rendering guard for Prisma relation objects/arrays and raw FK CUIDs:
+/// 1. Standalone JSX child `{obj.rel}` where `rel` is a Prisma relation field (e.g. `doctor.availability`)
+///    is wrapped safely so arrays render `"N items"` and objects render a readable label instead of crashing
+///    React with `Error: Objects are not valid as a React child`.
+/// 2. Standalone JSX child `{obj.patientId}` where `patientId` pairs with singular relation `patient`
+///    prefers the related record's display name (`patient.name` / `patient.user.name`) over the raw CUID.
+pub fn reconcile_client_prisma_jsx_rendering(
+    proj_dir: &std::path::Path,
+    file_path: &str,
+    content: &str,
+) -> String {
+    let path_low = file_path.replace('\\', "/").to_lowercase();
+    if !(path_low.ends_with(".tsx") || path_low.ends_with(".jsx")) {
+        return content.to_string();
+    }
+    if path_low.contains("/api/") || path_low.ends_with("/route.ts") || path_low.ends_with("/route.js") {
+        return content.to_string();
+    }
+
+    let Some(schema_path) = [
+        proj_dir.join("prisma/schema.prisma"),
+        proj_dir.join("schema.prisma"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file()) else {
+        return content.to_string();
+    };
+    let Ok(schema_src) = std::fs::read_to_string(&schema_path) else {
+        return content.to_string();
+    };
+    let ir = crate::templates::parse_prisma_schema(&schema_src);
+    if ir.models.is_empty() {
+        return content.to_string();
+    }
+
+    let mut scalar_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut relation_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut fk_to_rel: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut flat_rel_to_rel: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut title_only_models: Vec<String> = Vec::new();
+    let mut name_only_models: Vec<String> = Vec::new();
+
+    for m in &ir.models {
+        let mut has_name = false;
+        let mut has_title = false;
+        for f in &m.fields {
+            if !f.is_relation {
+                scalar_names.insert(f.name.clone());
+                if f.name == "name" {
+                    has_name = true;
+                } else if f.name == "title" {
+                    has_title = true;
+                }
+            }
+        }
+        let m_low = m.name.to_lowercase();
+        if has_title && !has_name && m_low != "user" {
+            title_only_models.push(m_low);
+        } else if has_name && !has_title {
+            name_only_models.push(m_low);
+        }
+    }
+    for m in &ir.models {
+        for f in &m.fields {
+            if f.is_relation
+                && !scalar_names.contains(&f.name)
+                && !matches!(
+                    f.name.as_str(),
+                    "icon"
+                        | "children"
+                        | "label"
+                        | "title"
+                        | "value"
+                        | "status"
+                        | "data"
+                        | "items"
+                        | "type"
+                        | "name"
+                )
+            {
+                relation_names.insert(f.name.clone());
+            }
+            if f.is_relation && !f.list {
+                for suffix in ["Name", "Title"] {
+                    let flat = format!("{}{}", f.name, suffix);
+                    if !scalar_names.contains(&flat) {
+                        flat_rel_to_rel
+                            .entry(flat)
+                            .or_insert_with(|| f.name.clone());
+                    }
+                }
+            }
+            if !f.is_relation && f.name.ends_with("Id") && f.name.len() > 2 {
+                let base = &f.name[..f.name.len() - 2];
+                if let Some(rel) = m
+                    .fields
+                    .iter()
+                    .find(|r| r.is_relation && !r.list && r.name.eq_ignore_ascii_case(base))
+                {
+                    fk_to_rel
+                        .entry(f.name.clone())
+                        .or_insert_with(|| rel.name.clone());
+                }
+            }
+        }
+    }
+    if relation_names.is_empty()
+        && fk_to_rel.is_empty()
+        && flat_rel_to_rel.is_empty()
+        && title_only_models.is_empty()
+        && name_only_models.is_empty()
+    {
+        return content.to_string();
+    }
+
+    let Some(tree) = crate::ast_engine::parse_source(file_path, content) else {
+        return content.to_string();
+    };
+    let Ok(re_member) =
+        regex::Regex::new(r"^([a-z_$][A-Za-z0-9_$]*)\??\.([a-z_$][A-Za-z0-9_$]*)$")
+    else {
+        return content.to_string();
+    };
+    let Ok(re_rel_join) = regex::Regex::new(
+        r"^([a-z_$][A-Za-z0-9_$]*)\??\.([a-z_$][A-Za-z0-9_$]*)\??\.join\(([^)]*)\)$",
+    ) else {
+        return content.to_string();
+    };
+    let is_tsx = path_low.ends_with(".tsx");
+    let skip_obj = |obj: &str| {
+        matches!(
+            obj,
+            "params"
+                | "searchParams"
+                | "session"
+                | "query"
+                | "process"
+                | "window"
+                | "document"
+                | "console"
+                | "Math"
+                | "Object"
+                | "Array"
+                | "JSON"
+                | "Date"
+                | "errors"
+                | "fieldErrors"
+                | "formErrors"
+        )
+    };
+
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "jsx_expression" {
+            if let Some(parent) = node.parent() {
+                if matches!(parent.kind(), "jsx_element" | "jsx_fragment") {
+                    let parent_slice_low = content
+                        .get(parent.start_byte()..parent.end_byte().min(parent.start_byte() + 32))
+                        .unwrap_or("")
+                        .trim_start()
+                        .to_ascii_lowercase();
+                    if !parent_slice_low.starts_with("<script") {
+                        if let Some(expr_src) = content.get(node.start_byte()..node.end_byte()) {
+                            let inner = expr_src
+                                .trim()
+                                .strip_prefix('{')
+                                .and_then(|s| s.strip_suffix('}'))
+                                .map(str::trim)
+                                .unwrap_or("");
+                            if let Some(caps) = re_member.captures(inner) {
+                                let obj = caps.get(1).map_or("", |m| m.as_str());
+                                let prop = caps.get(2).map_or("", |m| m.as_str());
+                                if !skip_obj(obj) {
+                                    if relation_names.contains(prop) {
+                                        edits.push((
+                                            node.start_byte(),
+                                            node.end_byte(),
+                                            format!(
+                                                "{{Array.isArray(({obj} as any)?.{prop}) ? `${{({obj} as any).{prop}.length}} items` : typeof ({obj} as any)?.{prop} === 'object' && ({obj} as any)?.{prop} !== null ? String(({obj} as any)?.{prop}?.name ?? ({obj} as any)?.{prop}?.title ?? ({obj} as any)?.{prop}?.email ?? ({obj} as any)?.{prop}?.user?.name ?? ({obj} as any)?.{prop}?.id ?? '—') : String(({obj} as any)?.{prop} ?? '—')}}",
+                                                obj = obj,
+                                                prop = prop
+                                            ),
+                                        ));
+                                    } else if let Some(rel) = fk_to_rel.get(prop) {
+                                        edits.push((
+                                            node.start_byte(),
+                                            node.end_byte(),
+                                            format!(
+                                                "{{(({obj} as any)?.{rel}?.name ?? ({obj} as any)?.{rel}?.title ?? ({obj} as any)?.{rel}?.user?.name ?? ({obj} as any)?.{rel}?.User?.name ?? ({obj} as any)?.{rel}?.email ?? ({obj} as any)?.{prop} ?? '—')}}",
+                                                obj = obj,
+                                                rel = rel,
+                                                prop = prop
+                                            ),
+                                        ));
+                                    } else if let Some(rel) = flat_rel_to_rel.get(prop) {
+                                        edits.push((
+                                            node.start_byte(),
+                                            node.end_byte(),
+                                            format!(
+                                                "{{(({obj} as any)?.{prop} ?? ({obj} as any)?.{rel}?.name ?? ({obj} as any)?.{rel}?.title ?? ({obj} as any)?.{rel}?.user?.name ?? ({obj} as any)?.{rel}?.User?.name ?? ({obj} as any)?.{rel}?.email ?? '—')}}",
+                                                obj = obj,
+                                                prop = prop,
+                                                rel = rel
+                                            ),
+                                        ));
+                                    } else if prop == "name" && !title_only_models.is_empty() {
+                                        let obj_low = obj.to_lowercase();
+                                        let matches_title_only = (obj_low != "user"
+                                            && title_only_models.iter().any(|tm| {
+                                                obj_low == *tm || obj_low.starts_with(tm) || obj_low.ends_with(tm)
+                                            }))
+                                            || (matches!(obj_low.as_str(), "item" | "row" | "record" | "entry")
+                                                && name_only_models.iter().all(|nm| nm == "user"));
+                                        if matches_title_only {
+                                            edits.push((
+                                                node.start_byte(),
+                                                node.end_byte(),
+                                                format!(
+                                                    "{{(({obj} as any)?.title ?? ({obj} as any)?.name ?? '')}}",
+                                                    obj = obj
+                                                ),
+                                            ));
+                                        }
+                                    } else if prop == "title" && !name_only_models.is_empty() {
+                                        let obj_low = obj.to_lowercase();
+                                        let matches_name_only = name_only_models.iter().any(|nm| {
+                                            obj_low == *nm || obj_low.starts_with(nm) || obj_low.ends_with(nm)
+                                        });
+                                        if matches_name_only {
+                                            edits.push((
+                                                node.start_byte(),
+                                                node.end_byte(),
+                                                format!(
+                                                    "{{(({obj} as any)?.name ?? ({obj} as any)?.title ?? '')}}",
+                                                    obj = obj
+                                                ),
+                                            ));
+                                        }
+                                    }
+                                }
+                            } else if let Some(caps) = re_rel_join.captures(inner) {
+                                let obj = caps.get(1).map_or("", |m| m.as_str());
+                                let prop = caps.get(2).map_or("", |m| m.as_str());
+                                let raw_sep = caps.get(3).map_or("", |m| m.as_str());
+                                if !skip_obj(obj) && relation_names.contains(prop) {
+                                    let sep = if raw_sep.trim().is_empty() {
+                                        "', '"
+                                    } else {
+                                        raw_sep.trim()
+                                    };
+                                    let item_param = if is_tsx { "(__x: any)" } else { "(__x)" };
+                                    edits.push((
+                                        node.start_byte(),
+                                        node.end_byte(),
+                                        format!(
+                                            "{{(Array.isArray(({obj} as any)?.{prop}) ? ({obj} as any).{prop}.map({item_param} => typeof __x === 'object' && __x !== null ? (__x.name ?? __x.title ?? __x.dayOfWeek ?? __x.day ?? (__x.startTime ? new Date(__x.startTime).toLocaleTimeString([], {{ hour: '2-digit', minute: '2-digit' }}) : __x.id ?? '')) : String(__x)).filter(Boolean).join({sep}) : String(({obj} as any)?.{prop} ?? '—'))}}",
+                                            obj = obj,
+                                            prop = prop,
+                                            item_param = item_param,
+                                            sep = sep
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for ch in node.named_children(&mut cursor) {
+            stack.push(ch);
+        }
+    }
+
+    if edits.is_empty() {
+        return content.to_string();
+    }
+    edits.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut candidate = content.to_string();
+    let mut last_start = usize::MAX;
+    for (start, end, repl) in edits {
+        if end <= last_start && end <= candidate.len() && start <= end {
+            candidate.replace_range(start..end, &repl);
+            last_start = start;
+        }
+    }
+    crate::ast_engine::verified_rewrite(file_path, content, candidate)
+        .unwrap_or_else(|| content.to_string())
 }
 
 fn split_tailwind_apply_tokens(body: &str) -> Vec<String> {
@@ -3475,6 +5437,94 @@ pub fn widen_narrow_ui_props_interfaces(content: &str) -> String {
     out
 }
 
+pub fn widen_inline_component_props(content: &str) -> String {
+    let Ok(comp_re) = regex::Regex::new(
+        r#"(?m)^[ \t]*(?:export\s+(?:default\s+)?)?(?:function\s+[A-Z][A-Za-z0-9_]*\s*(?:<[^>\r\n]*>)?\s*\(|(?:const|let|var)\s+[A-Z][A-Za-z0-9_]*\s*=\s*(?:<[^>\r\n]*>)?\s*\()"#,
+    ) else {
+        return content.to_string();
+    };
+    let bytes = content.as_bytes();
+    let mut insertions: Vec<(usize, String)> = Vec::new();
+
+    for m in comp_re.find_iter(content) {
+        let open_paren = m.end() - 1;
+        let Some(close_paren) = find_balanced_delimiter_bytes(content, open_paren, b'(', b')') else {
+            continue;
+        };
+        let mut i = open_paren + 1;
+        let mut depth = 0usize;
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut in_tick = false;
+        let mut esc = false;
+        let mut colon_pos: Option<usize> = None;
+
+        while i < close_paren {
+            let b = bytes[i];
+            if esc {
+                esc = false;
+            } else if b == b'\\' && (in_single || in_double || in_tick) {
+                esc = true;
+            } else if b == b'\'' && !in_double && !in_tick {
+                in_single = !in_single;
+            } else if b == b'"' && !in_single && !in_tick {
+                in_double = !in_double;
+            } else if b == b'`' && !in_single && !in_double {
+                in_tick = !in_tick;
+            } else if !in_single && !in_double && !in_tick {
+                match b {
+                    b'{' | b'(' | b'[' => depth += 1,
+                    b'}' | b')' | b']' => depth = depth.saturating_sub(1),
+                    b':' if depth == 0 => {
+                        colon_pos = Some(i);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+
+        let Some(cpos) = colon_pos else { continue };
+        let mut p = cpos + 1;
+        while p < close_paren && bytes[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if bytes.get(p) != Some(&b'{') {
+            continue;
+        }
+        let Some(type_close) = find_balanced_delimiter_bytes(content, p, b'{', b'}') else {
+            continue;
+        };
+        if type_close >= close_paren {
+            continue;
+        }
+        let type_body = &content[p + 1..type_close];
+        if type_body.contains("[key:") || type_body.contains("Record<") {
+            continue;
+        }
+        let trimmed = type_body.trim_end();
+        let insert_pos = p + 1 + trimmed.len();
+        let sep = if trimmed.is_empty() || trimmed.ends_with(';') || trimmed.ends_with(',') {
+            ""
+        } else {
+            ";"
+        };
+        insertions.push((insert_pos, format!("{} [key: string]: any;", sep)));
+    }
+
+    if insertions.is_empty() {
+        return content.to_string();
+    }
+    insertions.sort_by_key(|(pos, _)| *pos);
+    insertions.dedup_by_key(|(pos, _)| *pos);
+    let mut out = content.to_string();
+    for (pos, snippet) in insertions.into_iter().rev() {
+        out.insert_str(pos, &snippet);
+    }
+    out
+}
+
 fn find_balanced_delimiter_bytes(src: &str, open_idx: usize, open_b: u8, close_b: u8) -> Option<usize> {
     let bytes = src.as_bytes();
     if bytes.get(open_idx) != Some(&open_b) {
@@ -3753,7 +5803,71 @@ pub fn repair_ui_fc_missing_children_prop(content: &str) -> String {
     out
 }
 
+/// Rewrites `@/components/ui/<Name>` imports whose casing differs from the actual on-disk file stem
+/// (e.g. `@/components/ui/Table` vs `table.tsx`) so case-insensitive filesystems never trigger TS1149/TS1261.
+pub fn reconcile_ui_import_casing(proj_dir: &std::path::Path) {
+    let src_root = if proj_dir.join("src").is_dir() { proj_dir.join("src") } else { proj_dir.to_path_buf() };
+    let ui_dir = src_root.join("components/ui");
+    let Ok(entries) = std::fs::read_dir(&ui_dir) else { return };
+    let mut disk_stems: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(ext) = p.extension().and_then(|x| x.to_str()) else { continue };
+        if !matches!(ext, "tsx" | "ts" | "jsx" | "js") {
+            continue;
+        }
+        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+            disk_stems.insert(stem.to_lowercase(), stem.to_string());
+        }
+    }
+    if disk_stems.is_empty() {
+        return;
+    }
+    let Ok(re_ui_imp) = regex::Regex::new(r#"(['"])@/components/ui/([A-Za-z0-9_-]+)(['"])"#) else { return };
+    let mut stack = vec![src_root.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(ents) = std::fs::read_dir(&dir) else { continue };
+        for e in ents.flatten() {
+            let p = e.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if p.is_dir() {
+                if !matches!(name, "node_modules" | ".next" | ".git") {
+                    stack.push(p);
+                }
+                continue;
+            }
+            if !(name.ends_with(".tsx") || name.ends_with(".ts") || name.ends_with(".jsx") || name.ends_with(".js")) {
+                continue;
+            }
+            let Ok(src) = std::fs::read_to_string(&p) else { continue };
+            if !src.contains("@/components/ui/") {
+                continue;
+            }
+            let mut changed = false;
+            let new_src = re_ui_imp
+                .replace_all(&src, |caps: &regex::Captures| {
+                    let imported = &caps[2];
+                    match disk_stems.get(&imported.to_lowercase()) {
+                        Some(actual) if actual != imported => {
+                            changed = true;
+                            format!("{}@/components/ui/{}{}", &caps[1], actual, &caps[3])
+                        }
+                        _ => caps[0].to_string(),
+                    }
+                })
+                .into_owned();
+            if changed {
+                let _ = std::fs::write(&p, new_src);
+            }
+        }
+    }
+}
+
 pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
+    reconcile_ui_import_casing(proj_dir);
     let raw_src_dir = proj_dir.join("src");
     let has_src = raw_src_dir.exists();
     let has_root_layout = !has_src
@@ -4069,7 +6183,20 @@ pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
                             if matches!(ext, "tsx" | "jsx") && content.contains('<') {
                                 let known = crate::self_healing::collect_declared_or_imported_idents(&content);
                                 let missing_jsx = crate::self_healing::extract_unimported_jsx_components(&content, &known, true, &[]);
+                                let uses_chart_library = content.contains("from 'recharts'")
+                                    || content.contains("from \"recharts\"")
+                                    || content.contains("from 'chart.js'")
+                                    || content.contains("from \"chart.js\"")
+                                    || content.contains("from '@nivo/");
                                 for sym in missing_jsx {
+                                    if uses_chart_library
+                                        && matches!(
+                                            sym.as_str(),
+                                            "Tooltip" | "Legend" | "Label" | "LabelList" | "Cell" | "ReferenceLine"
+                                        )
+                                    {
+                                        continue;
+                                    }
                                     if is_auto_synthesizable_ui_tag(&sym) {
                                         unimported_standard_tags.insert(sym);
                                     }
@@ -4080,8 +6207,16 @@ pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
                                 for cap in def_re.captures_iter(&content) {
                                     let def_sym = cap.get(1).map(|m| m.as_str()).unwrap_or("");
                                     let spec = cap.get(2).map(|m| m.as_str()).unwrap_or("");
-                                    if let Some(target) = resolve_ui_spec(spec, true) {
-                                        file_imported_targets.entry(def_sym.to_string()).or_insert(target);
+                                    if let Some(target) = resolve_ui_spec(spec, false) {
+                                        if target.is_file() {
+                                            file_imported_targets.entry(def_sym.to_string()).or_insert(target.clone());
+                                        }
+                                        // Synthesize missing `@/components/ui/<Sub>` default imports so Webpack never fails with Module not found.
+                                        if !def_sym.is_empty() && !target.is_file() && target.starts_with(&ui_dir) {
+                                            file_imported_targets.entry(def_sym.to_string()).or_insert(target.clone());
+                                            demanded_syms_anywhere.insert(def_sym.to_string());
+                                            demanded.entry(target).or_default().insert(def_sym.to_string());
+                                        }
                                     }
                                 }
                             }
@@ -4098,6 +6233,28 @@ pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
                                                 .entry(parent.to_string())
                                                 .or_default()
                                                 .insert(sub.to_string());
+                                        }
+                                    }
+                                }
+                                // Also catch `const { Option } = Select;` destructuring of imported UI components
+                                if let Ok(re_destr) = regex::Regex::new(r"\bconst\s*\{\s*([^}]+)\s*\}\s*=\s*([A-Z][A-Za-z0-9_]*)\b") {
+                                    for cap in re_destr.captures_iter(&content) {
+                                        let parent = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+                                        if let Some(target) = file_imported_targets.get(parent) {
+                                            for part in cap[1].split(',') {
+                                                let sub = part.split(':').next().unwrap_or("").trim();
+                                                if !sub.is_empty()
+                                                    && sub.chars().next().map_or(false, |c| c.is_ascii_uppercase())
+                                                    && sub.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                                                {
+                                                    compound_demands
+                                                        .entry(target.clone())
+                                                        .or_default()
+                                                        .entry(parent.to_string())
+                                                        .or_default()
+                                                        .insert(sub.to_string());
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -4263,7 +6420,7 @@ pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
             for sym in &combined_demands {
                 if !has_named_export_symbol(&content, sym) {
                     let fallback = match sym.as_str() {
-                        "Option" => "export const Option = ({ children, ...props }: any) => <option {...props}>{children}</option>;\n".to_string(),
+                        "Option" | "SelectOption" => format!("export const {} = ({{ children, ...props }}: any) => <option {{...props}}>{{children}}</option>;\n", sym),
                         "Button" => "export const Button = ({ children, variant = 'primary', size = 'md', asChild = false, className = '', ...props }: any) => { const hasBg = /\\bbg-/.test(className || ''); const vCls = hasBg ? '' : (variant === 'outline' || variant === 'secondary' ? 'border border-slate-300 bg-white text-slate-900 hover:bg-slate-50' : variant === 'ghost' ? 'text-slate-700 hover:bg-slate-100' : variant === 'destructive' ? 'bg-red-600 text-white hover:bg-red-500' : 'bg-indigo-600 text-white hover:bg-indigo-500'); const cls = `inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50 ${vCls} ${className}`; return asChild ? <span className={cls} {...props}>{children}</span> : <button className={cls} {...props}>{children}</button>; };\n".to_string(),
                         "Card" | "CardContent" => format!("export const {} = ({{ children, className = '', ...props }}: any) => <div className={{`rounded-xl border border-slate-200 bg-white p-4 shadow-sm ${{className}}`}} {{...props}}>{{children}}</div>;\n", sym),
                         "CardHeader" => "export const CardHeader = ({ children, className = '', ...props }: any) => <div className={`mb-3 flex flex-col gap-1 ${className}`} {...props}>{children}</div>;\n".to_string(),
@@ -4272,7 +6429,7 @@ pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
                         "Badge" => "export const Badge = ({ children, variant = 'default', className = '', ...props }: any) => <span className={`inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-800 ${className}`} {...props}>{children}</span>;\n".to_string(),
                         "Input" | "TextInput" => format!("export const {} = ({{ label, error, onChangeText, onChange, className = '', ...props }}: any) => {{ const c = className || ''; const contrast = `${{/\\bbg-/.test(c) ? '' : 'bg-white'}} ${{/\\btext-/.test(c) ? '' : 'text-slate-900'}} ${{/\\bplaceholder:/.test(c) ? '' : 'placeholder:text-slate-400'}}`; return <input onChange={{onChange || (onChangeText ? (e: any) => onChangeText(e.target.value) : undefined)}} className={{`w-full rounded-lg border border-slate-300 px-3 py-2 text-sm ${{contrast}} ${{c}}`}} {{...props}} />; }};\n", sym),
                         "Textarea" => "export const Textarea = ({ label, error, onChangeText, onChange, className = '', ...props }: any) => { const c = className || ''; const contrast = `${/\\bbg-/.test(c) ? '' : 'bg-white'} ${/\\btext-/.test(c) ? '' : 'text-slate-900'} ${/\\bplaceholder:/.test(c) ? '' : 'placeholder:text-slate-400'}`; return <textarea onChange={onChange || (onChangeText ? (e: any) => onChangeText(e.target.value) : undefined)} className={`w-full rounded-lg border border-slate-300 px-3 py-2 text-sm ${contrast} ${c}`} {...props} />; };\n".to_string(),
-                        "Select" => "export const Select = ({ children, options, label, onValueChange, onChange, className = '', ...props }: any) => { const c = className || ''; const contrast = `${/\\bbg-/.test(c) ? '' : 'bg-white'} ${/\\btext-/.test(c) ? '' : 'text-slate-900'}`; const handleChange = (e: any) => { onChange?.(e); onValueChange?.(e.target.value); }; return <select onChange={handleChange} className={`w-full rounded-lg border border-slate-300 px-3 py-2 text-sm ${contrast} ${c}`} {...props}>{Array.isArray(options) ? options.map((opt: any, idx: number) => <option key={idx} value={opt?.value ?? opt}>{opt?.label ?? opt}</option>) : children}</select>; };\n".to_string(),
+                        "Select" => "export const Select: React.FC<any> & Record<string, any> = Object.assign(({ children, options, label, onValueChange, onChange, className = '', ...props }: any) => { const c = className || ''; const contrast = `${/\\bbg-/.test(c) ? '' : 'bg-white'} ${/\\btext-/.test(c) ? '' : 'text-slate-900'}`; const handleChange = (e: any) => { onChange?.(e); onValueChange?.(e.target.value); }; return <select onChange={handleChange} className={`w-full rounded-lg border border-slate-300 px-3 py-2 text-sm ${contrast} ${c}`} {...props}>{Array.isArray(options) ? options.map((opt: any, idx: number) => <option key={idx} value={opt?.value ?? opt}>{opt?.label ?? opt}</option>) : children}</select>; }, { Option: ({ children, ...props }: any) => <option {...props}>{children}</option> });\n".to_string(),
                         "Label" => "export const Label = ({ children, className = '', ...props }: any) => <label className={`text-sm font-medium text-slate-700 ${className}`} {...props}>{children}</label>;\n".to_string(),
                         "Checkbox" => "export const Checkbox = ({ checked, defaultChecked, onCheckedChange, onChange, className = '', ...props }: any) => { const handleChange = (e: any) => { onChange?.(e); onCheckedChange?.(Boolean(e.target.checked)); }; return <input type=\"checkbox\" checked={checked} defaultChecked={defaultChecked} onChange={handleChange} className={`h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer ${className}`} {...props} />; };\n".to_string(),
                         "Switch" => "export const Switch = ({ checked, defaultChecked = false, onCheckedChange, onChange, onClick, children, className = '', ...props }: any) => { const [internal, setInternal] = React.useState(Boolean(defaultChecked)); const isOn = checked !== undefined ? Boolean(checked) : internal; const toggle = (e: any) => { const next = !isOn; if (checked === undefined) setInternal(next); onClick?.(e); onChange?.(e); onCheckedChange?.(next); }; return <button type=\"button\" role=\"switch\" aria-checked={isOn} onClick={toggle} className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors ${isOn ? 'bg-indigo-600' : 'bg-slate-200'} ${className}`} {...props}><span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${isOn ? 'translate-x-4' : 'translate-x-0'}`} />{children}</button>; };\n".to_string(),
@@ -4315,13 +6472,13 @@ pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
                         "Skeleton" => "export const Skeleton = ({ children, className = '', ...props }: any) => <div className={`animate-pulse rounded-md bg-slate-200 ${className}`} {...props}>{children}</div>;\n".to_string(),
                         "Separator" => "export const Separator = ({ className = '', ...props }: any) => <hr className={`my-2 border-slate-200 ${className}`} {...props} />;\n".to_string(),
                         "Table" => "export const Table = ({ children, className = '', ...props }: any) => <table className={`w-full caption-bottom text-sm ${className}`} {...props}>{children}</table>;\n".to_string(),
-                        "TableHeader" => "export const TableHeader = ({ children, className = '', ...props }: any) => <thead className={className} {...props}>{children}</thead>;\n".to_string(),
-                        "TableBody" => "export const TableBody = ({ children, className = '', ...props }: any) => <tbody className={className} {...props}>{children}</tbody>;\n".to_string(),
-                        "TableFooter" => "export const TableFooter = ({ children, className = '', ...props }: any) => <tfoot className={className} {...props}>{children}</tfoot>;\n".to_string(),
-                        "TableRow" => "export const TableRow = ({ children, className = '', ...props }: any) => <tr className={`border-b border-slate-200 transition-colors ${className}`} {...props}>{children}</tr>;\n".to_string(),
-                        "TableHead" => "export const TableHead = ({ children, className = '', ...props }: any) => <th className={`px-3 py-2 text-left font-medium text-slate-600 ${className}`} {...props}>{children}</th>;\n".to_string(),
+                        "TableHeader" | "Thead" => format!("export const {} = ({{ children, className = '', ...props }}: any) => <thead className={{className}} {{...props}}>{{children}}</thead>;\n", sym),
+                        "TableBody" | "Tbody" => format!("export const {} = ({{ children, className = '', ...props }}: any) => <tbody className={{className}} {{...props}}>{{children}}</tbody>;\n", sym),
+                        "TableFooter" | "Tfoot" => format!("export const {} = ({{ children, className = '', ...props }}: any) => <tfoot className={{className}} {{...props}}>{{children}}</tfoot>;\n", sym),
+                        "TableRow" | "Tr" => format!("export const {} = ({{ children, className = '', ...props }}: any) => <tr className={{`border-b border-slate-200 transition-colors ${{className}}`}} {{...props}}>{{children}}</tr>;\n", sym),
+                        "TableHead" | "Th" => format!("export const {} = ({{ children, className = '', ...props }}: any) => <th className={{`px-3 py-2 text-left font-medium text-slate-600 ${{className}}`}} {{...props}}>{{children}}</th>;\n", sym),
                         "TableHeaderCell" => "export const TableHeaderCell = ({ children, className = '', ...props }: any) => <th className={`px-3 py-2 text-left font-medium text-slate-600 ${className}`} {...props}>{children}</th>;\n".to_string(),
-                        "TableCell" => "export const TableCell = ({ children, className = '', ...props }: any) => <td className={`px-3 py-2 align-middle ${className}`} {...props}>{children}</td>;\n".to_string(),
+                        "TableCell" | "Td" => format!("export const {} = ({{ children, className = '', ...props }}: any) => <td className={{`px-3 py-2 align-middle ${{className}}`}} {{...props}}>{{children}}</td>;\n", sym),
                         "TableCaption" => "export const TableCaption = ({ children, className = '', ...props }: any) => <caption className={`mt-2 text-sm text-slate-500 ${className}`} {...props}>{children}</caption>;\n".to_string(),
                         "Toaster" => "export const Toaster = () => null;\n".to_string(),
                         "toast" => "export const toast: ((opts?: any) => any) & { success: (msg?: any, opts?: any) => any; error: (msg?: any, opts?: any) => any; info: (msg?: any, opts?: any) => any; warning: (msg?: any, opts?: any) => any; warn: (msg?: any, opts?: any) => any; loading: (msg?: any, opts?: any) => any; dismiss: (id?: string) => void } = Object.assign((opts?: any) => { if (typeof window !== 'undefined') console.info('[toast]', opts?.title || opts?.description || opts); return { id: 'axiom-toast', dismiss: () => {}, update: () => {} }; }, { success: (msg?: any) => ({ id: 'axiom-toast', message: msg }), error: (msg?: any) => ({ id: 'axiom-toast', message: msg }), info: (msg?: any) => ({ id: 'axiom-toast', message: msg }), warning: (msg?: any) => ({ id: 'axiom-toast', message: msg }), warn: (msg?: any) => ({ id: 'axiom-toast', message: msg }), loading: (msg?: any) => ({ id: 'axiom-toast', message: msg }), dismiss: () => {} });\n".to_string(),
@@ -4425,6 +6582,7 @@ pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
 
                 for sub in subs {
                     let already_attached = content.contains(&format!("({}).{} =", parent, sub))
+                        || content.contains(&format!("({} as any).{} =", parent, sub))
                         || content.contains(&format!("{}.{} =", parent, sub))
                         || content.contains(&format!("Object.assign({},", parent));
                     if already_attached {
@@ -4933,9 +7091,18 @@ pub fn sanitize_optional_user_password_access(content: &str) -> String {
 }
 
 pub fn sanitize_react_icons_imports(content: &str) -> String {
-    let normalized = content
+    let mut normalized = content
         .replace("HiOutlineDollarSign", "HiOutlineCurrencyDollar")
         .replace("HiDollarSign", "HiCurrencyDollar");
+    if normalized.contains("react-icons/") {
+        if let Ok(re_deep_icon) = regex::Regex::new(
+            r#"(?m)^([ \t]*)import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"]react-icons/([a-z0-9]+)/[^'"]+['"]\s*;?"#,
+        ) {
+            normalized = re_deep_icon
+                .replace_all(&normalized, "${1}import { ${2} } from 'react-icons/${3}';")
+                .into_owned();
+        }
+    }
     let mut result = Vec::new();
     let lines: Vec<&str> = normalized.lines().collect();
     
@@ -6439,6 +8606,169 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
         }
     }
 
+    // 3b2. Strip invalid `.gt(...)`/`.lt(...)`/`.gte(...)`/`.lte(...)` chained directly on `z.date()` / `z.coerce.date()`
+    // (Zod v3 `ZodDate` has `.min()`/`.max()`, not `.gt()`/`.lt()`/`z.refine(...)`).
+    if out.contains("date()")
+        && (out.contains(".gt(") || out.contains(".lt(") || out.contains(".gte(") || out.contains(".lte("))
+    {
+        if let Ok(re_date_cmp) = regex::Regex::new(
+            r"(z\.(?:coerce\.)?date\s*\(\s*\))\s*\.(?:gt|lt|gte|lte)\s*\(",
+        ) {
+            let mut cursor = 0usize;
+            let mut rebuilt = String::with_capacity(out.len());
+            let mut changed_cmp = false;
+            while let Some(m) = re_date_cmp.find_at(&out, cursor) {
+                let Some(caps) = re_date_cmp.captures(&out[m.start()..m.end()]) else {
+                    break;
+                };
+                let date_expr = caps.get(1).map_or("z.coerce.date()", |c| c.as_str());
+                let open_paren = m.end() - 1;
+                if let Some(close_paren) = find_balanced_delimiter_bytes(&out, open_paren, b'(', b')') {
+                    rebuilt.push_str(&out[cursor..m.start()]);
+                    rebuilt.push_str(date_expr);
+                    cursor = close_paren + 1;
+                    changed_cmp = true;
+                } else {
+                    rebuilt.push_str(&out[cursor..m.end()]);
+                    cursor = m.end();
+                }
+            }
+            if changed_cmp {
+                rebuilt.push_str(&out[cursor..]);
+                out = rebuilt;
+            }
+        }
+    }
+
+    // 3b3. Rewrite `.uuid()` on entity IDs (`id`, `*Id`) to `.min(1)` so Prisma `@default(cuid())` IDs never get 400-rejected.
+    if out.contains(".uuid(") {
+        if let Ok(re_cuid_id) = regex::Regex::new(
+            r"(\b(?:id|[A-Za-z0-9_]+Id)\s*:\s*z\.string\s*\(\s*\))\.uuid\s*\([^)]*\)",
+        ) {
+            out = re_cuid_id.replace_all(&out, "${1}.min(1)").into_owned();
+        }
+    }
+
+    // 3b4. When an update schema derives from `.partial()` on a create schema lacking `id` and `.id` is accessed
+    // on parsed results (e.g. `where: { id: validatedBody.id }`), extend with `id: z.string().min(1)` (TS2339).
+    if out.contains(".partial()") && out.contains(".id") && !out.contains(".partial().extend(") {
+        let has_parsed_id_use = regex::Regex::new(
+            r"(?:\bwhere\s*:\s*\{\s*id\s*:\s*[A-Za-z_$][A-Za-z0-9_$]*\.id\b|\b(?:validatedBody|parsed|parsedData|payload|input|data)\.id\b)",
+        )
+        .ok()
+        .map_or(false, |re| re.is_match(&out));
+        if has_parsed_id_use {
+            if let Ok(re_partial) = regex::Regex::new(
+                r"(\bconst\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=\s*[A-Za-z_$][A-Za-z0-9_$]*\.partial\(\s*\))(\s*;)",
+            ) {
+                out = re_partial
+                    .replace_all(&out, "${1}.extend({ id: z.string().min(1) })${2}")
+                    .into_owned();
+            }
+        }
+    }
+
+    // 3b5. Strip illegal synchronous `.default(() => await ...)` in Zod schemas (TS1308 syntax/webpack compile failure),
+    // ensuring `.optional()` remains present so async FK lookups run cleanly inside route handlers instead.
+    if out.contains(".default(") && out.contains("await ") {
+        let mut cursor = 0usize;
+        let mut rebuilt = String::with_capacity(out.len());
+        let mut changed_def = false;
+        while let Some(rel) = out[cursor..].find(".default(") {
+            let pos = cursor + rel;
+            let open_paren = pos + 8; // points to '(' of ".default("
+            if let Some(close_paren) = find_balanced_delimiter_bytes(&out, open_paren, b'(', b')') {
+                let inner = &out[open_paren + 1..close_paren];
+                if inner.contains("await ") || inner.contains("await(") || inner.contains("async ") {
+                    rebuilt.push_str(&out[cursor..pos]);
+                    if !rebuilt.trim_end().ends_with(".optional()") {
+                        rebuilt.push_str(".optional()");
+                    }
+                    cursor = close_paren + 1;
+                    changed_def = true;
+                    continue;
+                }
+                rebuilt.push_str(&out[cursor..close_paren + 1]);
+                cursor = close_paren + 1;
+            } else {
+                rebuilt.push_str(&out[cursor..pos + 9]);
+                cursor = pos + 9;
+            }
+        }
+        if changed_def {
+            rebuilt.push_str(&out[cursor..]);
+            out = rebuilt;
+        }
+    }
+
+        // 3b6. If a typed Zod `.parse(...)` result variable is mutated via property assignment
+        // OR reads a property missing from its `z.object({...})` declaration (e.g. `validatedBody.userId`),
+        // widen the local binding to `: any` so fallback FK/session enrichment does not trigger TS2339.
+        if is_ts && out.contains(".parse(") {
+            if let Ok(re_parse_bind) = regex::Regex::new(
+                r"(?m)\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(([A-Za-z_$][A-Za-z0-9_$]*)\.parse\s*\()",
+            ) {
+                let snapshot = out.clone();
+                let mut mutated_vars: Vec<String> = Vec::new();
+                for cap in re_parse_bind.captures_iter(&snapshot) {
+                    let var = &cap[1];
+                    let schema_name = &cap[3];
+                    let mut_pat = format!(
+                        r"\b{}\.[A-Za-z_$][A-Za-z0-9_$]*\s*=[^=]",
+                        regex::escape(var)
+                    );
+                    let mut needs_widen = regex::Regex::new(&mut_pat)
+                        .ok()
+                        .map_or(false, |re| re.is_match(&snapshot));
+
+                    if !needs_widen {
+                        // Extract declared keys from `const <schema_name> = z.object({ ... })` if present
+                        if let Ok(re_schema_def) = regex::Regex::new(&format!(
+                            r"(?s)\bconst\s+{}\s*=\s*z\.object\s*\(\s*\{{(.*?)\}}\s*\)",
+                            regex::escape(schema_name)
+                        )) {
+                            if let Some(s_cap) = re_schema_def.captures(&snapshot) {
+                                let schema_body = &s_cap[1];
+                                if let Ok(re_prop_read) = regex::Regex::new(&format!(
+                                    r"\b{}\.([A-Za-z_$][A-Za-z0-9_$]*)\b",
+                                    regex::escape(var)
+                                )) {
+                                    for p_cap in re_prop_read.captures_iter(&snapshot) {
+                                        let prop = &p_cap[1];
+                                        let key_pat = format!(r"\b{}\s*:", regex::escape(prop));
+                                        if regex::Regex::new(&key_pat)
+                                            .ok()
+                                            .map_or(false, |rk| !rk.is_match(schema_body))
+                                        {
+                                            needs_widen = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if needs_widen {
+                        mutated_vars.push(var.to_string());
+                    }
+                }
+                if !mutated_vars.is_empty() {
+                    out = re_parse_bind
+                        .replace_all(&snapshot, |caps: &regex::Captures| {
+                            let var = &caps[1];
+                            let tail = &caps[2];
+                            if mutated_vars.iter().any(|v| v == var) {
+                                format!("const {}: any = {}", var, tail)
+                            } else {
+                                caps[0].to_string()
+                            }
+                        })
+                        .into_owned();
+                }
+            }
+        }
+
     // 3c. Express/Pages Router hallucination on App Router `NextResponse`:
     // `NextResponse.status(400).json(payload)` -> `NextResponse.json(payload, { status: 400 })`
     if out.contains("NextResponse.status(") {
@@ -6509,7 +8839,49 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
         out = insert_import_after_use_client(&out, "import type { NextAuthOptions } from 'next-auth';");
     }
 
-    // 3h. Default imports from named-only icon packages (`lucide-react`, `react-icons/<pack>`) -> named imports (TS2604/TS2786)
+    // 3h. Default/hallucinated imports from named-only icon & chart packages (`lucide-react`, `react-icons/<pack>`, `recharts`)
+    if out.contains("lucide-react") {
+        if out.contains("<LucideIcon") {
+            if let Ok(re_lucide_jsx) = regex::Regex::new(r"<LucideIcon(\s+[^>]*?)?\s+icon=\{([A-Za-z_$][A-Za-z0-9_$]*)\}") {
+                out = re_lucide_jsx.replace_all(&out, "<$2$1").into_owned();
+            }
+        }
+        if let Ok(re_lucide_default_named) = regex::Regex::new(
+            r#"(?m)^([ \t]*import\s+)LucideIcon\s*,\s*(\{[^}]+\}\s+from\s+['"]lucide-react['"])"#,
+        ) {
+            out = re_lucide_default_named.replace_all(&out, "$1$2").into_owned();
+        }
+        let body_uses_lucide_type = out
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("import "))
+            .any(|l| l.contains("LucideIcon"));
+        if !body_uses_lucide_type {
+            if let Ok(re_lucide_only_def) = regex::Regex::new(
+                r#"(?m)^[ \t]*import\s+LucideIcon\s+from\s+['"]lucide-react['"]\s*;?[ \t]*\r?\n?"#,
+            ) {
+                out = re_lucide_only_def.replace_all(&out, "").into_owned();
+            }
+        }
+        if out.contains("ZapOn") {
+            if let Ok(re_zapon) = regex::Regex::new(r"\bZapOn\b") {
+                out = re_zapon.replace_all(&out, "Zap").into_owned();
+            }
+        }
+    }
+    if (out.contains("from 'recharts'") || out.contains("from \"recharts\"")) && out.contains("Recharts") {
+        let non_import: String = out
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("import "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !non_import.contains("Recharts.") {
+            if let Ok(re_rc_def) = regex::Regex::new(
+                r#"(?m)^([ \t]*import\s+)Recharts\s*,\s*(\{[^}]+\}\s+from\s+['"]recharts['"])"#,
+            ) {
+                out = re_rc_def.replace_all(&out, "$1$2").into_owned();
+            }
+        }
+    }
     if out.contains("lucide-react") || out.contains("react-icons/") {
         if let Ok(re_icon_def) = regex::Regex::new(
             r#"(?m)^([ \t]*import\s+)([A-Z][A-Za-z0-9_$]*)(\s+from\s+['"](?:lucide-react|react-icons/[a-z0-9]+)['"]\s*;?[ \t]*)\r?$"#,
@@ -6647,6 +9019,20 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
             "ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>",
         );
     }
+    // 3l-b. Same widening for two-member unions missing `HTMLSelectElement` when a `<select` is rendered.
+    if is_ts && low.ends_with(".tsx") && out.contains("<select") && !out.contains(".checked") && !out.contains(".files") {
+        for narrow in [
+            "ChangeEvent<HTMLInputElement | HTMLTextAreaElement>",
+            "ChangeEvent<HTMLTextAreaElement | HTMLInputElement>",
+        ] {
+            if out.contains(narrow) {
+                out = out.replace(
+                    narrow,
+                    "ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>",
+                );
+            }
+        }
+    }
 
     // 3o. Hallucinated scoped Lucide package names (`@lucide-react` / `@lucide/react`) do not exist on npm;
     // normalize them to the official `lucide-react` package.
@@ -6666,19 +9052,37 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
         }
     }
 
-    // 3m. Generic array-constrained hook cast: `<T extends Item[]>` calling `setData(initialFallbackData as T[])` -> `as T`
-    // and `useState<T>(fallbackData)` -> `useState<T>(fallbackData as any)` (TS2345/TS2352)
+    // 3m. Generic array-constrained hook cast:
+    // - Double-array wrapping `<T extends Item[]>(...): { data: T[] }` / `useState<T[]>` -> `<T extends Item = Item>`
+    // - Single-T fallback `<T extends Item[]>` calling `setData(initialFallbackData as T[])` -> `as T`
+    //   and `useState<T>(fallbackData)` -> `useState<T>(fallbackData as any)` (TS2345/TS2352)
     if is_ts && (low.contains("/hooks/") || low.starts_with("hooks/")) {
-        let has_arr_generic = regex::Regex::new(r"<T\s+extends\s+[^>\r\n]+\[\s*\]>")
+        let has_arr_generic = regex::Regex::new(r"<\s*T\s+extends\s+[^>\r\n]+\[\s*\]\s*>")
             .ok()
             .map_or(false, |re| re.is_match(&out));
         if has_arr_generic {
-            if out.contains(" as T[]") {
-                out = out.replace(" as T[]", " as T");
+            let uses_t_array = out.contains("data: T[]")
+                || out.contains("useState<T[]>")
+                || out.contains("useState< T[] >")
+                || out.contains("fallbackData?: T[]");
+            let mut rewrote_double_arr = false;
+            if uses_t_array {
+                if let Ok(re_dbl_t) = regex::Regex::new(r"<\s*T\s+extends\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\[\s*\]\s*>") {
+                    let next = re_dbl_t.replace_all(&out, "<T extends $1 = $1>").into_owned();
+                    if next != out {
+                        out = next;
+                        rewrote_double_arr = true;
+                    }
+                }
             }
-            if out.contains("useState<T>(") || out.contains("useState< T >(") {
-                if let Ok(re_us_t) = regex::Regex::new(r"\buseState\s*<\s*T\s*>\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)") {
-                    out = re_us_t.replace_all(&out, "useState<T>($1 as any)").into_owned();
+            if !rewrote_double_arr {
+                if out.contains(" as T[]") {
+                    out = out.replace(" as T[]", " as T");
+                }
+                if out.contains("useState<T>(") || out.contains("useState< T >(") {
+                    if let Ok(re_us_t) = regex::Regex::new(r"\buseState\s*<\s*T\s*>\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)") {
+                        out = re_us_t.replace_all(&out, "useState<T>($1 as any)").into_owned();
+                    }
                 }
             }
         }
@@ -7020,13 +9424,20 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
             out = re_html_ext.replace_all(&out, "$1").to_string();
         }
     }
-    if is_ts
-        && is_tsx_like
-        && (low.contains("/components/") || low.starts_with("components/") || low.starts_with("app/"))
-        && (out.contains("Props") || out.contains("FC<") || out.contains("FunctionComponent<"))
-    {
-        out = widen_narrow_ui_props_interfaces(&out);
-        out = optionalize_component_props_fields(&out);
+    let is_component_tsx = is_tsx_like
+        && (low.contains("/components/")
+            || low.starts_with("components/")
+            || low.starts_with("app/")
+            || low.starts_with("src/app/"))
+        && !is_app_router_route_file(rel_path)
+        && !low.contains("/api/")
+        && !low.starts_with("api/");
+    if is_ts && is_component_tsx {
+        if out.contains("Props") || out.contains("FC<") || out.contains("FunctionComponent<") {
+            out = widen_narrow_ui_props_interfaces(&out);
+            out = optionalize_component_props_fields(&out);
+        }
+        out = widen_inline_component_props(&out);
     }
 
     // 15. Fix self-recursive `useToast()` calls and widen tuple hook returns via Object.assign
@@ -8765,8 +11176,24 @@ pub fn post_process_generated_file(
         pre_sanitized_content
     };
 
-    // Inject Axiom Inspect script into layout files for visual editing mode in development
-    if path_lower.ends_with("layout.tsx") || path_lower.ends_with("layout.jsx") || path_lower.ends_with("_app.tsx") || path_lower.ends_with("_app.jsx") {
+    // Inject Axiom Inspect script ONLY into root layout files (`src/app/layout.tsx`, `app/layout.tsx`,
+    // `src/app/[locale]/layout.tsx`, `_app.tsx`) — NEVER into nested layouts like `src/app/dashboard/layout.tsx`
+    // which must not render `<html>` or `<body>`.
+    let is_root_app_layout = path_lower == "src/app/layout.tsx"
+        || path_lower == "src/app/layout.jsx"
+        || path_lower == "app/layout.tsx"
+        || path_lower == "app/layout.jsx"
+        || path_lower == "src/app/[locale]/layout.tsx"
+        || path_lower == "src/app/[locale]/layout.jsx"
+        || path_lower.ends_with("_app.tsx")
+        || path_lower.ends_with("_app.jsx");
+    let is_nested_layout_or_page = !is_root_app_layout
+        && (path_lower.ends_with("/layout.tsx")
+            || path_lower.ends_with("/layout.jsx")
+            || path_lower.ends_with("/page.tsx")
+            || path_lower.ends_with("/page.jsx"));
+
+    if is_root_app_layout {
         if !processed.contains("axiom-inspect-click") {
             let inspector_script = get_axiom_inspector_script();
 
@@ -8775,6 +11202,605 @@ pub fn post_process_generated_file(
             } else if processed.contains("</html>") {
                 processed = processed.replace("</html>", &format!("{}\n</html>", inspector_script));
             }
+        }
+    } else if is_nested_layout_or_page && (processed.contains("<html") || processed.contains("<body")) {
+        // Nested Next.js App Router layouts and `page.tsx` routes MUST NEVER render <html> or <body> tags.
+        if let Ok(re_html_open) = regex::Regex::new(r"(?is)<html\b[^>]*>\s*") {
+            processed = re_html_open.replace_all(&processed, "").into_owned();
+        }
+        processed = processed.replace("</html>", "");
+        if let Ok(re_head_block) = regex::Regex::new(r"(?is)<head\b[^>]*>[\s\S]*?</head>\s*") {
+            processed = re_head_block.replace_all(&processed, "").into_owned();
+        }
+        if let Ok(re_body_open) = regex::Regex::new(r"(?is)<body\b([^>]*)>") {
+            processed = re_body_open.replace_all(&processed, "<div$1>").into_owned();
+        }
+        processed = processed.replace("</body>", "</div>");
+    }
+
+    // Safe JSON-Date formatting in React UI files: API JSON returns ISO strings, not `Date` objects,
+    // so `item.startTime.toISOString()` / `.toLocaleString()` crashes at runtime unless wrapped in `new Date(...)`.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+        && (processed.contains(".toISOString(")
+            || processed.contains(".toLocaleString(")
+            || processed.contains(".toLocaleDateString(")
+            || processed.contains(".toLocaleTimeString("))
+    {
+        if let Ok(re_date_method) = regex::Regex::new(
+            r"\b([A-Za-z_$][A-Za-z0-9_$]*\.(?:startTime|endTime|createdAt|updatedAt|dueDate|scheduledAt|expiresAt|timestamp|date))\.(toISOString|toLocaleString|toLocaleDateString|toLocaleTimeString)\(",
+        ) {
+            processed = re_date_method
+                .replace_all(&processed, "new Date($1).$2(")
+                .into_owned();
+        }
+    }
+
+    // Safe optional-chained `ident?.toISOString()` guard in UI files: prevents `RangeError: Invalid time value`
+    // when `<input type="datetime-local">` sets `Invalid Date` or `null`, and returns `''` cleanly instead of `undefined`.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+        && processed.contains("?.toISOString(")
+    {
+        if let Ok(re_opt_iso) =
+            regex::Regex::new(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\?\.toISOString\(\)")
+        {
+            let as_any = if path_lower.ends_with(".tsx") {
+                " as any"
+            } else {
+                ""
+            };
+            processed = re_opt_iso
+                .replace_all(&processed, |caps: &regex::Captures| {
+                    let ident = &caps[1];
+                    let x = format!("({}{})", ident, as_any);
+                    format!(
+                        "(({x} instanceof Date && !isNaN({x}.getTime())) ? {x}.toISOString() : (typeof {x} === 'string' && !isNaN(new Date({x}).getTime()) ? new Date({x}).toISOString() : ''))",
+                        x = x
+                    )
+                })
+                .into_owned();
+        }
+    }
+
+    // Safe fallback date accessor in React UI files so `new Date(item.date)` never prints "Invalid Date"
+    // when Prisma/API returns `startTime`, `checkIn`, `scheduledAt`, or `createdAt` instead of `.date`.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx")) && processed.contains("new Date(") {
+        if let Ok(re_new_date_dot_date) = regex::Regex::new(
+            r"\bnew\s+Date\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\.date\s*\)",
+        ) {
+            processed = re_new_date_dot_date
+                .replace_all(
+                    &processed,
+                    "new Date(($1 as any)?.date ?? ($1 as any)?.startTime ?? ($1 as any)?.checkIn ?? ($1 as any)?.scheduledAt ?? ($1 as any)?.createdAt ?? Date.now())",
+                )
+                .into_owned();
+        }
+    }
+
+    // Prevent TS2802 (`MapIterator` / `SetIterator` can only be iterated with `--downlevelIteration`)
+    // by converting `[...expr.entries()|values()|keys()]` spreads into ES2015-safe `Array.from(...)`.
+    if (path_lower.ends_with(".ts")
+        || path_lower.ends_with(".tsx")
+        || path_lower.ends_with(".js")
+        || path_lower.ends_with(".jsx"))
+        && processed.contains("[...")
+    {
+        if let Ok(re_iter_spread) = regex::Regex::new(
+            r"\[\s*\.\.\.\s*([A-Za-z_$][A-Za-z0-9_$.]*\.(?:entries|values|keys)\(\s*\))\s*\]",
+        ) {
+            processed = re_iter_spread
+                .replace_all(&processed, "Array.from($1)")
+                .into_owned();
+        }
+    }
+
+    let is_inside_dangerously_set_inner_html = |src: &str, pos: usize| -> bool {
+        let head = &src[..pos.min(src.len())];
+        let Some(d_idx) = head.rfind("dangerouslySetInnerHTML") else {
+            return false;
+        };
+        let between = &head[d_idx..];
+        !between.contains("` }}") && !between.contains("`}}") && !between.contains("</script>")
+    };
+
+    // Null-safe `.includes(` guard in React UI files so schema/API field mismatches
+    // (e.g. `appointment.date.includes(q)` when Prisma returns `startTime`) never crash at runtime
+    // AND preserve Array/String semantics & TypeScript compatibility.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx")) && processed.contains(".includes(") {
+        if let Ok(re_includes) = regex::Regex::new(
+            r"\b([A-Za-z_$][A-Za-z0-9_$]*)\.([A-Za-z_$][A-Za-z0-9_$]*)\.includes\(",
+        ) {
+            let src_snapshot = processed.clone();
+            let mut result = String::with_capacity(src_snapshot.len() + 64);
+            let mut last_idx = 0usize;
+            for cap in re_includes.captures_iter(&src_snapshot) {
+                let Some(m) = cap.get(0) else { continue };
+                let obj = &cap[1];
+                let prop = &cap[2];
+                let before = &src_snapshot[..m.start()];
+                let skip_prefix = before.ends_with('.')
+                    || before.ends_with("?.")
+                    || before.trim_end().ends_with("String(")
+                    || before.trim_end().ends_with("Array.")
+                    || is_inside_dangerously_set_inner_html(&src_snapshot, m.start());
+                let skip_obj = matches!(
+                    obj,
+                    "Object"
+                        | "Array"
+                        | "Math"
+                        | "JSON"
+                        | "process"
+                        | "window"
+                        | "document"
+                        | "console"
+                        | "localStorage"
+                        | "sessionStorage"
+                        | "navigator"
+                        | "location"
+                        | "history"
+                        | "Set"
+                        | "Map"
+                        | "Promise"
+                        | "props"
+                );
+                if skip_prefix || skip_obj {
+                    continue;
+                }
+                result.push_str(&src_snapshot[last_idx..m.start()]);
+                result.push_str(&format!("(({} as any)?.{} ?? '').includes(", obj, prop));
+                last_idx = m.end();
+            }
+            if last_idx > 0 {
+                result.push_str(&src_snapshot[last_idx..]);
+                processed = result;
+            }
+        }
+    }
+
+    // Null-safe optional chaining on `.toLowerCase()` / `.toUpperCase()` / `.trim()` member accesses
+    // (both 3-level `doctor.user.name.toLowerCase()` and 2-level `row.status.toLowerCase()`)
+    // so missing nested API relations or optional fields never crash client pages at runtime.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+        && (processed.contains(".toLowerCase()") || processed.contains(".toUpperCase()") || processed.contains(".trim()"))
+    {
+        if let Ok(re_str_3) = regex::Regex::new(
+            r"\b([A-Za-z_$][A-Za-z0-9_$]*)\.([A-Za-z_$][A-Za-z0-9_$]*)\.([A-Za-z_$][A-Za-z0-9_$]*)\.(toLowerCase|toUpperCase|trim)\(\s*\)",
+        ) {
+            let snap = processed.clone();
+            let mut out = String::with_capacity(snap.len() + 64);
+            let mut last_idx = 0usize;
+            for cap in re_str_3.captures_iter(&snap) {
+                let Some(m) = cap.get(0) else { continue };
+                let (obj, p1, p2, meth) = (&cap[1], &cap[2], &cap[3], &cap[4]);
+                let before = &snap[..m.start()];
+                let skip = before.ends_with('.')
+                    || before.ends_with("?.")
+                    || before.trim_end().ends_with("String(")
+                    || is_inside_dangerously_set_inner_html(&snap, m.start())
+                    || matches!(
+                        obj,
+                        "Object" | "Array" | "Math" | "JSON" | "process" | "window" | "document" | "console"
+                            | "localStorage" | "sessionStorage" | "navigator" | "location" | "history" | "e" | "event" | "String"
+                    );
+                if skip {
+                    continue;
+                }
+                out.push_str(&snap[last_idx..m.start()]);
+                out.push_str(&format!("String(({} as any)?.{}?.{} ?? '').{}()", obj, p1, p2, meth));
+                last_idx = m.end();
+            }
+            if last_idx > 0 {
+                out.push_str(&snap[last_idx..]);
+                processed = out;
+            }
+        }
+
+        if let Ok(re_str_2) = regex::Regex::new(
+            r"\b([A-Za-z_$][A-Za-z0-9_$]*)\.([A-Za-z_$][A-Za-z0-9_$]*)\.(toLowerCase|toUpperCase|trim)\(\s*\)",
+        ) {
+            let snap = processed.clone();
+            let mut out = String::with_capacity(snap.len() + 64);
+            let mut last_idx = 0usize;
+            for cap in re_str_2.captures_iter(&snap) {
+                let Some(m) = cap.get(0) else { continue };
+                let (obj, prop, meth) = (&cap[1], &cap[2], &cap[3]);
+                let before = &snap[..m.start()];
+                let skip = before.ends_with('.')
+                    || before.ends_with("?.")
+                    || before.trim_end().ends_with("String(")
+                    || is_inside_dangerously_set_inner_html(&snap, m.start())
+                    || matches!(
+                        obj,
+                        "Object" | "Array" | "Math" | "JSON" | "process" | "window" | "document" | "console"
+                            | "localStorage" | "sessionStorage" | "navigator" | "location" | "history"
+                            | "e" | "event" | "target" | "currentTarget" | "input" | "searchQuery" | "query" | "value" | "router" | "pathname" | "props" | "String"
+                    );
+                if skip {
+                    continue;
+                }
+                out.push_str(&snap[last_idx..m.start()]);
+                out.push_str(&format!("String(({} as any)?.{} ?? '').{}()", obj, prop, meth));
+                last_idx = m.end();
+            }
+            if last_idx > 0 {
+                out.push_str(&snap[last_idx..]);
+                processed = out;
+            }
+        }
+    }
+
+    // Null-safe `.length` guard on nested record array properties in TSX/JSX (`doctor.availability.length`)
+    // so missing/omitted nested API relations never crash UI filters or cards at runtime.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx")) && processed.contains(".length") {
+        if let Ok(re_len) = regex::Regex::new(r"\b([a-z_$][A-Za-z0-9_$]*)\.([a-z_$][A-Za-z0-9_$]*)\.length\b") {
+            let snap = processed.clone();
+            let mut out = String::with_capacity(snap.len() + 64);
+            let mut last_idx = 0usize;
+            for cap in re_len.captures_iter(&snap) {
+                let Some(m) = cap.get(0) else { continue };
+                let (obj, prop) = (&cap[1], &cap[2]);
+                let before = &snap[..m.start()];
+                let after = snap[m.end()..].trim_start();
+                let skip = before.ends_with('.')
+                    || before.ends_with("?.")
+                    || is_inside_dangerously_set_inner_html(&snap, m.start())
+                    || (after.starts_with('=') && !after.starts_with("=="))
+                    || matches!(
+                        obj,
+                        "props" | "e" | "event" | "target" | "currentTarget" | "window" | "document"
+                            | "process" | "console" | "localStorage" | "sessionStorage" | "navigator"
+                            | "location" | "history" | "styles" | "style" | "theme" | "router" | "session"
+                            | "errors" | "form" | "formState" | "field" | "params" | "searchParams"
+                            | "ref" | "current" | "state" | "store" | "res" | "req" | "request" | "response"
+                            | "data" | "items" | "list" | "rows" | "result" | "headers" | "cookies"
+                            | "args" | "argv" | "match" | "matches" | "groups"
+                    );
+                if skip {
+                    continue;
+                }
+                out.push_str(&snap[last_idx..m.start()]);
+                out.push_str(&format!("(({} as any)?.{}?.length ?? 0)", obj, prop));
+                last_idx = m.end();
+            }
+            if last_idx > 0 {
+                out.push_str(&snap[last_idx..]);
+                processed = out;
+            }
+        }
+    }
+
+    // Null-safe 3-segment JSX nested member interpolation: `{appointment.doctor.name}` / `{doctor.user.name}`
+    // so mock/fallback items or API responses without nested objects never crash SSR or client render.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx")) && processed.contains('{') {
+        if let Ok(re_jsx_nested) = regex::Regex::new(
+            r"\{\s*([a-z_$][A-Za-z0-9_$]*)\.([a-z_$][A-Za-z0-9_$]*)\.([A-Za-z_$][A-Za-z0-9_$]*)\s*\}",
+        ) {
+            let snap = processed.clone();
+            let mut out = String::with_capacity(snap.len() + 128);
+            let mut last_idx = 0usize;
+            for cap in re_jsx_nested.captures_iter(&snap) {
+                let Some(m) = cap.get(0) else { continue };
+                if is_inside_dangerously_set_inner_html(&snap, m.start()) {
+                    continue;
+                }
+                let (obj, rel, prop) = (&cap[1], &cap[2], &cap[3]);
+                let skip_obj = matches!(
+                    obj,
+                    "props" | "e" | "event" | "target" | "currentTarget" | "window" | "document"
+                        | "process" | "console" | "localStorage" | "sessionStorage" | "navigator"
+                        | "location" | "history" | "styles" | "style" | "theme" | "router" | "session"
+                        | "errors" | "form" | "formState" | "field" | "meta" | "config" | "env"
+                        | "params" | "searchParams" | "headers" | "cookies" | "req" | "request"
+                        | "res" | "response" | "ctx" | "context" | "state" | "store" | "query"
+                        | "mutation" | "ref" | "current"
+                );
+                if skip_obj {
+                    continue;
+                }
+                let before = &snap[..m.start()];
+                let after = &snap[m.end()..];
+                if before.ends_with('$') {
+                    continue;
+                }
+                let before_trim = before.trim_end();
+                let after_trim = after.trim_start();
+                if after_trim.starts_with(';') || after_trim.starts_with(':') {
+                    continue;
+                }
+                let in_jsx_context = before_trim.ends_with('>')
+                    || before_trim.ends_with('=')
+                    || after_trim.starts_with('<');
+                if !in_jsx_context {
+                    continue;
+                }
+                let repl = if rel == "user" {
+                    format!("{{(({} as any)?.user?.{} ?? ({} as any)?.{} ?? '')}}", obj, prop, obj, prop)
+                } else {
+                    format!(
+                        "{{(({} as any)?.{}?.{} ?? ({} as any)?.{}?.user?.{} ?? ({} as any)?.{} ?? '')}}",
+                        obj, rel, prop, obj, rel, prop, obj, prop
+                    )
+                };
+                out.push_str(&snap[last_idx..m.start()]);
+                out.push_str(&repl);
+                last_idx = m.end();
+            }
+            if last_idx > 0 {
+                out.push_str(&snap[last_idx..]);
+                processed = out;
+            }
+        }
+    }
+
+    // Rewrite non-existent hallucinated Recharts chart names (`StackedBarChart`, `StackedAreaChart`, `DonutChart`)
+    // into their real Recharts primitives (`BarChart`, `AreaChart`, `PieChart`).
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+        && (processed.contains("from 'recharts'") || processed.contains("from \"recharts\""))
+        && (processed.contains("StackedBarChart")
+            || processed.contains("StackedAreaChart")
+            || processed.contains("DonutChart"))
+    {
+        for (bad, good) in [
+            ("StackedBarChart", "BarChart"),
+            ("StackedAreaChart", "AreaChart"),
+            ("DonutChart", "PieChart"),
+        ] {
+            if let Ok(re_alias) = regex::Regex::new(&format!(r"\b{}\b", bad)) {
+                processed = re_alias.replace_all(&processed, good).into_owned();
+            }
+        }
+        // Deduplicate named specifiers inside `import { ... } from 'recharts'` after alias replacement
+        if let Ok(re_rc_imp) = regex::Regex::new(r#"(?m)^(import\s+\{)([^}]+)(\}\s+from\s+['"]recharts['"]\s*;?)"#) {
+            processed = re_rc_imp
+                .replace_all(&processed, |caps: &regex::Captures| {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut uniq = Vec::new();
+                    for part in caps[2].split(',') {
+                        let t = part.trim();
+                        if !t.is_empty() && seen.insert(t.to_string()) {
+                            uniq.push(t.to_string());
+                        }
+                    }
+                    format!("{}{}{}", &caps[1], format!(" {} ", uniq.join(", ")), &caps[3])
+                })
+                .into_owned();
+        }
+    }
+
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+        && (processed.contains("from 'recharts'") || processed.contains("from \"recharts\""))
+        && processed.contains("<LineChart")
+        && (processed.contains("<Bar ") || processed.contains("<Bar\n") || processed.contains("<Bar>"))
+        && !{
+            let without_chart = processed.replace("<LineChart", "");
+            without_chart.contains("<Line ") || without_chart.contains("<Line\n") || without_chart.contains("<Line>")
+        }
+    {
+        processed = processed
+            .replace("<LineChart", "<BarChart")
+            .replace("</LineChart>", "</BarChart>");
+        if !processed.contains("BarChart") {
+            // Unreachable since replaced above, keep import clean
+        } else if let Ok(re_rc_imp) = regex::Regex::new(r#"(?m)^(import\s+\{)([^}]+)(\}\s+from\s+['"]recharts['"]\s*;?)"#) {
+            processed = re_rc_imp
+                .replace_all(&processed, |caps: &regex::Captures| {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut uniq = Vec::new();
+                    for part in caps[2].split(',') {
+                        let t = part.trim();
+                        let mapped = if t == "LineChart" { "BarChart" } else { t };
+                        if !mapped.is_empty() && seen.insert(mapped.to_string()) {
+                            uniq.push(mapped.to_string());
+                        }
+                    }
+                    format!("{}{}{}", &caps[1], format!(" {} ", uniq.join(", ")), &caps[3])
+                })
+                .into_owned();
+        }
+    }
+
+    // Rewrite string width/height props on Recharts Chart primitives (`width="100%"` -> `width={600}`,
+    // `height="100%"` -> `height={300}`) because only <ResponsiveContainer> accepts string percentage dimensions.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+        && (processed.contains("from 'recharts'") || processed.contains("from \"recharts\""))
+        && processed.contains("Chart")
+        && (processed.contains("width=") || processed.contains("height="))
+    {
+        if let Ok(re_chart_tag) = regex::Regex::new(
+            r"<(?:LineChart|BarChart|AreaChart|PieChart|ComposedChart|ScatterChart|RadarChart)\b[^>]*>",
+        ) {
+            if let (Ok(re_w_str), Ok(re_h_str)) = (
+                regex::Regex::new(r#"\bwidth=(?:"[^"]*"|'[^']*')"#),
+                regex::Regex::new(r#"\bheight=(?:"[^"]*"|'[^']*')"#),
+            ) {
+                let snap = processed.clone();
+                processed = re_chart_tag
+                    .replace_all(&snap, |caps: &regex::Captures| {
+                        let tag = &caps[0];
+                        let t1 = re_w_str.replace_all(tag, "width={600}");
+                        re_h_str.replace_all(&t1, "height={300}").into_owned()
+                    })
+                    .into_owned();
+            }
+        }
+    }
+
+    // Rewrite hallucinated `<Recharts ...>...</Recharts>` container into the matching Recharts chart
+    // primitive (`BarChart` / `AreaChart` / `PieChart` / `LineChart`) before ResponsiveContainer wrapping.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+        && processed.contains("<Recharts")
+    {
+        let mut snap = processed.clone();
+        let mut added_charts: Vec<&'static str> = Vec::new();
+        let mut pos = 0usize;
+        while let Some(rel_start) = snap[pos..].find("<Recharts") {
+            let start = pos + rel_start;
+            let after = start + "<Recharts".len();
+            if !matches!(snap[after..].chars().next(), Some(c) if c.is_whitespace() || c == '>') {
+                pos = after;
+                continue;
+            }
+            let Some(rel_close) = snap[start..].find("</Recharts>") else {
+                pos = after;
+                continue;
+            };
+            let close_start = start + rel_close;
+            let body = &snap[after..close_start];
+            let chart_tag = if body.contains("<Bar ") || body.contains("<Bar>") || body.contains("<Bar\n") {
+                "BarChart"
+            } else if body.contains("<Area ") || body.contains("<Area>") || body.contains("<Area\n") {
+                "AreaChart"
+            } else if body.contains("<Pie ") || body.contains("<Pie>") || body.contains("<Pie\n") {
+                "PieChart"
+            } else {
+                "LineChart"
+            };
+            if !added_charts.contains(&chart_tag) {
+                added_charts.push(chart_tag);
+            }
+            let new_block = format!("<{}{}</{}>", chart_tag, body, chart_tag);
+            let close_end = close_start + "</Recharts>".len();
+            snap.replace_range(start..close_end, &new_block);
+            pos = start + new_block.len();
+        }
+        if !added_charts.is_empty() {
+            if let Ok(re_rc_imp) = regex::Regex::new(r#"(?m)^(import\s+\{)([^}]+)(\}\s+from\s+['"]recharts['"]\s*;?)"#) {
+                snap = re_rc_imp
+                    .replace(&snap, |caps: &regex::Captures| {
+                        let mut parts: Vec<String> = caps[2]
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty() && s != "Recharts")
+                            .collect();
+                        for ctag in &added_charts {
+                            if !parts.iter().any(|p| p == ctag) {
+                                parts.push(ctag.to_string());
+                            }
+                        }
+                        format!("{} {} {}", &caps[1], parts.join(", "), &caps[3])
+                    })
+                    .into_owned();
+            } else if !snap.contains("from 'recharts'") && !snap.contains("from \"recharts\"") {
+                let imp = format!("import {{ {} }} from 'recharts';\n", added_charts.join(", "));
+                if let Some(nl) = snap.find('\n') {
+                    snap.insert_str(nl + 1, &imp);
+                } else {
+                    snap = format!("{}{}", imp, snap);
+                }
+            }
+            processed = snap;
+        }
+    }
+
+    // Auto-wrap bare Recharts *Chart primitives inside <ResponsiveContainer width="100%" height="100%">
+    // when ResponsiveContainer is missing, stripping fixed width/height props from the inner *Chart tag.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+        && (processed.contains("from 'recharts'") || processed.contains("from \"recharts\""))
+        && !processed.contains("<ResponsiveContainer")
+    {
+        let mut wrapped_any = false;
+        let mut chart_snap = processed.clone();
+        for chart_tag in ["BarChart", "LineChart", "AreaChart", "PieChart", "ComposedChart"] {
+            let open_pat = format!("<{}", chart_tag);
+            let close_pat = format!("</{}>", chart_tag);
+            let mut search_from = 0usize;
+            while let Some(rel_start) = chart_snap[search_from..].find(&open_pat) {
+                let start = search_from + rel_start;
+                let after_name = start + open_pat.len();
+                let next_ch = chart_snap[after_name..].chars().next();
+                if !matches!(next_ch, Some(c) if c.is_whitespace() || c == '>') {
+                    search_from = after_name;
+                    continue;
+                }
+                let Some(rel_close) = chart_snap[start..].find(&close_pat) else {
+                    search_from = after_name;
+                    continue;
+                };
+                let end = start + rel_close + close_pat.len();
+                let before_chart = &chart_snap[..start];
+                if before_chart.trim_end().ends_with("<ResponsiveContainer")
+                    || before_chart[start.saturating_sub(240)..].contains("<ResponsiveContainer")
+                {
+                    search_from = end;
+                    continue;
+                }
+                let mut elem = chart_snap[start..end].to_string();
+                if let Some(gt_rel) = elem.find('>') {
+                    let (head, tail) = elem.split_at(gt_rel + 1);
+                    let mut clean_head = head.to_string();
+                    if let Ok(re_w) = regex::Regex::new(r#"\s*\bwidth=\s*(?:\{[^}]+\}|"[^"]*"|'[^']*')"#) {
+                        clean_head = re_w.replace_all(&clean_head, "").into_owned();
+                    }
+                    if let Ok(re_h) = regex::Regex::new(r#"\s*\bheight=\s*(?:\{[^}]+\}|"[^"]*"|'[^']*')"#) {
+                        clean_head = re_h.replace_all(&clean_head, "").into_owned();
+                    }
+                    elem = format!("{}{}", clean_head, tail);
+                }
+                let wrapped = format!(
+                    "<div className=\"h-72 w-full\"><ResponsiveContainer width=\"100%\" height=\"100%\">{}</ResponsiveContainer></div>",
+                    elem
+                );
+                chart_snap.replace_range(start..end, &wrapped);
+                wrapped_any = true;
+                search_from = start + wrapped.len();
+            }
+        }
+        if wrapped_any {
+            if let Ok(re_rc_imp) = regex::Regex::new(r#"(?m)^(import\s+\{)([^}]+)(\}\s+from\s+['"]recharts['"]\s*;?)"#) {
+                chart_snap = re_rc_imp
+                    .replace(&chart_snap, |caps: &regex::Captures| {
+                        let inner = caps[2].trim();
+                        if inner.split(',').any(|p| p.trim() == "ResponsiveContainer") {
+                            caps[0].to_string()
+                        } else if inner.is_empty() {
+                            format!("{} ResponsiveContainer {}", &caps[1], &caps[3])
+                        } else {
+                            format!("{} ResponsiveContainer, {} {}", &caps[1], inner, &caps[3])
+                        }
+                    })
+                    .into_owned();
+            }
+            processed = chart_snap;
+        }
+    }
+
+    // Rewrite TanStack React Query v4 positional `useQuery(['key'], fn)` into v5 object syntax
+    // `useQuery({ queryKey: ['key'], queryFn: fn })` when `@tanstack/react-query` is imported.
+    if (path_lower.ends_with(".ts")
+        || path_lower.ends_with(".tsx")
+        || path_lower.ends_with(".js")
+        || path_lower.ends_with(".jsx"))
+        && (processed.contains("@tanstack/react-query") || processed.contains("useQuery("))
+        && processed.contains("@tanstack/react-query")
+    {
+        processed = rewrite_legacy_positional_use_query(&processed);
+    }
+
+    // Widen zero-arg non-route React child components (under `src/components/**` OR colocated under `src/app/**`)
+    // so passing optional props from parent pages never triggers `TS2322: not assignable to type 'IntrinsicAttributes'`.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+        && !is_app_router_route_file(&normalized_path)
+        && !path_lower.contains("/api/")
+        && !path_lower.starts_with("api/")
+        && !path_lower.contains("components/ui/")
+        && !path_lower.ends_with("/ui.tsx")
+        && !path_lower.ends_with("/ui.jsx")
+        && !path_lower.ends_with("navbar.tsx")
+        && !path_lower.ends_with("footer.tsx")
+        && !path_lower.ends_with("providers.tsx")
+    {
+        if let Ok(re_zero_arg_comp) = regex::Regex::new(
+            r"(?m)^(\s*(?:export\s+)?const\s+([A-Z][A-Za-z0-9_]*))(?:\s*:\s*(?:React\.)?FC)?\s*=\s*\(\s*\)\s*=>\s*\{",
+        ) {
+            processed = re_zero_arg_comp
+                .replace_all(&processed, "$1: any = (_props: any = {}) => {")
+                .into_owned();
+        }
+        if let Ok(re_zero_arg_fn) = regex::Regex::new(
+            r"(?m)^(\s*(?:export\s+(?:default\s+)?)?function\s+([A-Z][A-Za-z0-9_]*))\s*\(\s*\)\s*\{",
+        ) {
+            processed = re_zero_arg_fn
+                .replace_all(&processed, "$1(_props: any = {}) {")
+                .into_owned();
         }
     }
 
@@ -8820,6 +11846,18 @@ pub fn post_process_generated_file(
 
         // 0b. Normalize SQL-style / invalid Prisma referential actions (e.g., SET_NULL -> SetNull, CASCADE -> Cascade)
         processed = normalize_prisma_referential_actions(&processed);
+
+        // 0b2. Strip hallucinated inline `@enum([...])` attributes and incompatible `Float @db.Decimal(...)` annotations
+        if processed.contains("@enum") {
+            if let Ok(re_inline_enum) = regex::Regex::new(r"\s+@enum\s*\([^)]*\)") {
+                processed = re_inline_enum.replace_all(&processed, "").into_owned();
+            }
+        }
+        if processed.contains("@db.Decimal") {
+            if let Ok(re_float_dec) = regex::Regex::new(r"(\bFloat\??)\s+@db\.Decimal\([^)]*\)") {
+                processed = re_float_dec.replace_all(&processed, "$1").into_owned();
+            }
+        }
 
         // 0c. Strip EnumName. prefix in @default(EnumName.MEMBER) and ensure used enum defaults exist in declared enums
         processed = sanitize_prisma_enum_defaults(&processed);
@@ -9006,9 +12044,23 @@ pub fn post_process_generated_file(
         if path_lower.ends_with(".ts") || path_lower.ends_with(".tsx") {
             processed = sanitize_ts_interfaces(&processed);
         }
-        // Ensure prisma singleton config exports default if it has a named export
+        // Ensure prisma singleton config exports both named `{ prisma }` and `default prisma` cleanly
         if path_lower.ends_with("lib/prisma.ts") || path_lower.ends_with("lib/prisma.js") {
-            if processed.contains("export const prisma") && !processed.contains("export default") {
+            let has_named_decl = processed.contains("const prisma")
+                || processed.contains("let prisma")
+                || processed.contains("var prisma")
+                || processed.contains("export const prisma");
+            let has_named_export = processed.contains("export const prisma")
+                || processed.contains("export { prisma")
+                || processed.contains("export {prisma");
+            let broken_ref = processed.contains("globalForPrisma.prisma = prisma") && !has_named_decl;
+            if broken_ref || !has_named_decl || !has_named_export {
+                processed = if path_lower.ends_with(".js") {
+                    "import { PrismaClient } from \"@prisma/client\";\n\nconst globalForPrisma = globalThis;\n\nexport const prisma = globalForPrisma.prisma ?? new PrismaClient();\n\nif (process.env.NODE_ENV !== \"production\") globalForPrisma.prisma = prisma;\n\nexport default prisma;\n".to_string()
+                } else {
+                    "import { PrismaClient } from \"@prisma/client\";\n\nconst globalForPrisma = globalThis as unknown as { prisma: PrismaClient | undefined };\n\nexport const prisma = globalForPrisma.prisma ?? new PrismaClient();\n\nif (process.env.NODE_ENV !== \"production\") globalForPrisma.prisma = prisma;\n\nexport default prisma;\n".to_string()
+                };
+            } else if processed.contains("export const prisma") && !processed.contains("export default") {
                 processed.push_str("\nexport default prisma;\n");
             }
         }
@@ -9422,7 +12474,7 @@ const authOptions = {
           if (!user) return null;
           const passwordMatch = await bcrypt.compare(credentials.password, user.hashedPassword || user.password || "");
           if (!passwordMatch) return null;
-          return { id: String(user.id), email: user.email, name: user.name };
+          return { id: String(user.id), email: user.email, name: user.name, role: user.role };
         } catch (error) {
           console.error("Auth error in CredentialsProvider:", error);
           return null;
@@ -9435,12 +12487,18 @@ const authOptions = {
     async jwt({ token, user }: any) {
       if (user) {
         token.id = user.id;
+        if ((user as any).role) {
+          token.role = (user as any).role;
+        }
       }
       return token;
     },
     async session({ session, token }: any) {
       if (session.user && token) {
         session.user.id = token.id;
+        if ((token as any).role) {
+          (session.user as any).role = (token as any).role;
+        }
       }
       return session;
     },
@@ -9456,8 +12514,9 @@ export { handler as GET, handler as POST };
 "#.to_string();
         }
 
-        // React Native web icon leakage safeguard (auto-correct to lucide-react-native)
-        if path_lower.contains("react-native") || path_lower.contains("expo") {
+        // React Native web icon leakage safeguard (auto-correct to lucide-react-native).
+        // Segment-aware: `ExportButton.tsx` must never match the `expo` substring.
+        if path_targets_react_native(&path_lower) {
             if processed.contains("from 'lucide-react'") {
                 processed = processed.replace("from 'lucide-react'", "from 'lucide-react-native'");
             }
@@ -9895,12 +12954,93 @@ export default function Home() {
         // (supports both named Prop types and inline object types `{ userId: string; ... }`):
         processed = sanitize_hook_destructured_param_defaults(&processed, &normalized_path);
         processed = ensure_hook_type_exports(&processed, &normalized_path);
+        processed = ensure_component_props_exports(&processed, &normalized_path);
+        processed = sanitize_client_prisma_calls(&processed, &normalized_path);
+        processed = sanitize_undeclared_query_fn_and_empty_handlers(&processed, &normalized_path);
+        processed = ensure_router_hook_declared(&processed, &normalized_path);
+        processed = ensure_form_control_declared(&processed, &normalized_path);
+        processed = widen_form_usestate_object_generics(&processed);
+        if path_lower.ends_with("/navbar.tsx")
+            || path_lower.ends_with("/navbar.jsx")
+            || path_lower == "navbar.tsx"
+            || path_lower == "navbar.jsx"
+        {
+            if let Ok(re_nav_user) = regex::Regex::new(r"\buser\??\s*:\s*User(?:\s*\|\s*null)?\b") {
+                processed = re_nav_user.replace_all(&processed, "user?: any").into_owned();
+            }
+        }
         processed = ensure_common_formatting_helpers(&processed, &normalized_path);
 
         processed = sanitize_optional_user_password_access(&processed);
         processed = sanitize_try_catch_body_scope(&processed);
         processed = sanitize_stripe_client_init(&processed);
         processed = sanitize_tsx_ux_glitches(&processed, &normalized_path);
+        if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+            && !is_route_handler
+        {
+            if let Some(tree) = crate::ast_engine::parse_source(&normalized_path, &processed) {
+                if tree.root_node().has_error() {
+                    if let Ok(re_missing_eq) =
+                        regex::Regex::new(r#"(?m)(<[A-Za-z][A-Za-z0-9_.]*\b[^>]*?\s[a-zA-Z_$][A-Za-z0-9_$-]*)""#)
+                    {
+                        let cand = re_missing_eq.replace_all(&processed, "$1=\"").into_owned();
+                        if cand != processed {
+                            if let Some(cand_tree) = crate::ast_engine::parse_source(&normalized_path, &cand) {
+                                if !cand_tree.root_node().has_error() {
+                                    processed = cand;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+            && processed.contains("useSession")
+            && (processed.contains("session?.user") || processed.contains("session.user"))
+            && !(processed.contains("session?.data")
+                || processed.contains("session.data")
+                || processed.contains("session.status"))
+        {
+            if let Ok(re_sess) = regex::Regex::new(r"\bconst\s+session\s*=\s*useSession\s*\(") {
+                processed = re_sess
+                    .replace_all(&processed, "const { data: session } = useSession(")
+                    .into_owned();
+            }
+        }
+        // Fix TS17000 / SWC syntax errors from empty comment-only JSX attribute expressions like `data={/* TODO */}`
+        if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx")) && processed.contains("/*") {
+            if let Ok(re_empty_attr) = regex::Regex::new(
+                r"(?s)(\b[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\{\s*/\*[^*]*\*+(?:[^/*][^*]*\*+)*/\s*\}",
+            ) {
+                if re_empty_attr.is_match(&processed) {
+                    processed = re_empty_attr
+                        .replace_all(&processed, |caps: &regex::Captures| {
+                            let prop = &caps[1];
+                            let low = prop.to_ascii_lowercase();
+                            let is_arr_prop = low == "data"
+                                || low == "items"
+                                || low == "rows"
+                                || low == "list"
+                                || low == "options"
+                                || low == "columns"
+                                || low == "series"
+                                || low == "entries"
+                                || low == "records"
+                                || low.ends_with("data")
+                                || low.ends_with("items")
+                                || low.ends_with("rows")
+                                || low.ends_with("list");
+                            if is_arr_prop {
+                                format!("{}={{[]}}", prop)
+                            } else {
+                                format!("{}={{undefined}}", prop)
+                            }
+                        })
+                        .into_owned();
+                }
+            }
+        }
         processed = sanitize_nextjs_and_zod_hallucinations(&processed, &normalized_path);
         if crate::ast_engine::is_model_or_type_rel_path(&normalized_path) {
             if let Some(reconciled) = crate::ast_engine::reconcile_model_and_type_contracts_in_source(&processed, true) {
@@ -10904,6 +14044,179 @@ pub fn sanitize_prisma_relations(schema: &str) -> String {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // 0c. Strip backwards PK-FK `@relation(..., fields: [id], references: [foreignFk])` on parent `@id` fields
+    // (e.g. `User.doctor Doctor? @relation("UserDoctor", fields: [id], references: [userId])` when `Doctor.user`
+    // owns `fields: [userId], references: [id]`) and prune any orphaned opposite fields from the dropped name.
+    {
+        let model_name_set: std::collections::HashSet<&str> = model_names.iter().map(|s| s.as_str()).collect();
+        let references_re = regex::Regex::new(r"references:\s*\[([^\]]+)\]").ok();
+
+        let mut model_id_fields: std::collections::HashMap<String, std::collections::HashSet<String>> =
+            std::collections::HashMap::new();
+        for m in &model_names {
+            let mut ids = std::collections::HashSet::new();
+            if let Some(lines) = model_bodies.get(m) {
+                for line in lines {
+                    let t = line.trim();
+                    if t.is_empty() || t.starts_with("//") || t.starts_with("@@") || t.starts_with('@') || t.starts_with("/*") {
+                        continue;
+                    }
+                    let parts: Vec<&str> = t.split_whitespace().collect();
+                    if parts.len() >= 3
+                        && parts[2..].iter().any(|tok| *tok == "@id" || tok.starts_with("@id("))
+                    {
+                        ids.insert(parts[0].to_string());
+                    }
+                }
+            }
+            model_id_fields.insert(m.clone(), ids);
+        }
+
+        let mut non_id_defining_rels: std::collections::HashMap<(String, String), Vec<Option<String>>> =
+            std::collections::HashMap::new();
+        for src_m in &model_names {
+            let src_ids = model_id_fields.get(src_m);
+            if let Some(lines) = model_bodies.get(src_m) {
+                for line in lines {
+                    let t = line.trim();
+                    if t.is_empty() || t.starts_with("//") || t.starts_with("@@") || t.starts_with('@') || t.starts_with("/*") {
+                        continue;
+                    }
+                    if !t.contains("fields:") || !t.contains("references:") {
+                        continue;
+                    }
+                    let parts: Vec<&str> = t.split_whitespace().collect();
+                    if parts.len() < 2 {
+                        continue;
+                    }
+                    let target_m = parts[1].replace(['?', '[', ']'], "");
+                    if !model_name_set.contains(target_m.as_str()) {
+                        continue;
+                    }
+                    if let Some(cap) = fields_re.captures(t) {
+                        let fks: Vec<&str> = cap[1].split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+                        if fks.len() == 1 && !src_ids.map_or(false, |ids| ids.contains(fks[0])) {
+                            non_id_defining_rels
+                                .entry((src_m.clone(), target_m))
+                                .or_default()
+                                .push(extract_prisma_relation_name(t));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut dropped_rel_names: std::collections::HashSet<(String, String, String)> =
+            std::collections::HashSet::new();
+
+        if let Some(ref ref_re) = references_re {
+            for m in &model_names {
+                let my_ids = model_id_fields.get(m).cloned().unwrap_or_default();
+                if let Some(lines) = model_bodies.get_mut(m) {
+                    for line in lines.iter_mut() {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty()
+                            || trimmed.starts_with("//")
+                            || trimmed.starts_with("@@")
+                            || trimmed.starts_with('@')
+                            || trimmed.starts_with("/*")
+                        {
+                            continue;
+                        }
+                        if !trimmed.contains("@relation(") || !trimmed.contains("fields:") || !trimmed.contains("references:") {
+                            continue;
+                        }
+                        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+                        if parts.len() < 2 {
+                            continue;
+                        }
+                        let target_m = parts[1].replace(['?', '[', ']'], "");
+                        if target_m == *m || !model_name_set.contains(target_m.as_str()) {
+                            continue;
+                        }
+                        let (Some(f_cap), Some(r_cap)) = (fields_re.captures(trimmed), ref_re.captures(trimmed)) else {
+                            continue;
+                        };
+                        let fks: Vec<&str> = f_cap[1].split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+                        let refs: Vec<&str> = r_cap[1].split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+                        if fks.len() != 1 || refs.len() != 1 {
+                            continue;
+                        }
+                        let fk = fks[0];
+                        let ref_col = refs[0];
+                        let fk_is_id = my_ids.contains(fk);
+                        let ref_is_id = model_id_fields
+                            .get(&target_m)
+                            .map_or(false, |ids| ids.contains(ref_col));
+                        let back_rels = non_id_defining_rels.get(&(target_m.clone(), m.clone()));
+                        let has_back_defining = back_rels.map_or(false, |v| !v.is_empty());
+
+                        if fk_is_id && (!ref_is_id || has_back_defining) {
+                            if let Some(old_rname) = extract_prisma_relation_name(trimmed) {
+                                dropped_rel_names.insert((target_m.clone(), m.clone(), old_rname));
+                            }
+                            if let Some(rel_start) = line.find("@relation(") {
+                                let open_paren = rel_start + "@relation".len();
+                                if let Some(close_paren) = find_balanced_delimiter_bytes(line, open_paren, b'(', b')') {
+                                    let mut rebuilt = String::with_capacity(line.len());
+                                    rebuilt.push_str(line[..rel_start].trim_end());
+                                    let tail = line[close_paren + 1..].trim_start();
+                                    if !tail.is_empty() {
+                                        rebuilt.push(' ');
+                                        rebuilt.push_str(tail);
+                                    }
+                                    *line = rebuilt;
+                                }
+                            }
+                            if let Some(list) = back_rels {
+                                if list.len() == 1 {
+                                    if let Some(ref target_rname) = list[0] {
+                                        *line = append_prisma_attr_before_comment(
+                                            line,
+                                            &format!("@relation(\"{}\")", target_rname),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !dropped_rel_names.is_empty() {
+            for m in &model_names {
+                if let Some(lines) = model_bodies.get_mut(m) {
+                    lines.retain(|line| {
+                        let t = line.trim();
+                        if t.is_empty()
+                            || t.starts_with("//")
+                            || t.starts_with("@@")
+                            || t.starts_with('@')
+                            || t.starts_with("/*")
+                            || t.contains("fields:")
+                        {
+                            return true;
+                        }
+                        let parts: Vec<&str> = t.split_whitespace().collect();
+                        if parts.len() < 2 {
+                            return true;
+                        }
+                        let target_m = parts[1].replace(['?', '[', ']'], "");
+                        if !model_name_set.contains(target_m.as_str()) {
+                            return true;
+                        }
+                        if let Some(rn) = extract_prisma_relation_name(t) {
+                            !dropped_rel_names.contains(&(m.clone(), target_m, rn))
+                        } else {
+                            true
+                        }
+                    });
                 }
             }
         }
@@ -12508,6 +15821,54 @@ pub fn normalize_prisma_schema_imports(content: &str, is_client_or_hook: bool) -
     joined
 }
 
+/// Segment-aware detection of React Native / Expo file paths. Substring checks like
+/// `path.contains("expo")` falsely match web files such as `ExportButton.tsx` / `exports.ts`.
+pub fn path_targets_react_native(path: &str) -> bool {
+    let norm = path.replace('\\', "/").to_lowercase();
+    norm.split('/').any(|seg| {
+        let stem = seg.split('.').next().unwrap_or(seg);
+        stem.contains("react-native")
+            || stem.contains("react_native")
+            || stem == "expo"
+            || stem.starts_with("expo-")
+            || stem.starts_with("expo_")
+    })
+}
+
+/// Injects `const { control } = useForm();` (+ `react-hook-form` import) when JSX passes an undeclared
+/// `control={control}` prop to form fields (`TS2304: Cannot find name 'control'`).
+pub fn ensure_form_control_declared(content: &str, rel_path: &str) -> String {
+    let norm = rel_path.replace('\\', "/").to_lowercase();
+    if !(norm.ends_with(".tsx") || norm.ends_with(".jsx")) || !content.contains("control={control}") {
+        return content.to_string();
+    }
+    if is_ident_declared_or_imported(content, "control") {
+        return content.to_string();
+    }
+    let Some(first_use) = content.find("control={control}") else {
+        return content.to_string();
+    };
+    let Ok(re_comp) = regex::Regex::new(
+        r"(?m)^[ \t]*(?:export\s+(?:default\s+)?)?(?:function\s+[A-Z][A-Za-z0-9_]*\s*\([^)]*\)[^{]*\{|(?:const|let)\s+[A-Z][A-Za-z0-9_]*\s*(?::[^=\r\n]+)?=\s*\([^)]*\)\s*(?::[^=]+)?=>\s*\{)",
+    ) else {
+        return content.to_string();
+    };
+    let Some(brace_end) = re_comp
+        .find_iter(content)
+        .filter(|m| m.end() <= first_use)
+        .last()
+        .map(|m| m.end())
+    else {
+        return content.to_string();
+    };
+    let mut out = content.to_string();
+    out.insert_str(brace_end, "\n  const { control } = useForm();");
+    if !is_ident_declared_or_imported(content, "useForm") {
+        out = insert_import_after_use_client(&out, "import { useForm } from 'react-hook-form';");
+    }
+    out
+}
+
 /// Auto-injects `import bcrypt from 'bcryptjs';` when `bcrypt.*` methods are invoked
 /// without an existing `bcrypt` / `bcryptjs` import or local binding.
 pub fn ensure_bcrypt_imports(content: &str) -> String {
@@ -12637,6 +15998,377 @@ pub fn ensure_hook_type_exports(content: &str, rel_path: &str) -> String {
         joined.push('\n');
     }
     joined
+}
+
+fn pluralize_prisma_delegate(raw: &str) -> String {
+    let low = raw.trim().to_ascii_lowercase();
+    if low == "status" {
+        return "statuses".to_string();
+    }
+    if low.ends_with("ch") || low.ends_with("sh") || low.ends_with('x') || low.ends_with('z') {
+        return format!("{}es", low);
+    }
+    if low.ends_with('y') && low.len() > 1 {
+        let prev = low.as_bytes()[low.len() - 2];
+        if !matches!(prev, b'a' | b'e' | b'i' | b'o' | b'u') {
+            return format!("{}ies", &low[..low.len() - 1]);
+        }
+    }
+    if !low.ends_with('s') {
+        format!("{}s", low)
+    } else {
+        low
+    }
+}
+
+pub(crate) fn is_ident_declared_or_imported(code: &str, ident: &str) -> bool {
+    let esc = regex::escape(ident);
+    let patterns = [
+        format!(r"\bfunction\s+{}\b", esc),
+        format!(r"\b(?:const|let|var)\s+{}\b", esc),
+        format!(r"\b(?:const|let|var)\s*\{{[^}}]*\b{}\b[^}}]*\}}", esc),
+        format!(r"\b(?:const|let|var)\s*\[[^\]]*\b{}\b[^\]]*\]", esc),
+        format!(
+            r"\(\s*(?:\{{[^}}]*\b{}\b[^}}]*\}}|[^)]*\b{}\b[^)]*)\s*\)\s*(?::[^=>\n]+)?(?:=>|\{{)",
+            esc, esc
+        ),
+    ];
+    for pat in &patterns {
+        if let Ok(re) = regex::Regex::new(pat) {
+            if re.is_match(code) {
+                return true;
+            }
+        }
+    }
+    if let Ok(re_word) = regex::Regex::new(&format!(r"\b{}\b", esc)) {
+        for line in code.lines() {
+            let t = line.trim_start();
+            if (t.starts_with("import ") || t.starts_with("import{")) && line.contains("from ") && re_word.is_match(line) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Auto-exports top-level unexported component `*Props` interfaces/types (`interface BillingLedgerProps`,
+/// `type RoomFormProps = ...`) in `.ts`/`.tsx` component files so consumer imports succeed (`TS2724`/`TS2614`).
+pub fn ensure_component_props_exports(content: &str, rel_path: &str) -> String {
+    let norm = rel_path.replace('\\', "/").to_lowercase();
+    if !(norm.ends_with(".tsx") || norm.ends_with(".ts"))
+        || norm.ends_with(".d.ts")
+        || is_app_router_route_file(rel_path)
+        || norm.contains("/api/")
+        || norm.starts_with("api/")
+        || norm.contains("/hooks/")
+        || norm.starts_with("hooks/")
+    {
+        return content.to_string();
+    }
+    if !content.contains("Props") {
+        return content.to_string();
+    }
+    let Ok(decl_re) = regex::Regex::new(r"(?m)^([ \t]*)(interface|type)\s+([A-Z][A-Za-z0-9_]*Props)\b") else {
+        return content.to_string();
+    };
+    let mut out_lines = Vec::new();
+    let mut changed = false;
+    for line in content.lines() {
+        let mut next_line = line.to_string();
+        if let Some(cap) = decl_re.captures(line) {
+            let indent = cap.get(1).map_or("", |m| m.as_str());
+            let kw = cap.get(2).map_or("", |m| m.as_str());
+            let sym = cap.get(3).map_or("", |m| m.as_str());
+            let already_exported = content.contains(&format!("export interface {}", sym))
+                || content.contains(&format!("export type {}", sym));
+            if indent.is_empty() && sym != "Props" && !already_exported {
+                next_line = format!("export {} {}", kw, line[kw.len()..].trim_start());
+                changed = true;
+            }
+        }
+        out_lines.push(next_line);
+    }
+    if !changed {
+        return content.to_string();
+    }
+    let mut joined = out_lines.join("\n");
+    if content.ends_with('\n') && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
+/// Rewrites direct `await prisma.<delegate>.(findMany|findFirst|findUnique)(...)` calls inside `"use client"`
+/// UI files (that never import `prisma`) to `await fetch('/api/<plural>')` so client builds do not hit `TS2304` or HTTP 500.
+pub fn sanitize_client_prisma_calls(content: &str, rel_path: &str) -> String {
+    let norm = rel_path.replace('\\', "/").to_lowercase();
+    if !(norm.ends_with(".tsx") || norm.ends_with(".jsx") || norm.ends_with(".ts") || norm.ends_with(".js"))
+        || norm.ends_with("/route.ts")
+        || norm.ends_with("/route.js")
+        || norm == "route.ts"
+        || norm == "route.js"
+        || norm.contains("/api/")
+        || norm.starts_with("api/")
+    {
+        return content.to_string();
+    }
+    if !(content.contains("\"use client\"") || content.contains("'use client'"))
+        || !content.contains("prisma.")
+        || content.contains("import prisma")
+        || content.contains("{ prisma")
+        || content.contains("{prisma")
+    {
+        return content.to_string();
+    }
+    let Ok(re_prisma) =
+        regex::Regex::new(r"\bawait\s+prisma\.([a-zA-Z_][A-Za-z0-9_]*)\.(findMany|findFirst|findUnique)\s*\(")
+    else {
+        return content.to_string();
+    };
+    let mut out = String::with_capacity(content.len());
+    let mut cursor = 0usize;
+    let mut changed = false;
+    while cursor < content.len() {
+        let Some(cap) = re_prisma.captures(&content[cursor..]) else {
+            break;
+        };
+        let m = cap.get(0).unwrap();
+        let abs_start = cursor + m.start();
+        let open_paren = cursor + m.end() - 1;
+        let Some(close_paren) = find_balanced_delimiter_bytes(content, open_paren, b'(', b')') else {
+            break;
+        };
+        let delegate = cap.get(1).map_or("", |c| c.as_str());
+        let op = cap.get(2).map_or("", |c| c.as_str());
+        let plural = pluralize_prisma_delegate(delegate);
+        let fallback = if op == "findMany" { "[]" } else { "null" };
+        out.push_str(&content[cursor..abs_start]);
+        out.push_str(&format!(
+            "await fetch('/api/{}').then((r) => (r.ok ? r.json() : {}))",
+            plural, fallback
+        ));
+        cursor = close_paren + 1;
+        changed = true;
+    }
+    if !changed {
+        return content.to_string();
+    }
+    out.push_str(&content[cursor..]);
+    out
+}
+
+/// Replaces undeclared `queryFn: <ident>` identifiers inside TanStack `useQuery(...)` calls with safe
+/// `fetch('/api/<slug>')` callbacks, and casts empty `{}` arguments on `handle*/on*({})` calls to `({} as any)` (`TS2345`).
+pub fn sanitize_undeclared_query_fn_and_empty_handlers(content: &str, rel_path: &str) -> String {
+    let norm = rel_path.replace('\\', "/").to_lowercase();
+    if !(norm.ends_with(".tsx") || norm.ends_with(".jsx") || norm.ends_with(".ts"))
+        || norm.ends_with(".d.ts")
+        || norm.contains("/api/")
+        || norm.starts_with("api/")
+    {
+        return content.to_string();
+    }
+    let mut out = content.to_string();
+    if out.contains("queryFn") {
+        if let (Ok(re_qf), Ok(re_qk)) = (
+            regex::Regex::new(r"\bqueryFn\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)\b"),
+            regex::Regex::new(r#"queryKey\s*:\s*\[\s*['"]([a-zA-Z0-9_-]+)['"]"#),
+        ) {
+            let snap = out.clone();
+            let mut replaced = String::with_capacity(snap.len());
+            let mut cursor = 0usize;
+            let mut changed = false;
+            for cap in re_qf.captures_iter(&snap) {
+                let Some(full) = cap.get(0) else { continue };
+                let Some(id_m) = cap.get(1) else { continue };
+                let ident = id_m.as_str();
+                if matches!(ident, "async" | "function" | "null" | "undefined" | "true" | "false") {
+                    continue;
+                }
+                let next_ch = snap[id_m.end()..].chars().find(|c| !c.is_whitespace());
+                if matches!(next_ch, Some('(') | Some('.') | Some(':')) {
+                    continue;
+                }
+                if is_ident_declared_or_imported(&snap, ident) {
+                    continue;
+                }
+                let win_start = full.start().saturating_sub(180);
+                let slug = re_qk
+                    .captures_iter(&snap[win_start..full.start()])
+                    .last()
+                    .and_then(|c| c.get(1).map(|m| m.as_str().to_ascii_lowercase()))
+                    .unwrap_or_else(|| {
+                        let stripped = ident
+                            .strip_prefix("get")
+                            .or_else(|| ident.strip_prefix("fetch"))
+                            .or_else(|| ident.strip_prefix("load"))
+                            .unwrap_or(ident);
+                        let low = stripped.to_ascii_lowercase();
+                        if low.is_empty() {
+                            "items".to_string()
+                        } else {
+                            low
+                        }
+                    });
+                replaced.push_str(&snap[cursor..id_m.start()]);
+                replaced.push_str(&format!(
+                    "async () => {{ const res = await fetch('/api/{}'); return res.ok ? res.json() : []; }}",
+                    slug
+                ));
+                cursor = id_m.end();
+                changed = true;
+            }
+            if changed {
+                replaced.push_str(&snap[cursor..]);
+                out = replaced;
+            }
+        }
+    }
+    if (norm.ends_with(".tsx") || norm.ends_with(".ts")) && (out.contains("({})") || out.contains("({ })")) {
+        if let Ok(re_empty_obj_call) =
+            regex::Regex::new(r"\b(handle[A-Z][A-Za-z0-9_]*|on[A-Z][A-Za-z0-9_]*)\(\s*\{\s*\}\s*\)")
+        {
+            out = re_empty_obj_call.replace_all(&out, "${1}({} as any)").into_owned();
+        }
+    }
+    out
+}
+
+/// Injects `const router = useRouter();` and imports `useRouter` from `'next/navigation'` when a React
+/// component invokes `router.(push|replace|back|forward|refresh)(...)` without declaring `router` (`TS2304`).
+pub fn ensure_router_hook_declared(content: &str, rel_path: &str) -> String {
+    let norm = rel_path.replace('\\', "/").to_lowercase();
+    if !(norm.ends_with(".tsx") || norm.ends_with(".jsx"))
+        || norm.contains("/api/")
+        || norm.starts_with("api/")
+    {
+        return content.to_string();
+    }
+    let Ok(re_router_call) = regex::Regex::new(r"\brouter\.(?:push|replace|back|forward|refresh)\s*\(") else {
+        return content.to_string();
+    };
+    let Some(first_call) = re_router_call.find(content) else {
+        return content.to_string();
+    };
+    if is_ident_declared_or_imported(content, "router")
+        || regex::Regex::new(r"\brouter\s*:").ok().map_or(false, |r| r.is_match(content))
+    {
+        return content.to_string();
+    }
+    let Ok(re_comp) = regex::Regex::new(
+        r"(?m)^[ \t]*(?:export\s+(?:default\s+)?)?(?:(?:async\s+)?function\s+[A-Z][A-Za-z0-9_]*\s*(?:<[^>\r\n]*>)?\s*\(|(?:const|let|var)\s+[A-Z][A-Za-z0-9_]*\s*(?::[^=\r\n]+)?=\s*(?:async\s+)?\()",
+    ) else {
+        return content.to_string();
+    };
+    let bytes = content.as_bytes();
+    let mut target_brace: Option<usize> = None;
+    for m in re_comp.find_iter(content) {
+        if m.start() > first_call.start() {
+            break;
+        }
+        let open_paren = m.end() - 1;
+        let Some(close_paren) = find_balanced_delimiter_bytes(content, open_paren, b'(', b')') else {
+            continue;
+        };
+        let is_arrow = m.as_str().contains('=');
+        let mut i = close_paren + 1;
+        if is_arrow {
+            let Some(arrow_rel) = content[i..].find("=>") else {
+                continue;
+            };
+            if i + arrow_rel > first_call.start() {
+                continue;
+            }
+            i += arrow_rel + 2;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if bytes.get(i) == Some(&b'{') && i < first_call.start() {
+                target_brace = Some(i);
+            }
+        } else {
+            let mut angle_depth = 0usize;
+            while i < bytes.len() && i < first_call.start() {
+                match bytes[i] {
+                    b'<' => angle_depth += 1,
+                    b'>' => angle_depth = angle_depth.saturating_sub(1),
+                    b'{' if angle_depth == 0 => {
+                        target_brace = Some(i);
+                        break;
+                    }
+                    b';' => break,
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+    }
+    let Some(brace_pos) = target_brace else {
+        return content.to_string();
+    };
+    let mut out = content.to_string();
+    out.insert_str(brace_pos + 1, "\n  const router = useRouter();");
+
+    if let Ok(re_nav_imp) = regex::Regex::new(r#"(?m)^([ \t]*import\s*\{)([^}]*)(\}\s*from\s*['"]next/navigation['"])"#) {
+        if let Some(cap) = re_nav_imp.captures(&out) {
+            let inner = cap.get(2).map_or("", |m| m.as_str());
+            if !inner.contains("useRouter") {
+                let mut tmp = out.clone();
+                let close_idx = cap.get(2).unwrap().end();
+                let sep = if inner.trim().is_empty() { " " } else { ", " };
+                tmp.insert_str(close_idx, &format!("{}useRouter ", sep));
+                out = tmp;
+            }
+        } else if !out.contains("from 'next/navigation'") && !out.contains("from \"next/navigation\"") {
+            out = insert_import_after_use_client(&out, "import { useRouter } from 'next/navigation';");
+        }
+    }
+    out
+}
+
+/// Widens controlled-form `useState<Model>({ field: initialData?.field || '' })` object generics to
+/// `useState<any>({ ... })` when string fallbacks (`|| ''`, `?? ''`) are mixed into a strict Model type (`TS2322`).
+pub fn widen_form_usestate_object_generics(content: &str) -> String {
+    if !content.contains("useState<") {
+        return content.to_string();
+    }
+    let Ok(re_state) = regex::Regex::new(r"\buseState<\s*([A-Z][A-Za-z0-9_]*)\s*>\s*\(\s*\{") else {
+        return content.to_string();
+    };
+    let Ok(re_str_fallback) = regex::Regex::new(r#"(?:\|\||\?\?)\s*(?:''|"")"#) else {
+        return content.to_string();
+    };
+    let mut out = String::with_capacity(content.len());
+    let mut cursor = 0usize;
+    let mut changed = false;
+    for cap in re_state.captures_iter(content) {
+        let Some(full) = cap.get(0) else { continue };
+        let Some(ty_m) = cap.get(1) else { continue };
+        let open_brace = full.end() - 1;
+        let Some(close_brace) = find_balanced_delimiter_bytes(content, open_brace, b'{', b'}') else {
+            continue;
+        };
+        let body = &content[open_brace..=close_brace];
+        // Controlled create-form state (`const [formData, ...] = useState<Model>({ ... })`) that omits the
+        // model's DB-generated `id` cannot satisfy the full Model type either (TS2345 "Property 'id' is missing").
+        let line_start = content[..full.start()].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let binding = &content[line_start..full.start()];
+        let is_form_binding = binding.contains('[') && binding.to_lowercase().contains("form");
+        let lacks_id = !regex::Regex::new(r"(?m)(?:^|[{,\s])id\s*:")
+            .map(|r| r.is_match(body))
+            .unwrap_or(true);
+        if re_str_fallback.is_match(body) || (is_form_binding && lacks_id) {
+            out.push_str(&content[cursor..ty_m.start()]);
+            out.push_str("any");
+            cursor = ty_m.end();
+            changed = true;
+        }
+    }
+    if !changed {
+        return content.to_string();
+    }
+    out.push_str(&content[cursor..]);
+    out
 }
 
 /// Strips `export const metadata` and `export [async] function generateMetadata` from Next.js
@@ -13509,17 +17241,85 @@ struct IndustryDesignProfile {
     blog_topic_label: &'static str,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServicePageIntent {
+    pub include_pricing: bool,
+    #[serde(default)]
+    pub pricing_rationale: String,
+    pub include_blog: bool,
+    #[serde(default)]
+    pub blog_rationale: String,
+    #[serde(default)]
+    pub decided_by: String,
+}
+
+pub fn read_service_page_intent(proj_dir: &std::path::Path) -> Option<ServicePageIntent> {
+    let raw = std::fs::read_to_string(proj_dir.join(".axiom/service_intent.json")).ok()?;
+    serde_json::from_str::<ServicePageIntent>(&raw).ok()
+}
+
 struct ProjectServiceMeta {
     proj_name: String,
     proj_desc: String,
     slug: String,
     is_desktop: bool,
     is_mobile: bool,
+    include_pricing: bool,
     include_blog: bool,
+    roles: Vec<String>,
     models: Vec<String>,
     domain_routes: Vec<(String, String)>,
     has_auth_routes: bool,
     profile: IndustryDesignProfile,
+}
+
+pub(crate) fn extract_prisma_role_enum_from_schema(schema_src: &str) -> Vec<String> {
+    let mut in_role_enum = false;
+    let mut roles: Vec<String> = Vec::new();
+    for raw_line in schema_src.lines() {
+        let code_part = raw_line.split("//").next().unwrap_or("").trim();
+        if code_part.is_empty() {
+            continue;
+        }
+        if !in_role_enum {
+            if let Some(rest) = code_part.strip_prefix("enum ") {
+                let enum_name = rest.split(|c: char| c.is_whitespace() || c == '{').next().unwrap_or("");
+                if enum_name.eq_ignore_ascii_case("Role") || enum_name.eq_ignore_ascii_case("UserRole") {
+                    in_role_enum = true;
+                    if let Some(after_brace) = code_part.split('{').nth(1) {
+                        for tok in after_brace.split(|c: char| c.is_whitespace() || c == ',' || c == '}') {
+                            let t = tok.trim();
+                            if !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                                roles.push(t.to_string());
+                            }
+                        }
+                        if after_brace.contains('}') {
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            if code_part.contains('}') {
+                let before_brace = code_part.split('}').next().unwrap_or("");
+                for tok in before_brace.split(|c: char| c.is_whitespace() || c == ',') {
+                    let t = tok.trim();
+                    if !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        roles.push(t.to_string());
+                    }
+                }
+                break;
+            }
+            for tok in code_part.split(|c: char| c.is_whitespace() || c == ',') {
+                let t = tok.trim();
+                if !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    roles.push(t.to_string());
+                }
+            }
+        }
+    }
+    roles
 }
 
 fn esc_tsx(raw: &str) -> String {
@@ -13940,7 +17740,28 @@ fn detect_project_meta_and_profile(proj_dir: &std::path::Path) -> ProjectService
                     *auth_flag = true;
                     continue;
                 }
-                if matches!(seg_low.as_str(), "api" | "about" | "pricing" | "account" | "legal" | "blog" | "dashboard") {
+                if seg_low == "dashboard" {
+                    if let Ok(sub_entries) = std::fs::read_dir(&p) {
+                        for sub_ent in sub_entries.flatten() {
+                            let sub_p = sub_ent.path();
+                            if !sub_p.is_dir() {
+                                continue;
+                            }
+                            let sub_seg = sub_ent.file_name().to_string_lossy().to_string();
+                            if sub_seg.starts_with('_') || sub_seg.starts_with('[') || sub_seg.starts_with('(') {
+                                continue;
+                            }
+                            if sub_p.join("page.tsx").is_file() || sub_p.join("page.jsx").is_file() {
+                                let route = format!("/dashboard/{}", sub_seg);
+                                if seen.insert(route.clone()) {
+                                    out.push((route, humanize_slug_label(&sub_seg)));
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if matches!(seg_low.as_str(), "api" | "about" | "pricing" | "account" | "legal" | "blog") {
                     continue;
                 }
                 if p.join("page.tsx").is_file() || p.join("page.jsx").is_file() {
@@ -13968,25 +17789,28 @@ fn detect_project_meta_and_profile(proj_dir: &std::path::Path) -> ProjectService
         .to_string();
     let slug = if slug.is_empty() { "axiom_app".to_string() } else { slug };
 
-    let has_blog_ref = combined.contains("blog")
-        || combined.contains("article")
-        || combined.contains("editorial")
-        || combined.contains("content")
-        || combined.contains("community")
-        || combined.contains("news");
-    let include_blog = has_blog_ref
-        || (!is_desktop
-            && !is_mobile
-            && (combined.contains("saas")
-                || combined.contains("compliance")
-                || combined.contains("analytics")
-                || combined.contains("marketplace")
-                || matches!(
-                    profile.kind,
-                    IndustryArchetypeKind::FinTechLedger
-                        | IndustryArchetypeKind::MarketplaceCommerce
-                        | IndustryArchetypeKind::HealthEdTech
-                )));
+    let has_existing_pricing = proj_dir.join("src/app/pricing/page.tsx").is_file()
+        || proj_dir.join("src/app/pricing/page.jsx").is_file()
+        || proj_dir.join("app/pricing/page.tsx").is_file()
+        || proj_dir.join("app/pricing/page.jsx").is_file();
+    let has_existing_blog = proj_dir.join("src/app/blog/page.tsx").is_file()
+        || proj_dir.join("src/app/blog/page.jsx").is_file()
+        || proj_dir.join("app/blog/page.tsx").is_file()
+        || proj_dir.join("app/blog/page.jsx").is_file();
+    let (include_pricing, include_blog) = if let Some(intent) = read_service_page_intent(proj_dir) {
+        (
+            intent.include_pricing || has_existing_pricing,
+            intent.include_blog || has_existing_blog,
+        )
+    } else {
+        (has_existing_pricing, has_existing_blog)
+    };
+
+    let roles: Vec<String> = ["prisma/schema.prisma", "schema.prisma"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(proj_dir.join(p)).ok())
+        .map(|src| extract_prisma_role_enum_from_schema(&src))
+        .unwrap_or_default();
 
     ProjectServiceMeta {
         proj_name,
@@ -13994,12 +17818,19 @@ fn detect_project_meta_and_profile(proj_dir: &std::path::Path) -> ProjectService
         slug,
         is_desktop,
         is_mobile,
+        include_pricing,
         include_blog,
+        roles,
         models,
         domain_routes,
         has_auth_routes,
         profile,
     }
+}
+
+pub(crate) fn get_project_role_meta(proj_dir: &std::path::Path) -> (String, Vec<String>) {
+    let meta = detect_project_meta_and_profile(proj_dir);
+    (meta.slug, meta.roles)
 }
 
 fn ensure_user_tier_hook(proj_dir: &std::path::Path, meta: &ProjectServiceMeta) {
@@ -14146,10 +17977,18 @@ fn build_industry_homepage_tsx(meta: &ProjectServiceMeta) -> String {
     }
     while feature_items.len() < 3 {
         let idx = feature_items.len();
-        let fallback = match idx {
-            0 => ("Interactive Workspace", "Inspect live operational records, filters, and workflows from your main command hub.", "/dashboard", "Workspace"),
-            1 => ("Flexible Tier Controls", "Manage Starter, Pro, and Enterprise capabilities with instant quota visibility.", "/account", "Tier Ready"),
-            _ => ("Transparent Pricing Plans", "Scale seats, operations, and historical retention smoothly as usage grows.", "/pricing", "Plans"),
+        let fallback = if meta.include_pricing {
+            match idx {
+                0 => ("Interactive Workspace", "Inspect live operational records, filters, and workflows from your main command hub.", "/dashboard", "Workspace"),
+                1 => ("Flexible Tier Controls", "Manage Starter, Pro, and Enterprise capabilities with instant quota visibility.", "/account", "Tier Ready"),
+                _ => ("Transparent Pricing Plans", "Scale seats, operations, and historical retention smoothly as usage grows.", "/pricing", "Plans"),
+            }
+        } else {
+            match idx {
+                0 => ("Interactive Workspace", "Inspect live operational records, filters, and workflows from your main command hub.", "/dashboard", "Workspace"),
+                1 => ("Role-Based Access Control", "Dedicated views and permissions tailored cleanly to each verified workspace role.", "/account", "Roles Ready"),
+                _ => ("System Architecture & Security", "Structured data workflows, status tracking, and responsive layout controls.", "/about", "Platform"),
+            }
         };
         feature_items.push((fallback.0.to_string(), fallback.1.to_string(), fallback.2.to_string(), fallback.3.to_string()));
     }
@@ -14212,13 +18051,95 @@ fn build_industry_homepage_tsx(meta: &ProjectServiceMeta) -> String {
         })
         .collect();
 
+    let tier_import = if meta.include_pricing {
+        "import { useUserTier } from '@/hooks/useUserTier';\n"
+    } else {
+        ""
+    };
+    let tier_hook_line = if meta.include_pricing {
+        "  const { tier } = useUserTier();"
+    } else {
+        ""
+    };
+    let faq_two_q_js = if meta.include_pricing {
+        "How do Starter, Pro, and Enterprise tiers work in Account and Dashboard?"
+    } else if !meta.roles.is_empty() {
+        "How do user roles and permissions work across the workspace?"
+    } else {
+        "How are user profiles and notifications managed in Account?"
+    };
+    let faq_two_a_js = if meta.include_pricing {
+        "Select any plan on Pricing or switch tiers in Account to unlock expanded seat limits, monthly operations quota, and longer audit retention across your workspace."
+    } else if !meta.roles.is_empty() {
+        "Switch between workspace roles or sign in to view tailored KPIs, workflows, and permissions in Dashboard and Account settings."
+    } else {
+        "Manage profile preferences, activity notifications, and workspace security controls directly from Account settings."
+    };
+    let hero_meta_suffix = if meta.include_pricing {
+        " · Plan: {tier}".to_string()
+    } else if !meta.roles.is_empty() {
+        format!(" · Roles: {}", esc_tsx(&meta.roles.join(" / ")))
+    } else {
+        " · Active Workspace".to_string()
+    };
+    let secondary_hero_cta = if meta.include_pricing {
+        format!(
+            "<Link href=\"/pricing\" prefetch={{false}} className=\"inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl font-semibold transition-all {}\">\n                Explore Pricing\n              </Link>",
+            p.secondary_btn_cls
+        )
+    } else {
+        format!(
+            "<Link href=\"/account\" prefetch={{false}} className=\"inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl font-semibold transition-all {}\">\n                Account &amp; Profile\n              </Link>",
+            p.secondary_btn_cls
+        )
+    };
+    let preview_footer_html = if meta.include_pricing {
+        format!(
+            "<div className=\"pt-2 flex items-center justify-between text-xs {}\">\n                <span>Active tier: <strong className=\"{}\">{{tier}}</strong></span>\n                <Link href=\"/account\" prefetch={{false}} className=\"font-semibold {} hover:underline\">\n                  Manage Tier &amp; Quotas &rarr;\n                </Link>\n              </div>",
+            p.text_muted, p.text_primary, p.accent_text
+        )
+    } else if !meta.roles.is_empty() {
+        format!(
+            "<div className=\"pt-2 flex items-center justify-between text-xs {}\">\n                <span>Roles: <strong className=\"{}\">{}</strong></span>\n                <Link href=\"/dashboard\" prefetch={{false}} className=\"font-semibold {} hover:underline\">\n                  Switch Role View &rarr;\n                </Link>\n              </div>",
+            p.text_muted,
+            p.text_primary,
+            esc_tsx(&meta.roles.join(" / ")),
+            p.accent_text
+        )
+    } else {
+        format!(
+            "<div className=\"pt-2 flex items-center justify-between text-xs {}\">\n                <span>Status: <strong className=\"{}\">Ready</strong></span>\n                <Link href=\"/account\" prefetch={{false}} className=\"font-semibold {} hover:underline\">\n                  Account &amp; Settings &rarr;\n                </Link>\n              </div>",
+            p.text_muted, p.text_primary, p.accent_text
+        )
+    };
+    let bottom_banner_html = if meta.include_pricing {
+        format!(
+            "<section className=\"max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12\">\n        <div className=\"p-8 sm:p-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 {}\">\n          <div className=\"space-y-2 max-w-2xl\">\n            <span className=\"text-xs font-bold uppercase tracking-wider {}\">Plans &amp; Tiers</span>\n            <h2 className=\"text-2xl sm:text-3xl font-extrabold\">Start Free, Scale With Pro &amp; Enterprise</h2>\n            <p className=\"text-sm sm:text-base {}\">\n              Compare Starter, Pro, and Enterprise tiers or inspect your active plan quotas anytime from your Account dashboard.\n            </p>\n          </div>\n          <div className=\"flex flex-wrap gap-3 shrink-0\">\n            <Link href=\"/pricing\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm transition-all {}\">\n              Compare Plans\n            </Link>\n            <Link href=\"/account\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm font-semibold transition-all {}\">\n              Account Settings\n            </Link>\n          </div>\n        </div>\n      </section>",
+            p.card_cls, p.accent_text, p.text_muted, p.cta_cls, p.secondary_btn_cls
+        )
+    } else if !meta.roles.is_empty() {
+        format!(
+            "<section className=\"max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12\">\n        <div className=\"p-8 sm:p-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 {}\">\n          <div className=\"space-y-2 max-w-2xl\">\n            <span className=\"text-xs font-bold uppercase tracking-wider {}\">Role-Based Workspaces</span>\n            <h2 className=\"text-2xl sm:text-3xl font-extrabold\">Tailored Views for {}</h2>\n            <p className=\"text-sm sm:text-base {}\">\n              Switch roles in the interactive dashboard or sign in to access role-scoped operational controls, reports, and account settings.\n            </p>\n          </div>\n          <div className=\"flex flex-wrap gap-3 shrink-0\">\n            <Link href=\"/dashboard\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm transition-all {}\">\n              Open Workspace\n            </Link>\n            <Link href=\"/account\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm font-semibold transition-all {}\">\n              Account &amp; Profile\n            </Link>\n          </div>\n        </div>\n      </section>",
+            p.card_cls,
+            p.accent_text,
+            esc_tsx(&meta.roles.join(", ")),
+            p.text_muted,
+            p.cta_cls,
+            p.secondary_btn_cls
+        )
+    } else {
+        format!(
+            "<section className=\"max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12\">\n        <div className=\"p-8 sm:p-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 {}\">\n          <div className=\"space-y-2 max-w-2xl\">\n            <span className=\"text-xs font-bold uppercase tracking-wider {}\">Operations Ready</span>\n            <h2 className=\"text-2xl sm:text-3xl font-extrabold\">Unified Portal &amp; Account Management</h2>\n            <p className=\"text-sm sm:text-base {}\">\n              Explore live operational modules in the workspace or customize your notification preferences and security profile in Account.\n            </p>\n          </div>\n          <div className=\"flex flex-wrap gap-3 shrink-0\">\n            <Link href=\"/dashboard\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm transition-all {}\">\n              Open Workspace\n            </Link>\n            <Link href=\"/account\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm font-semibold transition-all {}\">\n              Account Settings\n            </Link>\n          </div>\n        </div>\n      </section>",
+            p.card_cls, p.accent_text, p.text_muted, p.cta_cls, p.secondary_btn_cls
+        )
+    };
+
     format!(
 r#""use client";
 
 import React, {{ useState }} from 'react';
 import Link from 'next/link';
-import {{ useUserTier }} from '@/hooks/useUserTier';
-
+{}
 const KPI_METRICS = [
 {}
 ];
@@ -14241,8 +18162,8 @@ const FAQS = [
     a: '{} Every workspace screen combines pre-validated domain schemas, interactive status controls, and fast preview readiness.',
   }},
   {{
-    q: 'How do Starter, Pro, and Enterprise tiers work in Account and Dashboard?',
-    a: 'Select any plan on Pricing or switch tiers in Account to unlock expanded seat limits, monthly operations quota, and longer audit retention across your workspace.',
+    q: '{}',
+    a: '{}',
   }},
   {{
     q: 'Are Terms of Service and Privacy notices included?',
@@ -14251,7 +18172,7 @@ const FAQS = [
 ];
 
 export default function HomePage() {{
-  const {{ tier }} = useUserTier();
+{}
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   return (
@@ -14261,7 +18182,7 @@ export default function HomePage() {{
           <div className="lg:col-span-7 space-y-6">
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold {}">{}</span>
-              <span className="text-xs font-medium {}">{} · Plan: {{tier}}</span>
+              <span className="text-xs font-medium {}">{}{}</span>
             </div>
             <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-tight">
               {}
@@ -14276,9 +18197,7 @@ export default function HomePage() {{
                   <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14m-7-7 7 7-7 7" />
                 </svg>
               </Link>
-              <Link href="/pricing" prefetch={{false}} className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl font-semibold transition-all {}">
-                Explore Pricing
-              </Link>
+              {}
               <Link href="/about" prefetch={{false}} className="inline-flex items-center px-4 py-3 text-sm font-semibold {} hover:underline">
                 About &amp; Architecture
               </Link>
@@ -14310,12 +18229,7 @@ export default function HomePage() {{
                 ))}}
               </div>
 
-              <div className="pt-2 flex items-center justify-between text-xs {}">
-                <span>Active tier: <strong className="{}">{{tier}}</strong></span>
-                <Link href="/account" prefetch={{false}} className="font-semibold {} hover:underline">
-                  Manage Tier &amp; Quotas &rarr;
-                </Link>
-              </div>
+              {}
             </div>
           </div>
         </div>
@@ -14374,25 +18288,7 @@ export default function HomePage() {{
         </div>
       </section>
 
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="p-8 sm:p-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 {}">
-          <div className="space-y-2 max-w-2xl">
-            <span className="text-xs font-bold uppercase tracking-wider {}">Plans &amp; Tiers</span>
-            <h2 className="text-2xl sm:text-3xl font-extrabold">Start Free, Scale With Pro &amp; Enterprise</h2>
-            <p className="text-sm sm:text-base {}">
-              Compare Starter, Pro, and Enterprise tiers or inspect your active plan quotas anytime from your Account dashboard.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-3 shrink-0">
-            <Link href="/pricing" prefetch={{false}} className="px-5 py-2.5 rounded-xl text-sm transition-all {}">
-              Compare Plans
-            </Link>
-            <Link href="/account" prefetch={{false}} className="px-5 py-2.5 rounded-xl text-sm font-semibold transition-all {}">
-              Account &amp; Tier ({{tier}})
-            </Link>
-          </div>
-        </div>
-      </section>
+      {}
 
       <section className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-14 space-y-6">
         <div className="text-center space-y-2">
@@ -14421,22 +18317,27 @@ export default function HomePage() {{
   );
 }}
 "#,
+        tier_import,
         kpis_js.join(",\n"),
         steps_js.join(",\n"),
         features_js.join(",\n"),
         pills_js.join(",\n"),
         esc_js_single(&meta.proj_name),
         esc_js_single(&meta.proj_desc),
+        esc_js_single(faq_two_q_js),
+        esc_js_single(faq_two_a_js),
+        tier_hook_line,
         p.canvas_cls,
         p.badge_cls,
         badge_jsx,
         p.text_muted,
         tag_jsx,
+        hero_meta_suffix,
         name_jsx,
         p.text_muted,
         desc_jsx,
         p.cta_cls,
-        p.secondary_btn_cls,
+        secondary_hero_cta,
         p.accent_text,
         p.card_cls,
         p.border_cls,
@@ -14447,9 +18348,7 @@ export default function HomePage() {{
         p.subtle_cls,
         p.text_muted,
         p.accent_text,
-        p.text_muted,
-        p.text_primary,
-        p.accent_text,
+        preview_footer_html,
         p.border_cls,
         p.card_cls,
         p.accent_text,
@@ -14466,11 +18365,7 @@ export default function HomePage() {{
         p.badge_cls,
         p.text_muted,
         p.accent_text,
-        p.card_cls,
-        p.accent_text,
-        p.text_muted,
-        p.cta_cls,
-        p.secondary_btn_cls,
+        bottom_banner_html,
         p.accent_text,
         p.card_cls,
         p.accent_text,
@@ -14483,6 +18378,40 @@ fn build_about_page_tsx(meta: &ProjectServiceMeta) -> String {
     let name_jsx = esc_tsx(&meta.proj_name);
     let desc_jsx = esc_tsx(&meta.proj_desc);
     let arch_jsx = esc_tsx(p.archetype_tag);
+    let (gov_title, gov_body, cta_sub, secondary_cta) = if meta.include_pricing {
+        (
+            "Tier-Aware Governance",
+            "Teams scale cleanly across Starter, Pro, and Enterprise tiers with transparent operational quotas in Account settings.".to_string(),
+            "Open the live workspace or compare subscription plans for your organization.",
+            format!(
+                "<Link href=\"/pricing\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm font-semibold transition {}\">\n              View Pricing\n            </Link>",
+                p.secondary_btn_cls
+            ),
+        )
+    } else if !meta.roles.is_empty() {
+        (
+            "Role-Scoped Governance",
+            format!(
+                "Workspaces adapt cleanly across defined roles ({}) with scoped permissions and Account controls.",
+                esc_tsx(&meta.roles.join(", "))
+            ),
+            "Open the interactive workspace or review your role profile and preferences.",
+            format!(
+                "<Link href=\"/account\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm font-semibold transition {}\">\n              Account &amp; Profile\n            </Link>",
+                p.secondary_btn_cls
+            ),
+        )
+    } else {
+        (
+            "Structured Access Control",
+            "Workspaces preserve clear operational boundaries, auditability, and profile controls inside Account settings.".to_string(),
+            "Open the interactive workspace or review your profile and notification preferences.",
+            format!(
+                "<Link href=\"/account\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm font-semibold transition {}\">\n              Account &amp; Profile\n            </Link>",
+                p.secondary_btn_cls
+            ),
+        )
+    };
     format!(
 r#""use client";
 
@@ -14507,9 +18436,9 @@ export default function AboutPage() {{
             </p>
           </div>
           <div className="p-6 space-y-2 {}">
-            <h2 className="text-lg font-bold">Tier-Aware Governance</h2>
+            <h2 className="text-lg font-bold">{}</h2>
             <p className="text-sm {} leading-relaxed">
-              Teams scale cleanly across Starter, Pro, and Enterprise tiers with transparent operational quotas in Account settings.
+              {}
             </p>
           </div>
           <div className="p-6 space-y-2 {}">
@@ -14523,15 +18452,13 @@ export default function AboutPage() {{
         <section className="p-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 {}">
           <div className="space-y-1">
             <h2 className="text-2xl font-bold">Ready to explore {}?</h2>
-            <p className="text-sm {}">Open the live workspace or compare subscription plans for your organization.</p>
+            <p className="text-sm {}">{}</p>
           </div>
           <div className="flex flex-wrap gap-3">
             <Link href="/dashboard" prefetch={{false}} className="px-5 py-2.5 rounded-xl text-sm transition {}">
               Go to Dashboard
             </Link>
-            <Link href="/pricing" prefetch={{false}} className="px-5 py-2.5 rounded-xl text-sm font-semibold transition {}">
-              View Pricing
-            </Link>
+            {}
           </div>
         </section>
       </div>
@@ -14550,14 +18477,17 @@ export default function AboutPage() {{
         p.text_muted,
         name_jsx,
         p.card_cls,
+        gov_title,
         p.text_muted,
+        gov_body,
         p.card_cls,
         p.text_muted,
         p.card_cls,
         name_jsx,
         p.text_muted,
+        cta_sub,
         p.cta_cls,
-        p.secondary_btn_cls
+        secondary_cta
     )
 }
 
@@ -14721,6 +18651,171 @@ fn build_account_page_tsx(meta: &ProjectServiceMeta) -> String {
         .first()
         .map(|m| humanize_slug_label(m))
         .unwrap_or_else(|| "Workspaces".to_string());
+    if !meta.include_pricing {
+        let role_storage_key = format!("axiom_active_role_{}", esc_js_single(&meta.slug));
+        let has_multi_roles = meta.roles.len() >= 2;
+        let default_role = esc_js_single(meta.roles.first().map(|s| s.as_str()).unwrap_or("MEMBER"));
+        let roles_array_js: Vec<String> = meta
+            .roles
+            .iter()
+            .map(|r| format!("'{}'", esc_js_single(r)))
+            .collect();
+        let roles_init = if roles_array_js.is_empty() {
+            "'MEMBER'".to_string()
+        } else {
+            roles_array_js.join(", ")
+        };
+        let modules_count = meta.domain_routes.len().max(meta.models.len()).max(1);
+        let input_cls = if p.is_dark {
+            "bg-slate-950/60 text-slate-100 placeholder:text-slate-400"
+        } else {
+            "bg-white text-slate-900 placeholder:text-slate-400"
+        };
+        let role_panel = if has_multi_roles {
+            format!(
+                "<div className=\"lg:col-span-2 p-6 space-y-6 {card}\">\n            <div className=\"flex flex-wrap items-center justify-between gap-4\">\n              <div>\n                <p className=\"text-xs font-semibold uppercase tracking-wider {accent}\">Active Role Perspective</p>\n                <h2 className=\"text-2xl font-extrabold mt-1\">{{activeRole}} Workspace</h2>\n              </div>\n              <div className=\"flex flex-wrap gap-2\">\n                {{WORKSPACE_ROLES.map((r) => (\n                  <button\n                    key={{r}}\n                    type=\"button\"\n                    onClick={{() => handleRoleSelect(r)}}\n                    className={{`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${{activeRole === r ? '{cta}' : '{sec}'}}`}}\n                  >\n                    {{r}}\n                  </button>\n                ))}}\n              </div>\n            </div>\n\n            <div className=\"grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2\">\n              <div className=\"p-4 {subtle}\">\n                <p className=\"text-xs {muted}\">Configured Roles</p>\n                <p className=\"text-lg font-bold mt-0.5\">{{WORKSPACE_ROLES.length}}</p>\n              </div>\n              <div className=\"p-4 {subtle}\">\n                <p className=\"text-xs {muted}\">Workspace Modules</p>\n                <p className=\"text-lg font-bold mt-0.5\">{modules_count}</p>\n              </div>\n              <div className=\"p-4 {subtle}\">\n                <p className=\"text-xs {muted}\">Primary Entity</p>\n                <p className=\"text-lg font-bold mt-0.5\">{entity}</p>\n              </div>\n            </div>\n\n            <div className=\"p-4 space-y-2 {subtle}\">\n              <h3 className=\"text-sm font-bold\">Active Permissions &amp; Scopes</h3>\n              <div className=\"flex flex-wrap gap-2 text-xs\">\n                {{WORKSPACE_ROLES.map((r) => (\n                  <span key={{r}} className=\"px-2.5 py-1 rounded-full font-semibold {badge}\">\n                    {{r}}: {{activeRole === r ? 'Active View' : 'Available'}}\n                  </span>\n                ))}}\n              </div>\n            </div>\n          </div>",
+                card = p.card_cls,
+                accent = p.accent_text,
+                cta = p.cta_cls,
+                sec = p.secondary_btn_cls,
+                subtle = p.subtle_cls,
+                muted = p.text_muted,
+                modules_count = modules_count,
+                entity = esc_tsx(&primary_entity),
+                badge = p.badge_cls
+            )
+        } else {
+            format!(
+                "<div className=\"lg:col-span-2 p-6 space-y-6 {card}\">\n            <div>\n              <p className=\"text-xs font-semibold uppercase tracking-wider {accent}\">Workspace Access</p>\n              <h2 className=\"text-2xl font-extrabold mt-1\">Verified Member Profile</h2>\n              <p className=\"text-sm {muted} mt-1\">Inspect workspace modules, notification delivery, and security defaults.</p>\n            </div>\n            <div className=\"grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2\">\n              <div className=\"p-4 {subtle}\">\n                <p className=\"text-xs {muted}\">Workspace Modules</p>\n                <p className=\"text-lg font-bold mt-0.5\">{modules_count}</p>\n              </div>\n              <div className=\"p-4 {subtle}\">\n                <p className=\"text-xs {muted}\">Primary Resource</p>\n                <p className=\"text-lg font-bold mt-0.5\">{entity}</p>\n              </div>\n              <div className=\"p-4 {subtle}\">\n                <p className=\"text-xs {muted}\">Session Status</p>\n                <p className=\"text-lg font-bold mt-0.5\">Active</p>\n              </div>\n            </div>\n          </div>",
+                card = p.card_cls,
+                accent = p.accent_text,
+                muted = p.text_muted,
+                subtle = p.subtle_cls,
+                modules_count = modules_count,
+                entity = esc_tsx(&primary_entity)
+            )
+        };
+        return format!(
+r#""use client";
+
+import React, {{ useState, useEffect }} from 'react';
+import Link from 'next/link';
+
+const WORKSPACE_ROLES = [{roles_init}];
+const ROLE_STORAGE_KEY = '{role_storage_key}';
+
+export default function AccountPage() {{
+  const [activeRole, setActiveRole] = useState<string>('{default_role}');
+  const [displayName, setDisplayName] = useState('Workspace Member');
+  const [email, setEmail] = useState('member@example.com');
+  const [alertsEnabled, setAlertsEnabled] = useState(true);
+  const [savedMsg, setSavedMsg] = useState('');
+
+  useEffect(() => {{
+    try {{
+      const stored = window.localStorage.getItem(ROLE_STORAGE_KEY);
+      if (stored && WORKSPACE_ROLES.includes(stored)) {{
+        setActiveRole(stored);
+      }}
+    }} catch {{}}
+    const onRole = (ev: Event) => {{
+      const next = (ev as CustomEvent)?.detail?.role;
+      if (typeof next === 'string' && next) setActiveRole(next);
+    }};
+    window.addEventListener('axiom-role-change', onRole as EventListener);
+    return () => window.removeEventListener('axiom-role-change', onRole as EventListener);
+  }}, []);
+
+  const handleRoleSelect = (nextRole: string) => {{
+    setActiveRole(nextRole);
+    try {{
+      window.localStorage.setItem(ROLE_STORAGE_KEY, nextRole);
+      window.dispatchEvent(new CustomEvent('axiom-role-change', {{ detail: {{ role: nextRole }} }}));
+    }} catch {{}}
+  }};
+
+  const handleSaveProfile = (e: React.FormEvent) => {{
+    e.preventDefault();
+    setSavedMsg('Account preferences updated.');
+  }};
+
+  return (
+    <div className="min-h-screen w-full {canvas}">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-8">
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b {border} pb-6">
+          <div>
+            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {badge}">Account &amp; Access</span>
+            <h1 className="text-3xl font-extrabold mt-2">{name_jsx} Account Settings</h1>
+            <p className="text-sm {muted} mt-1">Manage workspace roles, alerts, and member profile preferences.</p>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <Link href="/dashboard" prefetch={{false}} className="px-4 py-2 rounded-xl text-sm {cta}">
+              Open Dashboard
+            </Link>
+          </div>
+        </header>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {role_panel}
+
+          <form onSubmit={{handleSaveProfile}} className="p-6 space-y-4 {card}">
+            <h2 className="text-xl font-bold">Profile Settings</h2>
+            <div>
+              <label className="block text-xs font-semibold mb-1 {muted}">Display Name</label>
+              <input
+                type="text"
+                value={{displayName}}
+                onChange={{(e) => setDisplayName(e.target.value)}}
+                className="w-full rounded-xl px-3 py-2 text-sm border {border} {input_cls}"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1 {muted}">Email</label>
+              <input
+                type="email"
+                value={{email}}
+                onChange={{(e) => setEmail(e.target.value)}}
+                className="w-full rounded-xl px-3 py-2 text-sm border {border} {input_cls}"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={{alertsEnabled}}
+                onChange={{(e) => setAlertsEnabled(e.target.checked)}}
+              />
+              <span>Enable real-time workspace notifications</span>
+            </label>
+            <button type="submit" className="w-full py-2.5 rounded-xl text-sm {cta}">
+              Save Preferences
+            </button>
+            {{savedMsg && <p className="text-xs font-semibold {accent}">{{savedMsg}}</p>}}
+            <div className="pt-3 border-t {border} flex flex-wrap gap-4 text-xs {muted}">
+              <Link href="/legal/terms" prefetch={{false}} className="hover:underline">Terms of Service</Link>
+              <Link href="/legal/privacy" prefetch={{false}} className="hover:underline">Privacy Policy</Link>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}}
+"#,
+            roles_init = roles_init,
+            role_storage_key = role_storage_key,
+            default_role = default_role,
+            canvas = p.canvas_cls,
+            border = p.border_cls,
+            badge = p.badge_cls,
+            name_jsx = name_jsx,
+            muted = p.text_muted,
+            cta = p.cta_cls,
+            role_panel = role_panel,
+            card = p.card_cls,
+            input_cls = input_cls,
+            accent = p.accent_text
+        );
+    }
     format!(
 r#""use client";
 
@@ -14951,8 +19046,8 @@ export default function TermsOfServicePage() {{
             <p>By accessing or using {}, you agree to operate workspaces, automated workflows, and subscription tier resources responsibly in compliance with applicable laws.</p>
           </section>
           <section className="p-6 space-y-2 {}">
-            <h2 className="text-lg font-bold {}">2. Subscription Tiers &amp; Usage Limits</h2>
-            <p>Service access scales across Starter, Pro, and Enterprise plans with defined seat, workspace, and monthly operational quotas managed in the Account dashboard.</p>
+            <h2 className="text-lg font-bold {}">2. {}</h2>
+            <p>{}</p>
           </section>
           <section className="p-6 space-y-2 {}">
             <h2 className="text-lg font-bold {}">3. Operational Responsibility</h2>
@@ -14980,6 +19075,16 @@ export default function TermsOfServicePage() {{
         name_jsx,
         p.card_cls,
         p.text_primary,
+        if meta.include_pricing {
+            "Subscription Tiers &amp; Usage Limits"
+        } else {
+            "Workspace Roles &amp; Access Scope"
+        },
+        if meta.include_pricing {
+            "Service access scales across Starter, Pro, and Enterprise plans with defined seat, workspace, and monthly operational quotas managed in the Account dashboard."
+        } else {
+            "Workspace capabilities and visibility follow role-based permissions and operational rules configured by authorized workspace administrators."
+        },
         p.card_cls,
         p.text_primary,
         p.accent_text,
@@ -15178,9 +19283,25 @@ export default function BlogPage() {{
     )
 }
 
-fn build_industry_navbar_tsx(meta: &ProjectServiceMeta, nav_links: &[(String, String)]) -> String {
+fn build_industry_navbar_tsx(
+    proj_dir: &std::path::Path,
+    meta: &ProjectServiceMeta,
+    nav_links: &[(String, String)],
+) -> String {
     let p = &meta.profile;
     let name_jsx = esc_tsx(&meta.proj_name);
+    let has_brand_logo = proj_dir.join("public/logo-mark.svg").is_file();
+    let logo_jsx = if has_brand_logo {
+        format!(
+            "<img src=\"/logo-mark.svg\" alt=\"{}\" className=\"w-9 h-9 rounded-xl object-contain shrink-0\" />",
+            name_jsx
+        )
+    } else {
+        format!(
+            "<div className=\"w-9 h-9 rounded-xl flex items-center justify-center {}\">\n            <svg className=\"w-5 h-5\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" strokeWidth=\"2.2\">\n              <path strokeLinecap=\"round\" strokeLinejoin=\"round\" d=\"M13 10V3L4 14h7v7l9-11h-7z\" />\n            </svg>\n          </div>",
+            p.cta_cls
+        )
+    };
     let links_js: Vec<String> = nav_links
         .iter()
         .map(|(href, lbl)| format!("  {{ href: '{}', label: '{}' }}", esc_js_single(href), esc_js_single(lbl)))
@@ -15196,15 +19317,46 @@ fn build_industry_navbar_tsx(meta: &ProjectServiceMeta, nav_links: &[(String, St
         "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
     };
     let mobile_bg = if p.is_dark { "bg-slate-950 border-slate-800" } else { "bg-white border-slate-200" };
+    let role_storage_key = format!("axiom_active_role_{}", esc_js_single(&meta.slug));
+    let default_role_js = esc_js_single(meta.roles.first().map(|s| s.as_str()).unwrap_or("MEMBER"));
+    let (nav_extra_imports, nav_state_hook, account_badge_expr) = if meta.include_pricing {
+        (
+            "import { useUserTier } from '@/hooks/useUserTier';\n",
+            "  const { tier } = useUserTier();\n".to_string(),
+            "Account ({tier})".to_string(),
+        )
+    } else if meta.roles.len() >= 2 {
+        (
+            "import { useEffect } from 'react';\n",
+            format!(
+                "  const [activeRole, setActiveRole] = useState<string>('{}');\n  useEffect(() => {{\n    try {{\n      const stored = window.localStorage.getItem('{}');\n      if (stored) setActiveRole(stored);\n    }} catch {{}}\n    const onRole = (ev: Event) => {{\n      const next = (ev as CustomEvent)?.detail?.role;\n      if (typeof next === 'string' && next) setActiveRole(next);\n    }};\n    window.addEventListener('axiom-role-change', onRole as EventListener);\n    return () => window.removeEventListener('axiom-role-change', onRole as EventListener);\n  }}, []);\n",
+                default_role_js, role_storage_key
+            ),
+            "Account ({activeRole})".to_string(),
+        )
+    } else {
+        ("", String::new(), "Account".to_string())
+    };
+    let use_react_effect_merge = !meta.include_pricing && meta.roles.len() >= 2;
+    let react_import_line = if use_react_effect_merge {
+        "import React, { useState, useEffect } from 'react';"
+    } else {
+        "import React, { useState } from 'react';"
+    };
+    let tier_only_import = if meta.include_pricing {
+        "import { useUserTier } from '@/hooks/useUserTier';\n"
+    } else {
+        ""
+    };
+    let _ = nav_extra_imports;
 
     format!(
 r#""use client";
 
-import React, {{ useState }} from 'react';
+{}
 import Link from 'next/link';
 import {{ usePathname }} from 'next/navigation';
-import {{ useUserTier }} from '@/hooks/useUserTier';
-
+{}
 interface NavbarProps {{
   children?: React.ReactNode;
   [key: string]: any;
@@ -15216,30 +19368,27 @@ const NAV_ITEMS = [
 
 const Navbar: React.FC<NavbarProps> = () => {{
   const pathname = usePathname();
-  const {{ tier }} = useUserTier();
-  const [mobileOpen, setMobileOpen] = useState(false);
+{}  const [mobileOpen, setMobileOpen] = useState(false);
+
+  if (pathname?.startsWith('/dashboard')) return null;
 
   return (
     <header className="sticky top-0 z-50 w-full backdrop-blur-md border-b shadow-sm {}">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
         <Link href="/" prefetch={{false}} className="flex items-center gap-2.5 shrink-0">
-          <div className="w-9 h-9 rounded-xl flex items-center justify-center {}">
-            <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-          </div>
-          <span className="text-lg font-extrabold tracking-tight">{}</span>
+          {}
+          <span className="text-base lg:text-lg font-extrabold tracking-tight max-w-[175px] lg:max-w-[240px] truncate">{}</span>
         </Link>
 
-        <nav className="hidden md:flex items-center gap-1 overflow-x-auto">
+        <nav className="hidden md:flex items-center gap-0.5 lg:gap-1 min-w-0 overflow-hidden">
           {{NAV_ITEMS.map((item) => {{
-            const active = pathname === item.href;
+            const active = pathname === item.href || (item.href !== '/' && pathname?.startsWith(item.href + '/'));
             return (
               <Link
                 key={{item.href}}
                 href={{item.href}}
                 prefetch={{false}}
-                className={{`px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${{active ? '{}' : '{}'}}`}}
+                className={{`shrink-0 px-2.5 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${{active ? '{}' : '{}'}}`}}
               >
                 {{item.label}}
               </Link>
@@ -15249,7 +19398,7 @@ const Navbar: React.FC<NavbarProps> = () => {{
 
         <div className="hidden md:flex items-center gap-2.5 shrink-0">
           <Link href="/account" prefetch={{false}} className="px-3 py-1.5 rounded-full text-xs font-semibold {}">
-            Account ({{tier}})
+            {}
           </Link>
           {}
         </div>
@@ -15289,7 +19438,7 @@ const Navbar: React.FC<NavbarProps> = () => {{
             onClick={{() => setMobileOpen(false)}}
             className="block px-3 py-2 rounded-lg text-sm font-semibold {}"
           >
-            Account ({{tier}})
+            {}
           </Link>
         </nav>
       )}}
@@ -15300,13 +19449,17 @@ const Navbar: React.FC<NavbarProps> = () => {{
 export {{ Navbar }};
 export default Navbar;
 "#,
+        react_import_line,
+        tier_only_import,
         links_js.join(",\n"),
+        nav_state_hook,
         header_bg,
-        p.cta_cls,
+        logo_jsx,
         name_jsx,
         p.badge_cls,
         nav_link_cls,
         p.badge_cls,
+        account_badge_expr,
         if meta.has_auth_routes {
             format!(
                 "<Link href=\"/login\" prefetch={{false}} className=\"px-3.5 py-2 rounded-xl text-sm {}\">Sign In</Link>",
@@ -15321,7 +19474,471 @@ export default Navbar;
         nav_link_cls,
         mobile_bg,
         nav_link_cls,
-        p.accent_text
+        p.accent_text,
+        account_badge_expr
+    )
+}
+
+fn infer_nav_icon_key(href: &str) -> &'static str {
+    let low = href.to_lowercase();
+    if low == "/dashboard" {
+        "overview"
+    } else if low.contains("appoint") || low.contains("reserv") || low.contains("book") || low.contains("schedule") {
+        "calendar"
+    } else if low.contains("doctor") || low.contains("patient") || low.contains("guest") || low.contains("user") || low.contains("staff") || low.contains("member") {
+        "users"
+    } else if low.contains("invoic") || low.contains("bill") || low.contains("pay") || low.contains("pric") {
+        "billing"
+    } else if low.contains("account") || low.contains("setting") {
+        "settings"
+    } else if low == "/" {
+        "home"
+    } else {
+        "layers"
+    }
+}
+
+fn build_industry_workspace_layout_tsx(
+    proj_dir: &std::path::Path,
+    meta: &ProjectServiceMeta,
+) -> String {
+    let p = &meta.profile;
+    let name_jsx = esc_tsx(&meta.proj_name);
+    let has_brand_logo = proj_dir.join("public/logo-mark.svg").is_file();
+
+    let mut workspace_items: Vec<(String, String)> = vec![("/dashboard".to_string(), "Overview".to_string())];
+    for (r, lbl) in meta.domain_routes.iter().take(8) {
+        if !workspace_items.iter().any(|(hr, _)| hr == r) {
+            workspace_items.push((r.clone(), lbl.clone()));
+        }
+    }
+
+    let mut system_items: Vec<(String, String)> = vec![(
+        "/account".to_string(),
+        if meta.include_pricing {
+            "Account & Plan".to_string()
+        } else {
+            "Account & Profile".to_string()
+        },
+    )];
+    if meta.include_pricing {
+        system_items.push(("/pricing".to_string(), "Pricing".to_string()));
+    }
+    if meta.include_blog {
+        system_items.push(("/blog".to_string(), "Insights".to_string()));
+    }
+    system_items.push(("/".to_string(), "Public Home".to_string()));
+
+    // Find first real `/<resource>/new` (or `/dashboard/<resource>/new`) creation route on disk for the top-bar CTA
+    let mut quick_cta: Option<(String, String)> = None;
+    for app_root in [
+        proj_dir.join("src/app"),
+        proj_dir.join("app"),
+        proj_dir.join("src/app/dashboard"),
+        proj_dir.join("app/dashboard"),
+    ] {
+        if !app_root.is_dir() {
+            continue;
+        }
+        let prefix = if app_root.ends_with("dashboard") {
+            "/dashboard"
+        } else {
+            ""
+        };
+        if let Ok(entries) = std::fs::read_dir(&app_root) {
+            let mut dirs: Vec<_> = entries.flatten().collect();
+            dirs.sort_by_key(|e| e.file_name());
+            for ent in dirs {
+                let sub = ent.path();
+                if sub.is_dir() && (sub.join("new/page.tsx").is_file() || sub.join("new/page.jsx").is_file()) {
+                    if let Some(slug) = sub.file_name().and_then(|s| s.to_str()) {
+                        let singular = slug.strip_suffix('s').unwrap_or(slug);
+                        quick_cta = Some((
+                            format!("{}/{}/new", prefix, slug),
+                            format!("+ New {}", humanize_slug_label(singular)),
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        if quick_cta.is_some() {
+            break;
+        }
+    }
+    if quick_cta.is_none() {
+        if let Some((r, lbl)) = meta.domain_routes.first() {
+            quick_cta = Some((r.clone(), lbl.clone()));
+        } else {
+            quick_cta = Some(("/dashboard".to_string(), "Workspace".to_string()));
+        }
+    }
+    let (cta_href, cta_label) = quick_cta.unwrap();
+
+    let ws_json: Vec<String> = workspace_items
+        .iter()
+        .map(|(hr, lb)| {
+            format!(
+                "  {{ href: '{}', label: '{}', icon: '{}' }}",
+                esc_js_single(hr),
+                esc_js_single(lb),
+                infer_nav_icon_key(hr)
+            )
+        })
+        .collect();
+    let sys_json: Vec<String> = system_items
+        .iter()
+        .map(|(hr, lb)| {
+            format!(
+                "  {{ href: '{}', label: '{}', icon: '{}' }}",
+                esc_js_single(hr),
+                esc_js_single(lb),
+                infer_nav_icon_key(hr)
+            )
+        })
+        .collect();
+
+    let has_semantic_theme_tokens = ["src/app/globals.css", "app/globals.css"]
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(proj_dir.join(p)).ok())
+        .any(|s| s.contains("--background:") && s.contains("--foreground:"));
+    let main_surface_cls = if has_semantic_theme_tokens {
+        "bg-background text-foreground"
+    } else {
+        ""
+    };
+    let shell_bg = if p.is_dark { "bg-slate-950 text-slate-100" } else { "bg-slate-50 text-slate-900" };
+    let sidebar_cls = if p.is_dark { "bg-slate-900/95 border-slate-800 text-slate-100" } else { "bg-white border-slate-200 text-slate-900" };
+    let topbar_cls = if p.is_dark { "bg-slate-900/80 border-slate-800 text-slate-100" } else { "bg-white/90 border-slate-200/80 text-slate-900" };
+    let nav_idle = if p.is_dark { "text-slate-300 hover:bg-slate-800 hover:text-white" } else { "text-slate-600 hover:bg-slate-100 hover:text-slate-900" };
+    let footer_card = if p.is_dark { "bg-slate-800/70 border-slate-700" } else { "bg-slate-50 border-slate-200/80" };
+    let logo_jsx = if has_brand_logo {
+        format!(
+            "<img src=\"/logo-mark.svg\" alt=\"{}\" className=\"w-9 h-9 rounded-xl object-contain shrink-0\" />",
+            name_jsx
+        )
+    } else {
+        format!(
+            "<div className=\"w-9 h-9 rounded-xl flex items-center justify-center shrink-0 {}\">\n              <svg className=\"w-5 h-5\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" strokeWidth=\"2.2\">\n                <path strokeLinecap=\"round\" strokeLinejoin=\"round\" d=\"M13 10V3L4 14h7v7l9-11h-7z\" />\n              </svg>\n            </div>",
+            p.cta_cls
+        )
+    };
+
+    let has_multi_roles = !meta.include_pricing && meta.roles.len() >= 2;
+    let role_storage_key = format!("axiom_active_role_{}", esc_js_single(&meta.slug));
+    let roles_array_js: Vec<String> = meta
+        .roles
+        .iter()
+        .map(|r| format!("'{}'", esc_js_single(r)))
+        .collect();
+    let default_role = esc_js_single(meta.roles.first().map(|s| s.as_str()).unwrap_or("MEMBER"));
+
+    let react_import_line = if has_multi_roles {
+        "import React, { useState, useEffect } from 'react';"
+    } else {
+        "import React, { useState } from 'react';"
+    };
+    let tier_import_line = if meta.include_pricing {
+        "import { useUserTier } from '@/hooks/useUserTier';\n"
+    } else {
+        ""
+    };
+    let role_consts_block = if has_multi_roles {
+        format!(
+            "const WORKSPACE_ROLES = [{}];\nconst ROLE_STORAGE_KEY = '{}';\n",
+            roles_array_js.join(", "),
+            role_storage_key
+        )
+    } else {
+        String::new()
+    };
+    let hook_state_block = if meta.include_pricing {
+        "  const { tier } = useUserTier();\n".to_string()
+    } else if has_multi_roles {
+        format!(
+            "  const [activeRole, setActiveRole] = useState<string>('{def_role}');\n  useEffect(() => {{\n    try {{\n      const stored = window.localStorage.getItem(ROLE_STORAGE_KEY);\n      if (stored && WORKSPACE_ROLES.includes(stored)) setActiveRole(stored);\n    }} catch {{}}\n    const onRole = (ev: Event) => {{\n      const next = (ev as CustomEvent)?.detail?.role;\n      if (typeof next === 'string' && next) setActiveRole(next);\n    }};\n    window.addEventListener('axiom-role-change', onRole as EventListener);\n    return () => window.removeEventListener('axiom-role-change', onRole as EventListener);\n  }}, []);\n  const handleRoleChange = (nextRole: string) => {{\n    setActiveRole(nextRole);\n    try {{\n      window.localStorage.setItem(ROLE_STORAGE_KEY, nextRole);\n      window.dispatchEvent(new CustomEvent('axiom-role-change', {{ detail: {{ role: nextRole }} }}));\n    }} catch {{}}\n  }};\n",
+            def_role = default_role
+        )
+    } else {
+        String::new()
+    };
+    let sidebar_footer_block = if meta.include_pricing {
+        format!(
+            "<div className=\"p-3 border-t {border}\">\n          <Link href=\"/account\" prefetch={{false}} className=\"block p-3 rounded-xl border transition-colors {fcard}\">\n            {{collapsed ? (\n              <div className=\"text-center text-xs font-bold\">{{tier.slice(0, 3)}}</div>\n            ) : (\n              <div className=\"flex items-center justify-between gap-2\">\n                <div className=\"min-w-0\">\n                  <p className=\"text-xs font-semibold truncate\">Active Workspace</p>\n                  <p className=\"text-[11px] {muted}\">{{tier}} Plan</p>\n                </div>\n                <span className=\"px-2 py-0.5 rounded-full text-[11px] font-semibold {badge}\">Manage</span>\n              </div>\n            )}}\n          </Link>\n        </div>",
+            border = p.border_cls,
+            fcard = footer_card,
+            muted = p.text_muted,
+            badge = p.badge_cls
+        )
+    } else if has_multi_roles {
+        format!(
+            "<div className=\"p-3 border-t {border}\">\n          <div className=\"p-3 rounded-xl border {fcard}\">\n            {{collapsed ? (\n              <Link href=\"/account\" prefetch={{false}} className=\"block text-center text-xs font-bold\">{{activeRole.slice(0, 3)}}</Link>\n            ) : (\n              <div className=\"space-y-2\">\n                <div className=\"flex items-center justify-between gap-2\">\n                  <p className=\"text-xs font-semibold truncate\">Role View</p>\n                  <Link href=\"/account\" prefetch={{false}} className=\"text-[11px] font-semibold {accent} hover:underline\">Profile</Link>\n                </div>\n                <div className=\"flex flex-wrap gap-1\">\n                  {{WORKSPACE_ROLES.map((roleOpt) => (\n                    <button\n                      key={{roleOpt}}\n                      type=\"button\"\n                      onClick={{() => handleRoleChange(roleOpt)}}\n                      className={{`px-2 py-1 rounded-lg text-[10px] font-bold transition ${{activeRole === roleOpt ? '{cta}' : '{idle}'}}`}}\n                    >\n                      {{roleOpt}}\n                    </button>\n                  ))}}\n                </div>\n              </div>\n            )}}\n          </div>\n        </div>",
+            border = p.border_cls,
+            fcard = footer_card,
+            accent = p.accent_text,
+            cta = p.cta_cls,
+            idle = nav_idle
+        )
+    } else {
+        format!(
+            "<div className=\"p-3 border-t {border}\">\n          <Link href=\"/account\" prefetch={{false}} className=\"block p-3 rounded-xl border transition-colors {fcard}\">\n            {{collapsed ? (\n              <div className=\"text-center text-xs font-bold\">ACC</div>\n            ) : (\n              <div className=\"flex items-center justify-between gap-2\">\n                <div className=\"min-w-0\">\n                  <p className=\"text-xs font-semibold truncate\">Active Workspace</p>\n                  <p className=\"text-[11px] {muted}\">Member Access</p>\n                </div>\n                <span className=\"px-2 py-0.5 rounded-full text-[11px] font-semibold {badge}\">Account</span>\n              </div>\n            )}}\n          </Link>\n        </div>",
+            border = p.border_cls,
+            fcard = footer_card,
+            muted = p.text_muted,
+            badge = p.badge_cls
+        )
+    };
+    let mobile_roles_block = if has_multi_roles {
+        format!(
+            "<div className=\"pt-2 border-t {border}\">\n                <p className=\"px-3 mb-2 text-[11px] font-bold uppercase tracking-wider {muted}\">Role View</p>\n                <div className=\"flex flex-wrap gap-1.5 px-3\">\n                  {{WORKSPACE_ROLES.map((roleOpt) => (\n                    <button\n                      key={{roleOpt}}\n                      type=\"button\"\n                      onClick={{() => handleRoleChange(roleOpt)}}\n                      className={{`px-2.5 py-1 rounded-lg text-xs font-bold transition ${{activeRole === roleOpt ? '{cta}' : '{idle}'}}`}}\n                    >\n                      {{roleOpt}}\n                    </button>\n                  ))}}\n                </div>\n              </div>",
+            border = p.border_cls,
+            muted = p.text_muted,
+            cta = p.cta_cls,
+            idle = nav_idle
+        )
+    } else {
+        String::new()
+    };
+    let topbar_right_pill = if meta.include_pricing {
+        format!(
+            "<Link href=\"/account\" prefetch={{false}} className=\"hidden sm:inline-flex px-3 py-1.5 rounded-full text-xs font-semibold {}\">\n              {{tier}}\n            </Link>",
+            p.badge_cls
+        )
+    } else if has_multi_roles {
+        format!(
+            "<Link href=\"/account\" prefetch={{false}} className=\"hidden sm:inline-flex px-3 py-1.5 rounded-full text-xs font-semibold {}\">\n              {{activeRole}}\n            </Link>",
+            p.badge_cls
+        )
+    } else {
+        format!(
+            "<Link href=\"/account\" prefetch={{false}} className=\"hidden sm:inline-flex px-3 py-1.5 rounded-full text-xs font-semibold {}\">\n              Account\n            </Link>",
+            p.badge_cls
+        )
+    };
+    let main_role_banner_block = if has_multi_roles {
+        format!(
+            "{{pathname === '/dashboard' && (\n            <div className=\"mb-6 p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 {card}\">\n              <div>\n                <span className=\"text-[11px] font-bold uppercase tracking-wider {accent}\">Role Perspective</span>\n                <h3 className=\"text-base font-bold mt-0.5\">{{activeRole}} Workspace View</h3>\n                <p className=\"text-xs {muted}\">Switch roles to inspect tailored dashboard workflows across {{WORKSPACE_LINKS.length}} modules.</p>\n              </div>\n              <div className=\"flex flex-wrap items-center gap-2\">\n                {{WORKSPACE_ROLES.map((roleOpt) => (\n                  <button\n                    key={{roleOpt}}\n                    type=\"button\"\n                    onClick={{() => handleRoleChange(roleOpt)}}\n                    className={{`px-3 py-1.5 rounded-xl text-xs font-bold transition ${{activeRole === roleOpt ? '{cta}' : '{idle}'}}`}}\n                  >\n                    {{roleOpt}}\n                  </button>\n                ))}}\n              </div>\n            </div>\n          )}}\n          ",
+            card = p.card_cls,
+            accent = p.accent_text,
+            muted = p.text_muted,
+            cta = p.cta_cls,
+            idle = nav_idle
+        )
+    } else {
+        String::new()
+    };
+
+    format!(
+r#""use client";
+
+{}
+import Link from 'next/link';
+import {{ usePathname }} from 'next/navigation';
+{}
+const WORKSPACE_LINKS = [
+{}
+];
+
+const SYSTEM_LINKS = [
+{}
+];
+
+{}
+function NavIcon({{ kind }}: {{ kind: string }}) {{
+  switch (kind) {{
+    case 'calendar':
+      return (
+        <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+        </svg>
+      );
+    case 'users':
+      return (
+        <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+        </svg>
+      );
+    case 'billing':
+      return (
+        <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+        </svg>
+      );
+    case 'settings':
+      return (
+        <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+        </svg>
+      );
+    case 'home':
+      return (
+        <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+        </svg>
+      );
+    case 'layers':
+      return (
+        <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+        </svg>
+      );
+    default:
+      return (
+        <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M4 5a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM14 5a1 1 0 011-1h4a1 1 0 011 1v3a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zM4 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zM14 13a1 1 0 011-1h4a1 1 0 011 1v6a1 1 0 01-1 1h-4a1 1 0 01-1-1v-6z" />
+        </svg>
+      );
+  }}
+}}
+
+export default function DashboardLayout({{ children }}: {{ children: React.ReactNode }}) {{
+  const pathname = usePathname();
+{}  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  const allItems = [...WORKSPACE_LINKS, ...SYSTEM_LINKS];
+  const currentItem = allItems.find((it) => pathname === it.href) || WORKSPACE_LINKS[0];
+
+  const renderLinks = (items: typeof WORKSPACE_LINKS, isMobile = false) =>
+    items.map((item) => {{
+      const active = pathname === item.href || (item.href !== '/' && pathname?.startsWith(item.href + '/'));
+      return (
+        <Link
+          key={{item.href}}
+          href={{item.href}}
+          prefetch={{false}}
+          onClick={{() => isMobile && setMobileOpen(false)}}
+          className={{`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${{active ? '{}' : '{}'}}`}}
+        >
+          <NavIcon kind={{item.icon}} />
+          {{(!collapsed || isMobile) && <span className="truncate">{{item.label}}</span>}}
+        </Link>
+      );
+    }});
+
+  return (
+    <div data-axiom-component="DashboardLayout" data-axiom-file="src/app/dashboard/layout.tsx" className="min-h-screen w-full flex {}">
+      <aside className={{`hidden md:flex flex-col shrink-0 border-r transition-all duration-200 sticky top-0 h-screen ${{collapsed ? 'w-20' : 'w-64'}} {}`}}>
+        <div className="h-16 px-4 flex items-center justify-between border-b {}">
+          <Link href="/" prefetch={{false}} className="flex items-center gap-2.5 min-w-0">
+            {}
+            {{!collapsed && <span className="font-extrabold tracking-tight text-base truncate">{}</span>}}
+          </Link>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
+          <div>
+            {{!collapsed && <p className="px-3 mb-2 text-[11px] font-bold uppercase tracking-wider {}">Workspace</p>}}
+            <div className="space-y-1">{{renderLinks(WORKSPACE_LINKS)}}</div>
+          </div>
+
+          <div>
+            {{!collapsed && <p className="px-3 mb-2 text-[11px] font-bold uppercase tracking-wider {}">System</p>}}
+            <div className="space-y-1">{{renderLinks(SYSTEM_LINKS)}}</div>
+          </div>
+        </nav>
+
+        {}
+      </aside>
+
+      {{mobileOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div className="fixed inset-0 bg-black/40" onClick={{() => setMobileOpen(false)}} />
+          <aside className="relative z-10 w-64 max-w-[80vw] h-full border-r flex flex-col {}">
+            <div className="h-16 px-4 flex items-center justify-between border-b {}">
+              <span className="font-extrabold truncate">{}</span>
+              <button type="button" onClick={{() => setMobileOpen(false)}} className="p-1.5 rounded-lg text-sm">✕</button>
+            </div>
+            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+              <div className="space-y-1">{{renderLinks(WORKSPACE_LINKS, true)}}</div>
+              <div className="space-y-1">{{renderLinks(SYSTEM_LINKS, true)}}</div>
+              {}
+            </nav>
+          </aside>
+        </div>
+      )}}
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 lg:px-8 border-b backdrop-blur-md flex items-center justify-between gap-4 {}">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={{() => setMobileOpen(true)}}
+              className="md:hidden p-2 rounded-lg border {}"
+              aria-label="Open Navigation"
+            >
+              <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={{() => setCollapsed(!collapsed)}}
+              className="hidden md:inline-flex p-2 rounded-lg border {}"
+              aria-label="Toggle Sidebar"
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h10M4 18h16" />
+              </svg>
+            </button>
+            <div className="min-w-0">
+              <span className="text-xs font-medium {}">{}</span>
+              <h2 className="text-sm sm:text-base font-bold truncate">{{currentItem?.label || 'Overview'}}</h2>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              Live DB
+            </span>
+            <Link href="{}" prefetch={{false}} className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold {}">
+              {}
+            </Link>
+            {}
+          </div>
+        </header>
+
+        <main className="flex-1 min-w-0 w-full p-4 sm:p-6 lg:p-8 {}">
+          {}{{children}}
+        </main>
+      </div>
+    </div>
+  );
+}}
+"#,
+        react_import_line,
+        tier_import_line,
+        ws_json.join(",\n"),
+        sys_json.join(",\n"),
+        role_consts_block,
+        hook_state_block,
+        p.badge_cls,
+        nav_idle,
+        shell_bg,
+        sidebar_cls,
+        p.border_cls,
+        logo_jsx,
+        name_jsx,
+        p.text_muted,
+        p.text_muted,
+        sidebar_footer_block,
+        sidebar_cls,
+        p.border_cls,
+        name_jsx,
+        mobile_roles_block,
+        topbar_cls,
+        p.border_cls,
+        p.border_cls,
+        p.text_muted,
+        name_jsx,
+        esc_js_single(&cta_href),
+        p.cta_cls,
+        esc_tsx(&cta_label),
+        topbar_right_pill,
+        main_surface_cls,
+        main_role_banner_block
     )
 }
 
@@ -15331,9 +19948,18 @@ fn build_industry_footer_tsx(meta: &ProjectServiceMeta) -> String {
     let desc_jsx = esc_tsx(&meta.proj_desc);
     let mut product_links: Vec<(String, String)> = vec![
         ("/dashboard".to_string(), "Workspace Dashboard".to_string()),
-        ("/pricing".to_string(), "Pricing & Plans".to_string()),
-        ("/account".to_string(), "Account & Quotas".to_string()),
+        (
+            "/account".to_string(),
+            if meta.include_pricing {
+                "Account & Quotas".to_string()
+            } else {
+                "Account & Profile".to_string()
+            },
+        ),
     ];
+    if meta.include_pricing {
+        product_links.insert(1, ("/pricing".to_string(), "Pricing & Plans".to_string()));
+    }
     for (r, l) in meta.domain_routes.iter().take(3) {
         product_links.push((r.clone(), l.clone()));
     }
@@ -15347,6 +19973,11 @@ fn build_industry_footer_tsx(meta: &ProjectServiceMeta) -> String {
             )
         })
         .collect();
+    let company_second_li = if meta.include_pricing {
+        "\n            <li><Link href=\"/pricing\" prefetch={false} className=\"hover:underline\">Plans &amp; Tiers</Link></li>"
+    } else {
+        "\n            <li><Link href=\"/dashboard\" prefetch={false} className=\"hover:underline\">Workspace Portal</Link></li>"
+    };
     let blog_li = if meta.include_blog {
         "\n            <li><Link href=\"/blog\" prefetch={false} className=\"hover:underline\">Insights &amp; Blog</Link></li>"
     } else {
@@ -15376,8 +20007,7 @@ const Footer: React.FC<any> = () => {{
         <div className="space-y-2.5">
           <h3 className="text-xs font-bold uppercase tracking-wider {}">Company</h3>
           <ul className="space-y-1.5 text-sm {}">
-            <li><Link href="/about" prefetch={{false}} className="hover:underline">About</Link></li>
-            <li><Link href="/pricing" prefetch={{false}} className="hover:underline">Plans &amp; Tiers</Link></li>{}
+            <li><Link href="/about" prefetch={{false}} className="hover:underline">About</Link></li>{}{}
           </ul>
         </div>
         <div className="space-y-2.5">
@@ -15409,6 +20039,7 @@ export default Footer;
         prod_jsx.join("\n"),
         p.accent_text,
         p.text_muted,
+        company_second_li,
         blog_li,
         p.accent_text,
         p.text_muted,
@@ -15419,11 +20050,1318 @@ export default Footer;
     )
 }
 
+fn has_api_route_slug(proj_dir: &std::path::Path, slug: &str) -> bool {
+    let s = slug.trim().trim_matches('/');
+    !s.is_empty()
+        && (proj_dir.join(format!("src/app/api/{}/route.ts", s)).is_file()
+            || proj_dir.join(format!("src/app/api/{}/route.js", s)).is_file()
+            || proj_dir.join(format!("app/api/{}/route.ts", s)).is_file()
+            || proj_dir.join(format!("app/api/{}/route.js", s)).is_file())
+}
+
+fn find_matching_api_slug(proj_dir: &std::path::Path, parent_seg: &str) -> Option<String> {
+    let clean = parent_seg.trim().trim_matches('/');
+    if clean.is_empty() {
+        return None;
+    }
+    let low = clean.to_lowercase();
+    let candidates = [
+        low.clone(),
+        format!("{}s", low),
+        format!("{}es", low),
+        low.replace('_', "-"),
+        low.replace('-', ""),
+    ];
+    candidates
+        .into_iter()
+        .find(|cand| has_api_route_slug(proj_dir, cand))
+}
+
+fn derive_plural_route_slug(model_name: &str) -> String {
+    let low = model_name.trim().to_lowercase();
+    if low.ends_with('y') && !matches!(low.chars().rev().nth(1), Some('a' | 'e' | 'i' | 'o' | 'u')) {
+        format!("{}ies", &low[..low.len() - 1])
+    } else if low.ends_with('s')
+        || low.ends_with('x')
+        || low.ends_with('z')
+        || low.ends_with("ch")
+        || low.ends_with("sh")
+    {
+        format!("{}es", low)
+    } else {
+        format!("{}s", low)
+    }
+}
+
+fn ensure_fk_lookup_api_route(
+    proj_dir: &std::path::Path,
+    ir: &crate::templates::PrismaIr,
+    prefix: &str,
+) -> Option<String> {
+    let tm = find_prisma_model_for_slug(ir, prefix)?;
+    if matches!(tm.name.as_str(), "Account" | "Session" | "VerificationToken") {
+        return None;
+    }
+    let slug = derive_plural_route_slug(&tm.name);
+    let api_base = if proj_dir.join("app/api").is_dir() && !proj_dir.join("src/app").is_dir() {
+        proj_dir.join("app/api")
+    } else {
+        proj_dir.join("src/app/api")
+    };
+    let route_dir = api_base.join(&slug);
+    let route_ts = route_dir.join("route.ts");
+    let route_js = route_dir.join("route.js");
+    if route_ts.is_file() || route_js.is_file() {
+        return Some(slug);
+    }
+
+    let del = to_prisma_delegate_name(&tm.name);
+    let user_rel = tm.fields.iter().find(|rf| rf.is_relation && !rf.list && rf.ty == "User");
+    let user_select_cols: Vec<&str> = ir
+        .models
+        .iter()
+        .find(|m| m.name == "User")
+        .map(|um| {
+            let mut cols = vec!["id"];
+            if um.fields.iter().any(|f| f.name == "name") {
+                cols.push("name");
+            }
+            if um.fields.iter().any(|f| f.name == "email") {
+                cols.push("email");
+            }
+            cols
+        })
+        .unwrap_or_else(|| vec!["id", "email"]);
+
+    let find_args = if tm.name == "User" {
+        let sel = user_select_cols
+            .iter()
+            .map(|c| format!("{}: true", c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{{ take: 100, select: {{ {} }} }}", sel)
+    } else if let Some(ur) = user_rel {
+        let sel = user_select_cols
+            .iter()
+            .map(|c| format!("{}: true", c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "{{ take: 100, include: {{ {}: {{ select: {{ {} }} }} }} }}",
+            ur.name, sel
+        )
+    } else {
+        "{ take: 100 }".to_string()
+    };
+
+    let mut post_fields: Vec<String> = Vec::new();
+    for tf in &tm.fields {
+        if tf.is_relation || tf.list {
+            continue;
+        }
+        if matches!(
+            tf.name.as_str(),
+            "id" | "createdAt" | "updatedAt" | "hashedPassword" | "passwordHash" | "emailVerified"
+        ) {
+            continue;
+        }
+        if tf.is_enum {
+            let def_v = ir
+                .enums
+                .iter()
+                .find(|e| e.name == tf.ty)
+                .and_then(|e| e.values.first())
+                .map(|s| s.as_str())
+                .unwrap_or("DEFAULT");
+            post_fields.push(format!(
+                "      {fname}: body.{fname} ?? '{def_v}',",
+                fname = tf.name,
+                def_v = esc_js_single(def_v)
+            ));
+        } else if tf.ty == "DateTime" {
+            post_fields.push(format!(
+                "      {fname}: body.{fname} ? new Date(body.{fname}) : new Date(),",
+                fname = tf.name
+            ));
+        } else if matches!(tf.ty.as_str(), "Int" | "Float" | "Decimal" | "BigInt") {
+            post_fields.push(format!(
+                "      {fname}: body.{fname} !== undefined ? Number(body.{fname}) : 0,",
+                fname = tf.name
+            ));
+        } else if tf.ty == "Boolean" {
+            post_fields.push(format!(
+                "      {fname}: body.{fname} !== undefined ? Boolean(body.{fname}) : true,",
+                fname = tf.name
+            ));
+        } else if tf.name.ends_with("Id") && tf.name.len() > 2 && !tf.optional {
+            let rel_pref = &tf.name[..tf.name.len() - 2];
+            if let Some(fk_m) = find_prisma_model_for_slug(ir, rel_pref) {
+                let fk_del = to_prisma_delegate_name(&fk_m.name);
+                post_fields.push(format!(
+                    "      {fname}: body.{fname} || (await prisma.{fk_del}.findFirst({{ select: {{ id: true }} }}))?.id,",
+                    fname = tf.name,
+                    fk_del = fk_del
+                ));
+            } else {
+                post_fields.push(format!("      {fname}: body.{fname},", fname = tf.name));
+            }
+        } else if tf.name == "email" && !tf.optional {
+            post_fields.push("      email: String(body.email || `record-${Date.now()}@example.com`),".to_string());
+        } else if !tf.optional {
+            post_fields.push(format!(
+                "      {fname}: String(body.{fname} ?? ''),",
+                fname = tf.name
+            ));
+        } else {
+            post_fields.push(format!(
+                "      ...(body.{fname} !== undefined ? {{ {fname}: body.{fname} }} : {{}}),",
+                fname = tf.name
+            ));
+        }
+    }
+
+    let route_code = format!(
+r#"import {{ NextResponse, NextRequest }} from 'next/server';
+import {{ prisma }} from '@/lib/prisma';
+
+export async function GET() {{
+  try {{
+    const items = await prisma.{del}.findMany({find_args});
+    return NextResponse.json(items);
+  }} catch (err) {{
+    console.error(err);
+    return NextResponse.json({{ error: 'Database error' }}, {{ status: 500 }});
+  }}
+}}
+
+export async function POST(request: NextRequest) {{
+  try {{
+    const body: any = await request.json().catch(() => ({{}}));
+    const created = await prisma.{del}.create({{
+      data: {{
+{post_fields}
+      }} as any,
+    }});
+    return NextResponse.json(created, {{ status: 201 }});
+  }} catch (err: any) {{
+    console.error(err);
+    return NextResponse.json({{ error: err?.message || 'Database error' }}, {{ status: 500 }});
+  }}
+}}
+"#,
+        del = del,
+        find_args = find_args,
+        post_fields = post_fields.join("\n"),
+    );
+
+    if std::fs::create_dir_all(&route_dir).is_ok() && std::fs::write(&route_ts, route_code).is_ok() {
+        Some(slug)
+    } else {
+        None
+    }
+}
+
+fn find_prisma_model_for_slug<'a>(
+    ir: &'a crate::templates::PrismaIr,
+    slug: &str,
+) -> Option<&'a crate::templates::PrismaModel> {
+    let norm: String = slug
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if norm.is_empty() {
+        return None;
+    }
+    let mut cands = vec![norm.clone()];
+    if norm.ends_with("ies") && norm.len() > 3 {
+        cands.push(format!("{}y", &norm[..norm.len() - 3]));
+    }
+    if norm.ends_with("ses")
+        || norm.ends_with("xes")
+        || norm.ends_with("zes")
+        || norm.ends_with("ches")
+        || norm.ends_with("shes")
+    {
+        cands.push(norm[..norm.len() - 2].to_string());
+    }
+    if norm.ends_with('s') && norm.len() > 2 {
+        cands.push(norm[..norm.len() - 1].to_string());
+    }
+    for cand in &cands {
+        if let Some(m) = ir.models.iter().find(|m| m.name.to_lowercase() == *cand) {
+            return Some(m);
+        }
+    }
+    for cand in &cands {
+        if cand.len() >= 4 {
+            if let Some(m) = ir
+                .models
+                .iter()
+                .find(|m| m.name.to_lowercase().starts_with(cand))
+            {
+                return Some(m);
+            }
+        }
+    }
+    None
+}
+
+struct CrudFormArtifacts {
+    state_inits: Vec<String>,
+    hydrate_lines: Vec<String>,
+    fk_options_states: Vec<String>,
+    fk_fetches: Vec<String>,
+    field_jsx: Vec<String>,
+    payload_lines: Vec<String>,
+    detail_rows: Vec<String>,
+}
+
+fn build_crud_form_artifacts(
+    proj_dir: &std::path::Path,
+    meta: &ProjectServiceMeta,
+    ir: &crate::templates::PrismaIr,
+    editable_fields: &[&crate::templates::PrismaField],
+) -> CrudFormArtifacts {
+    let mut out = CrudFormArtifacts {
+        state_inits: Vec::new(),
+        hydrate_lines: Vec::new(),
+        fk_options_states: Vec::new(),
+        fk_fetches: Vec::new(),
+        field_jsx: Vec::new(),
+        payload_lines: Vec::new(),
+        detail_rows: Vec::new(),
+    };
+    let select_surface = if meta.profile.is_dark {
+        "bg-slate-900 text-slate-100"
+    } else {
+        "bg-white text-slate-900"
+    };
+
+    for f in editable_fields {
+        let fname = &f.name;
+        let flow = fname.to_lowercase();
+        let label = humanize_slug_label(fname);
+        let enum_vals: Option<&Vec<String>> = if f.is_enum {
+            ir.enums.iter().find(|e| e.name == f.ty).map(|e| &e.values)
+        } else {
+            None
+        };
+
+        let fk_api: Option<String> = if fname.ends_with("Id") && fname.len() > 2 && f.ty == "String" {
+            let prefix = &fname[..fname.len() - 2];
+            find_matching_api_slug(proj_dir, prefix)
+                .or_else(|| ensure_fk_lookup_api_route(proj_dir, ir, prefix))
+                .map(|slug| format!("/api/{}", slug))
+        } else {
+            None
+        };
+
+        if let Some(ref rel_api) = fk_api {
+            let rel_name = &fname[..fname.len() - 2];
+            out.state_inits.push(format!("    {fname}: ''", fname = fname));
+            out.hydrate_lines.push(format!(
+                "        if (record.{fname} !== undefined && record.{fname} !== null) next.{fname} = String(record.{fname});",
+                fname = fname
+            ));
+            out.fk_options_states.push(format!(
+                "  const [opt_{fname}, setOpt_{fname}] = useState<any[]>([]);\n",
+                fname = fname
+            ));
+            out.fk_fetches.push(format!(
+                "    fetch('{rel_api}').then((r) => r.ok ? r.json() : []).then((rows) => {{\n\
+      const list = Array.isArray(rows) ? rows : [];\n\
+      setOpt_{fname}(list);\n\
+      if (list.length > 0) {{\n\
+        setForm((prev) => prev.{fname} ? prev : ({{ ...prev, {fname}: String(list[0].id || '') }}));\n\
+      }}\n\
+    }}).catch(() => {{}});\n",
+                rel_api = esc_js_single(rel_api),
+                fname = fname
+            ));
+            let req_attr = if f.optional { "" } else { " required" };
+            out.field_jsx.push(format!(
+                "          <div>\n\
+            <label className=\"block text-xs font-semibold mb-1 {muted}\">{label}</label>\n\
+            {{opt_{fname}.length > 0 ? (\n\
+              <select{req} value={{form.{fname}}} onChange={{(e) => setForm({{ ...form, {fname}: e.target.value }})}} className=\"w-full rounded-xl px-3 py-2 text-sm border {border} {select_surface}\">\n\
+                <option value=\"\">Select {label}...</option>\n\
+                {{opt_{fname}.map((item: any) => (\n\
+                  <option key={{item.id}} value={{item.id}}>{{item.name || item.title || item.email || item.user?.name || item.User?.name || item.user?.email || item.User?.email || item.number || item.id}}</option>\n\
+                ))}}\n\
+              </select>\n\
+            ) : (\n\
+              <input type=\"text\"{req} value={{form.{fname}}} onChange={{(e) => setForm({{ ...form, {fname}: e.target.value }})}} placeholder=\"Enter {label} ID...\" className=\"w-full rounded-xl px-3 py-2 text-sm border {border} bg-transparent\" />\n\
+            )}}\n\
+          </div>",
+                muted = meta.profile.text_muted,
+                border = meta.profile.border_cls,
+                select_surface = select_surface,
+                label = esc_tsx(&label),
+                fname = fname,
+                req = req_attr
+            ));
+            out.payload_lines.push(format!(
+                "      if (String(form.{fname} || '').trim() !== '') payload.{fname} = String(form.{fname}).trim();",
+                fname = fname
+            ));
+            out.detail_rows.push(format!(
+                "          <div className=\"flex items-center justify-between py-2.5 border-b {border}\">\n\
+            <span className=\"text-xs font-semibold uppercase tracking-wide {muted}\">{label}</span>\n\
+            <span className=\"text-sm font-medium\">{{item?.{rel}?.name || item?.{rel}?.title || item?.{rel}?.number || item?.{rel}?.user?.name || item?.{rel}?.User?.name || item?.{rel}?.email || item?.{fname} || '—'}}</span>\n\
+          </div>",
+                border = meta.profile.border_cls,
+                muted = meta.profile.text_muted,
+                label = esc_tsx(&label),
+                rel = rel_name,
+                fname = fname
+            ));
+        } else if let Some(vals) = enum_vals.filter(|v| !v.is_empty()) {
+            let def_v = &vals[0];
+            out.state_inits.push(format!(
+                "    {fname}: '{def_v}'",
+                fname = fname,
+                def_v = esc_js_single(def_v)
+            ));
+            out.hydrate_lines.push(format!(
+                "        if (record.{fname} !== undefined && record.{fname} !== null) next.{fname} = String(record.{fname});",
+                fname = fname
+            ));
+            let opts = vals
+                .iter()
+                .map(|v| format!("              <option value=\"{v}\">{v}</option>", v = esc_tsx(v)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            out.field_jsx.push(format!(
+                "          <div>\n\
+            <label className=\"block text-xs font-semibold mb-1 {muted}\">{label}</label>\n\
+            <select value={{form.{fname}}} onChange={{(e) => setForm({{ ...form, {fname}: e.target.value }})}} className=\"w-full rounded-xl px-3 py-2 text-sm border {border} {select_surface}\">\n\
+{opts}\n\
+            </select>\n\
+          </div>",
+                muted = meta.profile.text_muted,
+                border = meta.profile.border_cls,
+                select_surface = select_surface,
+                label = esc_tsx(&label),
+                fname = fname,
+                opts = opts
+            ));
+            out.payload_lines.push(format!("      payload.{fname} = form.{fname};", fname = fname));
+            out.detail_rows.push(format!(
+                "          <div className=\"flex items-center justify-between py-2.5 border-b {border}\">\n\
+            <span className=\"text-xs font-semibold uppercase tracking-wide {muted}\">{label}</span>\n\
+            <span className=\"px-2.5 py-0.5 rounded-full text-xs font-semibold {badge}\">{{item?.{fname} || '—'}}</span>\n\
+          </div>",
+                border = meta.profile.border_cls,
+                muted = meta.profile.text_muted,
+                label = esc_tsx(&label),
+                badge = meta.profile.badge_cls,
+                fname = fname
+            ));
+        } else if f.ty == "DateTime" {
+            let offset_ms = if flow.contains("end") || flow.contains("checkout") || flow.contains("due") {
+                3600000
+            } else {
+                0
+            };
+            out.state_inits.push(format!(
+                "    {fname}: new Date(Date.now() + {off}).toISOString().slice(0, 16)",
+                fname = fname,
+                off = offset_ms
+            ));
+            out.hydrate_lines.push(format!(
+                "        if (record.{fname}) {{ const __d = new Date(record.{fname}); if (!isNaN(__d.getTime())) next.{fname} = __d.toISOString().slice(0, 16); }}",
+                fname = fname
+            ));
+            let req_attr = if f.optional { "" } else { " required" };
+            out.field_jsx.push(format!(
+                "          <div>\n\
+            <label className=\"block text-xs font-semibold mb-1 {muted}\">{label}</label>\n\
+            <input type=\"datetime-local\"{req} value={{form.{fname}}} onChange={{(e) => setForm({{ ...form, {fname}: e.target.value }})}} className=\"w-full rounded-xl px-3 py-2 text-sm border {border} bg-transparent\" />\n\
+          </div>",
+                muted = meta.profile.text_muted,
+                border = meta.profile.border_cls,
+                label = esc_tsx(&label),
+                fname = fname,
+                req = req_attr
+            ));
+            out.payload_lines.push(format!(
+                "      if (form.{fname}) payload.{fname} = new Date(form.{fname}).toISOString();",
+                fname = fname
+            ));
+            out.detail_rows.push(format!(
+                "          <div className=\"flex items-center justify-between py-2.5 border-b {border}\">\n\
+            <span className=\"text-xs font-semibold uppercase tracking-wide {muted}\">{label}</span>\n\
+            <span className=\"text-sm font-medium\">{{item?.{fname} ? (() => {{ const __d = new Date(item.{fname}); return !isNaN(__d.getTime()) ? __d.toLocaleString() : String(item.{fname}); }})() : '—'}}</span>\n\
+          </div>",
+                border = meta.profile.border_cls,
+                muted = meta.profile.text_muted,
+                label = esc_tsx(&label),
+                fname = fname
+            ));
+        } else if matches!(f.ty.as_str(), "Int" | "Float" | "Decimal" | "BigInt") {
+            let def_num = if flow.contains("price") || flow.contains("amount") || flow.contains("rate") {
+                "100"
+            } else {
+                "1"
+            };
+            out.state_inits
+                .push(format!("    {fname}: '{def_num}'", fname = fname, def_num = def_num));
+            out.hydrate_lines.push(format!(
+                "        if (record.{fname} !== undefined && record.{fname} !== null) next.{fname} = String(record.{fname});",
+                fname = fname
+            ));
+            let req_attr = if f.optional { "" } else { " required" };
+            out.field_jsx.push(format!(
+                "          <div>\n\
+            <label className=\"block text-xs font-semibold mb-1 {muted}\">{label}</label>\n\
+            <input type=\"number\" step=\"any\"{req} value={{form.{fname}}} onChange={{(e) => setForm({{ ...form, {fname}: e.target.value }})}} className=\"w-full rounded-xl px-3 py-2 text-sm border {border} bg-transparent\" />\n\
+          </div>",
+                muted = meta.profile.text_muted,
+                border = meta.profile.border_cls,
+                label = esc_tsx(&label),
+                fname = fname,
+                req = req_attr
+            ));
+            out.payload_lines.push(format!(
+                "      if (String(form.{fname}) !== '') payload.{fname} = Number(form.{fname});",
+                fname = fname
+            ));
+            out.detail_rows.push(format!(
+                "          <div className=\"flex items-center justify-between py-2.5 border-b {border}\">\n\
+            <span className=\"text-xs font-semibold uppercase tracking-wide {muted}\">{label}</span>\n\
+            <span className=\"text-sm font-medium tabular-nums\">{{item?.{fname} ?? '—'}}</span>\n\
+          </div>",
+                border = meta.profile.border_cls,
+                muted = meta.profile.text_muted,
+                label = esc_tsx(&label),
+                fname = fname
+            ));
+        } else if f.ty == "Boolean" {
+            out.state_inits.push(format!("    {fname}: false", fname = fname));
+            out.hydrate_lines.push(format!(
+                "        if (record.{fname} !== undefined) next.{fname} = Boolean(record.{fname});",
+                fname = fname
+            ));
+            out.field_jsx.push(format!(
+                "          <label className=\"flex items-center gap-2 text-sm font-medium\">\n\
+            <input type=\"checkbox\" checked={{Boolean(form.{fname})}} onChange={{(e) => setForm({{ ...form, {fname}: e.target.checked }})}} className=\"rounded border-slate-300\" />\n\
+            <span>{label}</span>\n\
+          </label>",
+                fname = fname,
+                label = esc_tsx(&label)
+            ));
+            out.payload_lines.push(format!("      payload.{fname} = Boolean(form.{fname});", fname = fname));
+            out.detail_rows.push(format!(
+                "          <div className=\"flex items-center justify-between py-2.5 border-b {border}\">\n\
+            <span className=\"text-xs font-semibold uppercase tracking-wide {muted}\">{label}</span>\n\
+            <span className=\"text-sm font-medium\">{{item?.{fname} ? 'Yes' : 'No'}}</span>\n\
+          </div>",
+                border = meta.profile.border_cls,
+                muted = meta.profile.text_muted,
+                label = esc_tsx(&label),
+                fname = fname
+            ));
+        } else {
+            out.state_inits.push(format!("    {fname}: ''", fname = fname));
+            out.hydrate_lines.push(format!(
+                "        if (record.{fname} !== undefined && record.{fname} !== null) next.{fname} = String(record.{fname});",
+                fname = fname
+            ));
+            let req_attr = if f.optional || fname.ends_with("Id") { "" } else { " required" };
+            let is_long_text = flow.contains("note") || flow.contains("desc") || flow.contains("detail");
+            if is_long_text {
+                out.field_jsx.push(format!(
+                    "          <div>\n\
+            <label className=\"block text-xs font-semibold mb-1 {muted}\">{label}</label>\n\
+            <textarea rows={{3}}{req} value={{form.{fname}}} onChange={{(e) => setForm({{ ...form, {fname}: e.target.value }})}} placeholder=\"Enter {label}...\" className=\"w-full rounded-xl px-3 py-2 text-sm border {border} bg-transparent\" />\n\
+          </div>",
+                    muted = meta.profile.text_muted,
+                    border = meta.profile.border_cls,
+                    label = esc_tsx(&label),
+                    fname = fname,
+                    req = req_attr
+                ));
+            } else {
+                out.field_jsx.push(format!(
+                    "          <div>\n\
+            <label className=\"block text-xs font-semibold mb-1 {muted}\">{label}</label>\n\
+            <input type=\"text\"{req} value={{form.{fname}}} onChange={{(e) => setForm({{ ...form, {fname}: e.target.value }})}} placeholder=\"Enter {label}...\" className=\"w-full rounded-xl px-3 py-2 text-sm border {border} bg-transparent\" />\n\
+          </div>",
+                    muted = meta.profile.text_muted,
+                    border = meta.profile.border_cls,
+                    label = esc_tsx(&label),
+                    fname = fname,
+                    req = req_attr
+                ));
+            }
+            if f.optional || fname.ends_with("Id") {
+                out.payload_lines.push(format!(
+                    "      if (String(form.{fname} || '').trim() !== '') payload.{fname} = String(form.{fname}).trim();",
+                    fname = fname
+                ));
+            } else {
+                out.payload_lines.push(format!("      payload.{fname} = form.{fname};", fname = fname));
+            }
+            out.detail_rows.push(format!(
+                "          <div className=\"flex items-center justify-between py-2.5 border-b {border}\">\n\
+            <span className=\"text-xs font-semibold uppercase tracking-wide {muted}\">{label}</span>\n\
+            <span className=\"text-sm font-medium\">{{item?.{fname} ? String(item.{fname}) : '—'}}</span>\n\
+          </div>",
+                border = meta.profile.border_cls,
+                muted = meta.profile.text_muted,
+                label = esc_tsx(&label),
+                fname = fname
+            ));
+        }
+    }
+
+    out
+}
+
+fn collect_editable_model_fields<'a>(
+    model: &'a crate::templates::PrismaModel,
+) -> Vec<&'a crate::templates::PrismaField> {
+    model
+        .fields
+        .iter()
+        .filter(|f| {
+            !f.is_relation
+                && !f.list
+                && !matches!(
+                    f.name.as_str(),
+                    "id" | "createdAt" | "updatedAt" | "hashedPassword" | "passwordHash" | "emailVerified"
+                )
+        })
+        .collect()
+}
+
+fn render_api_wired_create_subpage(
+    proj_dir: &std::path::Path,
+    meta: &ProjectServiceMeta,
+    schema_ir_opt: Option<&crate::templates::PrismaIr>,
+    api_seg: &str,
+    resource_title: &str,
+    parent_route: &str,
+) -> String {
+    let matched_model = schema_ir_opt.and_then(|ir| find_prisma_model_for_slug(ir, api_seg));
+    let editable_fields = matched_model
+        .map(collect_editable_model_fields)
+        .unwrap_or_default();
+
+    // Fallback schema-agnostic API POST form when no Prisma model matches directly
+    if editable_fields.is_empty() {
+        return format!(
+r#""use client";
+
+import React, {{ useState }} from 'react';
+import Link from 'next/link';
+import {{ useRouter }} from 'next/navigation';
+
+export default function CreateResourcePage() {{
+  const router = useRouter();
+  const [title, setTitle] = useState('');
+  const [notes, setNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {{
+    e.preventDefault();
+    setSubmitting(true);
+    setErrorMsg('');
+    try {{
+      const res = await fetch('/api/{api_seg}', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ title, name: title, notes, description: notes }}),
+      }});
+      if (!res.ok) {{
+        const data = await res.json().catch(() => ({{}}));
+        throw new Error(data?.error || data?.message || `Request failed (${{res.status}})`);
+      }}
+      router.push('{parent_route}');
+      router.refresh();
+    }} catch (err: any) {{
+      setErrorMsg(err?.message || 'Failed to save entry.');
+    }} finally {{
+      setSubmitting(false);
+    }}
+  }};
+
+  return (
+    <div data-axiom-component="CreateResourcePage" className="min-h-screen w-full {canvas}">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
+        <header className="flex items-center justify-between border-b {border} pb-5">
+          <div>
+            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {badge}">{proj_name}</span>
+            <h1 className="text-3xl font-extrabold mt-1">New {res_title}</h1>
+          </div>
+          <Link href="{parent_route}" prefetch={{false}} className="px-4 py-2 rounded-xl text-sm font-semibold {sec_btn}">
+            &larr; Back
+          </Link>
+        </header>
+
+        <form onSubmit={{handleSubmit}} className="p-6 space-y-4 {card}">
+          <div>
+            <label className="block text-xs font-semibold mb-1 {muted}">Title / Name</label>
+            <input
+              type="text"
+              required
+              value={{title}}
+              onChange={{(e) => setTitle(e.target.value)}}
+              placeholder="Enter {res_title} details..."
+              className="w-full rounded-xl px-3 py-2 text-sm border {border} bg-transparent"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1 {muted}">Details / Notes</label>
+            <textarea
+              rows={{4}}
+              value={{notes}}
+              onChange={{(e) => setNotes(e.target.value)}}
+              placeholder="Operational parameters..."
+              className="w-full rounded-xl px-3 py-2 text-sm border {border} bg-transparent"
+            />
+          </div>
+          {{errorMsg && <p className="text-sm font-semibold text-red-600">{{errorMsg}}</p>}}
+          <button type="submit" disabled={{submitting}} className="px-5 py-2.5 rounded-xl text-sm {cta}">
+            {{submitting ? 'Saving...' : 'Create {res_title}'}}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}}
+"#,
+            api_seg = esc_js_single(api_seg),
+            parent_route = esc_js_single(parent_route),
+            canvas = meta.profile.canvas_cls,
+            border = meta.profile.border_cls,
+            badge = meta.profile.badge_cls,
+            proj_name = esc_tsx(&meta.proj_name),
+            res_title = esc_tsx(resource_title),
+            sec_btn = meta.profile.secondary_btn_cls,
+            card = meta.profile.card_cls,
+            muted = meta.profile.text_muted,
+            cta = meta.profile.cta_cls,
+        );
+    }
+
+    let ir = schema_ir_opt.unwrap();
+    let form_art = build_crud_form_artifacts(proj_dir, meta, ir, &editable_fields);
+    let use_effect_import = if form_art.fk_fetches.is_empty() { "" } else { ", useEffect" };
+    let effect_block = if form_art.fk_fetches.is_empty() {
+        String::new()
+    } else {
+        format!("\n  useEffect(() => {{\n{fetches}  }}, []);\n", fetches = form_art.fk_fetches.join(""))
+    };
+
+    format!(
+r#""use client";
+
+import React, {{ useState{use_effect_import} }} from 'react';
+import Link from 'next/link';
+import {{ useRouter }} from 'next/navigation';
+
+export default function CreateResourcePage() {{
+  const router = useRouter();
+  const [form, setForm] = useState<Record<string, any>>({{
+{state_inits}
+  }});
+{fk_options_states}  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+{effect_block}
+  const handleSubmit = async (e: React.FormEvent) => {{
+    e.preventDefault();
+    setSubmitting(true);
+    setErrorMsg('');
+    try {{
+      const payload: Record<string, any> = {{}};
+{payload_lines}
+      const res = await fetch('/api/{api_seg}', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify(payload),
+      }});
+      if (!res.ok) {{
+        const errData = await res.json().catch(() => ({{}}));
+        throw new Error(errData?.error || errData?.message || `Request failed (${{res.status}})`);
+      }}
+      router.push('{parent_route}');
+      router.refresh();
+    }} catch (err: any) {{
+      setErrorMsg(err?.message || 'Failed to create {res_title}.');
+    }} finally {{
+      setSubmitting(false);
+    }}
+  }};
+
+  return (
+    <div data-axiom-component="CreateResourcePage" className="min-h-screen w-full {canvas}">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
+        <header className="flex items-center justify-between border-b {border} pb-5">
+          <div>
+            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {badge}">{proj_name}</span>
+            <h1 className="text-3xl font-extrabold mt-1">New {res_title}</h1>
+          </div>
+          <Link href="{parent_route}" prefetch={{false}} className="px-4 py-2 rounded-xl text-sm font-semibold {sec_btn}">
+            &larr; Back
+          </Link>
+        </header>
+
+        <form onSubmit={{handleSubmit}} className="p-6 space-y-4 {card}">
+{field_jsx}
+          {{errorMsg && <p className="text-sm font-semibold text-red-600">{{errorMsg}}</p>}}
+          <button type="submit" disabled={{submitting}} className="px-5 py-2.5 rounded-xl text-sm {cta}">
+            {{submitting ? 'Saving...' : 'Create {res_title}'}}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}}
+"#,
+        use_effect_import = use_effect_import,
+        state_inits = form_art.state_inits.join(",\n"),
+        fk_options_states = form_art.fk_options_states.join(""),
+        effect_block = effect_block,
+        payload_lines = form_art.payload_lines.join("\n"),
+        api_seg = esc_js_single(api_seg),
+        parent_route = esc_js_single(parent_route),
+        res_title = esc_tsx(resource_title),
+        canvas = meta.profile.canvas_cls,
+        border = meta.profile.border_cls,
+        badge = meta.profile.badge_cls,
+        proj_name = esc_tsx(&meta.proj_name),
+        sec_btn = meta.profile.secondary_btn_cls,
+        card = meta.profile.card_cls,
+        field_jsx = form_art.field_jsx.join("\n"),
+        cta = meta.profile.cta_cls,
+    )
+}
+
+/// 100% generic, schema-driven Edit + Detail + Item API (`GET`/`PATCH`/`PUT`/`DELETE`) synthesizer.
+/// For every domain list route backed by `/api/<api_seg>` and a matching Prisma model (e.g. `reservations`,
+/// `rooms`, `guests`, `invoices`, `appointments`), creates missing `[id]/route.ts`, `[id]/edit/page.tsx`,
+/// and `[id]/page.tsx` files without overwriting any existing custom implementations.
+fn ensure_api_item_crud_and_edit_pages(
+    proj_dir: &std::path::Path,
+    meta: &ProjectServiceMeta,
+    schema_ir_opt: Option<&crate::templates::PrismaIr>,
+) {
+    let Some(ir) = schema_ir_opt else {
+        return;
+    };
+    let src_app = proj_dir.join("src/app");
+    if !src_app.is_dir() {
+        return;
+    }
+
+    let mut slugs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (dom_route, _) in &meta.domain_routes {
+        let trimmed = dom_route.trim_matches('/');
+        if !trimmed.is_empty() && !trimmed.contains('/') {
+            slugs.insert(trimmed.to_string());
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&src_app) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if matches!(
+                name,
+                "api"
+                    | "dashboard"
+                    | "about"
+                    | "pricing"
+                    | "account"
+                    | "blog"
+                    | "login"
+                    | "register"
+                    | "legal"
+                    | "settings"
+                    | "admin"
+                    | "profile"
+                    | "checkout"
+                    | "contact"
+            ) || name.starts_with('_')
+                || name.starts_with('(')
+                || name.starts_with('[')
+            {
+                continue;
+            }
+            if p.join("page.tsx").is_file() || p.join("page.jsx").is_file() {
+                slugs.insert(name.to_string());
+            }
+        }
+    }
+
+    for slug in slugs {
+        let Some(api_seg) = find_matching_api_slug(proj_dir, &slug) else {
+            continue;
+        };
+        let Some(model) = find_prisma_model_for_slug(ir, &api_seg) else {
+            continue;
+        };
+        if matches!(
+            model.name.as_str(),
+            "User" | "Account" | "Session" | "VerificationToken"
+        ) || !model.fields.iter().any(|f| f.name == "id")
+        {
+            continue;
+        }
+        let editable_fields = collect_editable_model_fields(model);
+        if editable_fields.is_empty() {
+            continue;
+        }
+
+        // Skip item API synthesis if a custom dynamic `[...]` param folder already exists under `/api/<api_seg>/`
+        let api_parent_dir = if proj_dir.join("src/app/api").join(&api_seg).is_dir() {
+            proj_dir.join("src/app/api").join(&api_seg)
+        } else {
+            proj_dir.join("app/api").join(&api_seg)
+        };
+        let has_custom_api_dyn = std::fs::read_dir(&api_parent_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                let ep = e.path();
+                let n = e.file_name().to_string_lossy().to_string();
+                ep.is_dir()
+                    && n.starts_with('[')
+                    && n.ends_with(']')
+                    && (ep.join("route.ts").is_file() || ep.join("route.js").is_file())
+            });
+
+        let del = to_prisma_delegate_name(&model.name);
+        let singular_rels: Vec<String> = model
+            .fields
+            .iter()
+            .filter(|f| f.is_relation && !f.list)
+            .take(4)
+            .map(|f| format!("{}: true", f.name))
+            .collect();
+        let include_arg = if singular_rels.is_empty() {
+            String::new()
+        } else {
+            format!(", include: {{ {} }}", singular_rels.join(", "))
+        };
+        let id_is_int = model
+            .fields
+            .iter()
+            .any(|f| f.name == "id" && matches!(f.ty.as_str(), "Int" | "BigInt"));
+        let id_parse_block = if id_is_int {
+            "const recordId = Number(params.id);\n    if (Number.isNaN(recordId)) return NextResponse.json({ error: 'Invalid ID' }, { status: 400 });"
+        } else {
+            "const recordId = params.id;"
+        };
+
+        if !has_custom_api_dyn {
+            let mut patch_lines = Vec::new();
+            for f in &editable_fields {
+                let fname = &f.name;
+                if f.ty == "DateTime" {
+                    patch_lines.push(format!(
+                        "    if (body.{fname} !== undefined && body.{fname} !== '') {{ const __d = new Date(body.{fname}); if (!isNaN(__d.getTime())) data.{fname} = __d; }}",
+                        fname = fname
+                    ));
+                } else if matches!(f.ty.as_str(), "Int" | "Float" | "Decimal" | "BigInt") {
+                    patch_lines.push(format!(
+                        "    if (body.{fname} !== undefined && body.{fname} !== '' && !Number.isNaN(Number(body.{fname}))) data.{fname} = Number(body.{fname});",
+                        fname = fname
+                    ));
+                } else if f.ty == "Boolean" {
+                    patch_lines.push(format!(
+                        "    if (body.{fname} !== undefined) data.{fname} = Boolean(body.{fname});",
+                        fname = fname
+                    ));
+                } else if f.is_enum || !f.optional || fname.ends_with("Id") {
+                    patch_lines.push(format!(
+                        "    if (body.{fname} !== undefined && String(body.{fname}).trim() !== '') data.{fname} = String(body.{fname}).trim();",
+                        fname = fname
+                    ));
+                } else {
+                    patch_lines.push(format!(
+                        "    if (body.{fname} !== undefined) data.{fname} = body.{fname} === null ? null : String(body.{fname});",
+                        fname = fname
+                    ));
+                }
+            }
+
+            let api_id_dir = api_parent_dir.join("[id]");
+            let _ = std::fs::create_dir_all(&api_id_dir);
+            let route_code = format!(
+r#"import {{ NextRequest, NextResponse }} from 'next/server';
+import {{ prisma }} from '@/lib/prisma';
+
+export async function GET(
+  _request: NextRequest,
+  {{ params }}: {{ params: {{ id: string }} }}
+) {{
+  try {{
+    {id_parse_block}
+    const record = await prisma.{del}.findUnique({{
+      where: {{ id: recordId }}{include_arg}
+    }});
+    if (!record) {{
+      return NextResponse.json({{ error: 'Not found' }}, {{ status: 404 }});
+    }}
+    return NextResponse.json(record);
+  }} catch (err: any) {{
+    console.error(err);
+    return NextResponse.json({{ error: err?.message || 'Database error' }}, {{ status: 500 }});
+  }}
+}}
+
+export async function PATCH(
+  request: NextRequest,
+  {{ params }}: {{ params: {{ id: string }} }}
+) {{
+  try {{
+    {id_parse_block}
+    const body: any = await request.json().catch(() => ({{}}));
+    const data: Record<string, any> = {{}};
+{patch_lines}
+    const updated = await prisma.{del}.update({{
+      where: {{ id: recordId }},
+      data: data as any{include_arg}
+    }});
+    return NextResponse.json(updated);
+  }} catch (err: any) {{
+    console.error(err);
+    return NextResponse.json({{ error: err?.message || 'Database error' }}, {{ status: 500 }});
+  }}
+}}
+
+export const PUT = PATCH;
+
+export async function DELETE(
+  _request: NextRequest,
+  {{ params }}: {{ params: {{ id: string }} }}
+) {{
+  try {{
+    {id_parse_block}
+    await prisma.{del}.delete({{ where: {{ id: recordId }} }});
+    return NextResponse.json({{ deleted: true, id: recordId }});
+  }} catch (err: any) {{
+    console.error(err);
+    return NextResponse.json({{ error: err?.message || 'Database error' }}, {{ status: 500 }});
+  }}
+}}
+"#,
+                id_parse_block = id_parse_block,
+                del = del,
+                include_arg = include_arg,
+                patch_lines = patch_lines.join("\n"),
+            );
+            let _ = std::fs::write(api_id_dir.join("route.ts"), route_code);
+        }
+
+        // Reuse any existing dynamic folder name (e.g. [id] or [reservationId]) under `src/app/<slug>` if present
+        let parent_dir = src_app.join(&slug);
+        let dyn_seg = std::fs::read_dir(&parent_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .find_map(|e| {
+                let ep = e.path();
+                let n = e.file_name().to_string_lossy().to_string();
+                if ep.is_dir() && n.starts_with('[') && n.ends_with(']') {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| "[id]".to_string());
+        let dyn_key = dyn_seg.trim_start_matches('[').trim_end_matches(']');
+
+        let form_art = build_crud_form_artifacts(proj_dir, meta, ir, &editable_fields);
+        let res_title = humanize_slug_label(&model.name);
+        let parent_route = format!("/{}", slug);
+
+        let edit_dir = parent_dir.join(&dyn_seg).join("edit");
+        let edit_exists = edit_dir.join("page.tsx").is_file() || edit_dir.join("page.jsx").is_file();
+        if !edit_exists {
+            let _ = std::fs::create_dir_all(&edit_dir);
+            let edit_code = format!(
+r#""use client";
+
+import React, {{ useState, useEffect }} from 'react';
+import Link from 'next/link';
+import {{ useParams, useRouter }} from 'next/navigation';
+
+export default function EditResourcePage() {{
+  const params = useParams();
+  const router = useRouter();
+  const rawId = (params as any)?.['{dyn_key}'];
+  const id = Array.isArray(rawId) ? rawId[0] : String(rawId || '');
+  const [form, setForm] = useState<Record<string, any>>({{
+{state_inits}
+  }});
+{fk_options_states}  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {{
+{fk_fetches}  }}, []);
+
+  useEffect(() => {{
+    if (!id) {{
+      setLoading(false);
+      return;
+    }}
+    let active = true;
+    fetch(`/api/{api_seg}/${{id}}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((record) => {{
+        if (!active || !record) return;
+        setForm((prev) => {{
+          const next = {{ ...prev }};
+{hydrate_lines}
+          return next;
+        }});
+      }})
+      .catch(() => {{}})
+      .finally(() => {{
+        if (active) setLoading(false);
+      }});
+    return () => {{
+      active = false;
+    }};
+  }}, [id]);
+
+  const handleSubmit = async (e: React.FormEvent) => {{
+    e.preventDefault();
+    if (!id) return;
+    setSubmitting(true);
+    setErrorMsg('');
+    try {{
+      const payload: Record<string, any> = {{}};
+{payload_lines}
+      const res = await fetch(`/api/{api_seg}/${{id}}`, {{
+        method: 'PATCH',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify(payload),
+      }});
+      if (!res.ok) {{
+        const errData = await res.json().catch(() => ({{}}));
+        throw new Error(errData?.error || errData?.message || `Request failed (${{res.status}})`);
+      }}
+      router.push('{parent_route}');
+      router.refresh();
+    }} catch (err: any) {{
+      setErrorMsg(err?.message || 'Failed to update {res_title}.');
+    }} finally {{
+      setSubmitting(false);
+    }}
+  }};
+
+  const handleDelete = async () => {{
+    if (!id) return;
+    setSubmitting(true);
+    setErrorMsg('');
+    try {{
+      const res = await fetch(`/api/{api_seg}/${{id}}`, {{ method: 'DELETE' }});
+      if (!res.ok) {{
+        const errData = await res.json().catch(() => ({{}}));
+        throw new Error(errData?.error || errData?.message || `Delete failed (${{res.status}})`);
+      }}
+      router.push('{parent_route}');
+      router.refresh();
+    }} catch (err: any) {{
+      setErrorMsg(err?.message || 'Failed to delete {res_title}.');
+    }} finally {{
+      setSubmitting(false);
+    }}
+  }};
+
+  return (
+    <div data-axiom-component="EditResourcePage" className="min-h-screen w-full {canvas}">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
+        <header className="flex items-center justify-between border-b {border} pb-5">
+          <div>
+            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {badge}">{proj_name}</span>
+            <h1 className="text-3xl font-extrabold mt-1">Edit {res_title}</h1>
+          </div>
+          <Link href="{parent_route}" prefetch={{false}} className="px-4 py-2 rounded-xl text-sm font-semibold {sec_btn}">
+            &larr; Back
+          </Link>
+        </header>
+
+        {{loading ? (
+          <div className="p-6 {card}">
+            <p className="text-sm {muted}">Loading record details...</p>
+          </div>
+        ) : (
+          <form onSubmit={{handleSubmit}} className="p-6 space-y-4 {card}">
+{field_jsx}
+            {{errorMsg && <p className="text-sm font-semibold text-red-600">{{errorMsg}}</p>}}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <button type="submit" disabled={{submitting}} className="px-5 py-2.5 rounded-xl text-sm {cta}">
+                {{submitting ? 'Saving...' : 'Save Changes'}}
+              </button>
+              <button type="button" disabled={{submitting}} onClick={{handleDelete}} className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-red-300 text-red-600 hover:bg-red-50">
+                Delete {res_title}
+              </button>
+            </div>
+          </form>
+        )}}
+      </div>
+    </div>
+  );
+}}
+"#,
+                dyn_key = esc_js_single(dyn_key),
+                state_inits = form_art.state_inits.join(",\n"),
+                fk_options_states = form_art.fk_options_states.join(""),
+                fk_fetches = form_art.fk_fetches.join(""),
+                api_seg = esc_js_single(&api_seg),
+                hydrate_lines = form_art.hydrate_lines.join("\n"),
+                payload_lines = form_art.payload_lines.join("\n"),
+                parent_route = esc_js_single(&parent_route),
+                res_title = esc_tsx(&res_title),
+                canvas = meta.profile.canvas_cls,
+                border = meta.profile.border_cls,
+                badge = meta.profile.badge_cls,
+                proj_name = esc_tsx(&meta.proj_name),
+                sec_btn = meta.profile.secondary_btn_cls,
+                card = meta.profile.card_cls,
+                muted = meta.profile.text_muted,
+                field_jsx = form_art.field_jsx.join("\n"),
+                cta = meta.profile.cta_cls,
+            );
+            let _ = std::fs::write(edit_dir.join("page.tsx"), edit_code);
+        }
+
+        let detail_dir = parent_dir.join(&dyn_seg);
+        let detail_exists =
+            detail_dir.join("page.tsx").is_file() || detail_dir.join("page.jsx").is_file();
+        if !detail_exists {
+            let _ = std::fs::create_dir_all(&detail_dir);
+            let detail_code = format!(
+r#""use client";
+
+import React, {{ useState, useEffect }} from 'react';
+import Link from 'next/link';
+import {{ useParams }} from 'next/navigation';
+
+export default function ResourceDetailPage() {{
+  const params = useParams();
+  const rawId = (params as any)?.['{dyn_key}'];
+  const id = Array.isArray(rawId) ? rawId[0] : String(rawId || '');
+  const [item, setItem] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {{
+    if (!id) {{
+      setLoading(false);
+      return;
+    }}
+    fetch(`/api/{api_seg}/${{id}}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => setItem(data))
+      .catch(() => setItem(null))
+      .finally(() => setLoading(false));
+  }}, [id]);
+
+  return (
+    <div data-axiom-component="ResourceDetailPage" className="min-h-screen w-full {canvas}">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b {border} pb-5">
+          <div>
+            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {badge}">{proj_name}</span>
+            <h1 className="text-3xl font-extrabold mt-1">{res_title} Details</h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <Link href={{`{parent_route}/${{id}}/edit`}} prefetch={{false}} className="px-4 py-2 rounded-xl text-sm {cta}">
+              Edit {res_title}
+            </Link>
+            <Link href="{parent_route}" prefetch={{false}} className="px-4 py-2 rounded-xl text-sm font-semibold {sec_btn}">
+              &larr; Back
+            </Link>
+          </div>
+        </header>
+
+        <div className="p-6 space-y-1 {card}">
+          {{loading ? (
+            <p className="text-sm {muted}">Loading details...</p>
+          ) : !item ? (
+            <p className="text-sm {muted}">Record not found.</p>
+          ) : (
+            <div className="space-y-1">
+{detail_rows}
+            </div>
+          )}}
+        </div>
+      </div>
+    </div>
+  );
+}}
+"#,
+                dyn_key = esc_js_single(dyn_key),
+                api_seg = esc_js_single(&api_seg),
+                canvas = meta.profile.canvas_cls,
+                border = meta.profile.border_cls,
+                badge = meta.profile.badge_cls,
+                proj_name = esc_tsx(&meta.proj_name),
+                res_title = esc_tsx(&res_title),
+                parent_route = esc_js_single(&parent_route),
+                cta = meta.profile.cta_cls,
+                sec_btn = meta.profile.secondary_btn_cls,
+                card = meta.profile.card_cls,
+                muted = meta.profile.text_muted,
+                detail_rows = form_art.detail_rows.join("\n"),
+            );
+            let _ = std::fs::write(detail_dir.join("page.tsx"), detail_code);
+        }
+    }
+}
+
 fn ensure_complete_service_pages_and_shell(proj_dir: &std::path::Path, meta: &ProjectServiceMeta) {
     let src_app = proj_dir.join("src/app");
     let _ = std::fs::create_dir_all(&src_app);
 
-    ensure_user_tier_hook(proj_dir, meta);
+    let references_user_tier = meta.include_pricing || {
+        let mut found = false;
+        let mut stack = vec![proj_dir.join("src"), proj_dir.join("app")];
+        while let Some(dir) = stack.pop() {
+            if !dir.is_dir() {
+                continue;
+            }
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    if p.is_dir() {
+                        if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                            if !matches!(n, "node_modules" | ".next" | "dist") {
+                                stack.push(p);
+                            }
+                        }
+                    } else if p.is_file() {
+                        if let Ok(s) = std::fs::read_to_string(&p) {
+                            if s.contains("useUserTier") {
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        found
+    };
+    if references_user_tier {
+        ensure_user_tier_hook(proj_dir, meta);
+    }
 
     // 1. Desktop Workspace Dashboard (`src/renderer/components/*` -> `src/app/dashboard/page.tsx`)
     let dashboard_page = src_app.join("dashboard/page.tsx");
@@ -15469,13 +21407,35 @@ fn ensure_complete_service_pages_and_shell(proj_dir: &std::path::Path, meta: &Pr
 
             if !module_defs.is_empty() {
                 let _ = std::fs::create_dir_all(src_app.join("dashboard"));
+                let (d_tier_imp, d_tier_hook, d_badge_sfx, d_acc_lbl, d_cta_btn) = if meta.include_pricing {
+                    (
+                        "import { useUserTier } from '@/hooks/useUserTier';\n",
+                        "  const { tier } = useUserTier();\n",
+                        " &middot; {tier}",
+                        "Account ({tier})",
+                        format!(
+                            "<Link href=\"/pricing\" prefetch={{false}} className=\"px-4 py-2 rounded-xl text-xs {}\">Upgrade Tier</Link>",
+                            meta.profile.cta_cls
+                        ),
+                    )
+                } else {
+                    (
+                        "",
+                        "",
+                        "",
+                        "Account",
+                        format!(
+                            "<Link href=\"/\" prefetch={{false}} className=\"px-4 py-2 rounded-xl text-xs {}\">Home</Link>",
+                            meta.profile.cta_cls
+                        ),
+                    )
+                };
                 let code = format!(
 r#""use client";
 
 import React, {{ useState }} from 'react';
 import Link from 'next/link';
-import {{ useUserTier }} from '@/hooks/useUserTier';
-{}
+{}{}
 
 const WORKSPACE_MODULES: Array<{{ id: string; label: string; Component: React.ComponentType<any> }}> = [
 {}
@@ -15483,8 +21443,7 @@ const WORKSPACE_MODULES: Array<{{ id: string; label: string; Component: React.Co
 
 export default function DesktopDashboardPage() {{
   const [activeIdx, setActiveIdx] = useState(0);
-  const {{ tier }} = useUserTier();
-  const active = WORKSPACE_MODULES[activeIdx] || WORKSPACE_MODULES[0];
+{}  const active = WORKSPACE_MODULES[activeIdx] || WORKSPACE_MODULES[0];
   const ActiveComp = active.Component;
 
   return (
@@ -15492,12 +21451,12 @@ export default function DesktopDashboardPage() {{
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
         <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b {} pb-5">
           <div>
-            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {}">Desktop Workspace &middot; {{tier}}</span>
+            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {}">Desktop Workspace{}</span>
             <h1 className="text-3xl font-extrabold mt-1">{} Command Center</h1>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Link href="/account" prefetch={{false}} className="px-4 py-2 rounded-xl text-xs font-semibold {}">Account ({{tier}})</Link>
-            <Link href="/pricing" prefetch={{false}} className="px-4 py-2 rounded-xl text-xs {}">Upgrade Tier</Link>
+            <Link href="/account" prefetch={{false}} className="px-4 py-2 rounded-xl text-xs font-semibold {}">{}</Link>
+            {}
           </div>
         </header>
 
@@ -15522,14 +21481,18 @@ export default function DesktopDashboardPage() {{
   );
 }}
 "#,
+                    d_tier_imp,
                     imports.join("\n"),
                     module_defs.join(",\n"),
+                    d_tier_hook,
                     meta.profile.canvas_cls,
                     meta.profile.border_cls,
                     meta.profile.badge_cls,
+                    d_badge_sfx,
                     esc_tsx(&meta.proj_name),
                     meta.profile.secondary_btn_cls,
-                    meta.profile.cta_cls,
+                    d_acc_lbl,
+                    d_cta_btn,
                     meta.profile.cta_cls,
                     meta.profile.secondary_btn_cls,
                     meta.profile.card_cls
@@ -15572,13 +21535,22 @@ export default function DesktopDashboardPage() {{
             }
             if !tab_defs.is_empty() {
                 let _ = std::fs::create_dir_all(src_app.join("dashboard"));
+                let (m_tier_imp, m_tier_hook, m_badge_sfx, m_acc_lbl) = if meta.include_pricing {
+                    (
+                        "import { useUserTier } from '@/hooks/useUserTier';\n",
+                        "  const { tier } = useUserTier();\n",
+                        " &middot; {tier}",
+                        "Account ({tier})",
+                    )
+                } else {
+                    ("", "", "", "Account")
+                };
                 let code = format!(
 r#""use client";
 
 import React, {{ useState }} from 'react';
 import Link from 'next/link';
-import {{ useUserTier }} from '@/hooks/useUserTier';
-{}
+{}{}
 
 const MOBILE_TABS: Array<{{ id: string; label: string; href: string; Component: React.ComponentType<any> }}> = [
 {}
@@ -15586,8 +21558,7 @@ const MOBILE_TABS: Array<{{ id: string; label: string; href: string; Component: 
 
 export default function MobileDashboardPage() {{
   const [activeIdx, setActiveIdx] = useState(0);
-  const {{ tier }} = useUserTier();
-  const active = MOBILE_TABS[activeIdx] || MOBILE_TABS[0];
+{}  const active = MOBILE_TABS[activeIdx] || MOBILE_TABS[0];
   const ActiveTab = active.Component;
 
   return (
@@ -15595,12 +21566,12 @@ export default function MobileDashboardPage() {{
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
         <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b {} pb-5">
           <div>
-            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {}">Mobile Tabs Hub &middot; {{tier}}</span>
+            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {}">Mobile Tabs Hub{}</span>
             <h1 className="text-3xl font-extrabold mt-1">{} Workspace</h1>
           </div>
           <div className="flex flex-wrap gap-2">
             <Link href={{active.href}} prefetch={{false}} className="px-4 py-2 rounded-xl text-xs font-semibold {}">Open Dedicated Route</Link>
-            <Link href="/account" prefetch={{false}} className="px-4 py-2 rounded-xl text-xs {}">Account ({{tier}})</Link>
+            <Link href="/account" prefetch={{false}} className="px-4 py-2 rounded-xl text-xs {}">{}</Link>
           </div>
         </header>
 
@@ -15625,14 +21596,18 @@ export default function MobileDashboardPage() {{
   );
 }}
 "#,
+                    m_tier_imp,
                     imports.join("\n"),
                     tab_defs.join(",\n"),
+                    m_tier_hook,
                     meta.profile.canvas_cls,
                     meta.profile.border_cls,
                     meta.profile.badge_cls,
+                    m_badge_sfx,
                     esc_tsx(&meta.proj_name),
                     meta.profile.secondary_btn_cls,
                     meta.profile.cta_cls,
+                    m_acc_lbl,
                     meta.profile.cta_cls,
                     meta.profile.secondary_btn_cls,
                     meta.profile.card_cls
@@ -15676,7 +21651,7 @@ export default function MobileDashboardPage() {{
         let _ = std::fs::create_dir_all(src_app.join("about"));
         let _ = std::fs::write(src_app.join("about/page.tsx"), build_about_page_tsx(meta));
     }
-    if !page_exists("pricing/page.tsx") {
+    if meta.include_pricing && !page_exists("pricing/page.tsx") {
         let _ = std::fs::create_dir_all(src_app.join("pricing"));
         let _ = std::fs::write(src_app.join("pricing/page.tsx"), build_pricing_page_tsx(meta));
     }
@@ -15740,6 +21715,27 @@ export default function MobileDashboardPage() {{
         }
     }
 
+    // Proactive `/<slug>/new` synthesis: ensure every API-backed domain route has its `/new` create page
+    // even if the list page used an inline toggle form and never linked directly to `/<slug>/new`.
+    for (dom_route, _) in &meta.domain_routes {
+        let trimmed_dom = dom_route.trim_matches('/');
+        if !trimmed_dom.is_empty()
+            && !trimmed_dom.contains('/')
+            && find_matching_api_slug(proj_dir, trimmed_dom).is_some()
+        {
+            referenced_routes.insert(format!("/{}/new", trimmed_dom));
+        }
+    }
+
+    let schema_ir_opt = [
+        proj_dir.join("prisma/schema.prisma"),
+        proj_dir.join("schema.prisma"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .and_then(|p| std::fs::read_to_string(p).ok())
+    .map(|src| crate::templates::parse_prisma_schema(&src));
+
     for route in referenced_routes {
         let segs: Vec<&str> = route.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect();
         if segs.is_empty() || segs.len() > 3 {
@@ -15762,7 +21758,22 @@ export default function MobileDashboardPage() {{
         };
         let title = humanize_slug_label(segs.last().copied().unwrap_or("module"));
         let is_create = segs.last().copied() == Some("new") || segs.last().copied() == Some("create");
-        let page_code = format!(
+        let parent_seg = if segs.len() >= 2 { Some(segs[segs.len() - 2]) } else { None };
+        let matching_api_seg = parent_seg.and_then(|pseg| find_matching_api_slug(proj_dir, pseg));
+
+        let page_code = if is_create && matching_api_seg.is_some() {
+            let api_seg = matching_api_seg.unwrap();
+            let resource_title = humanize_slug_label(parent_seg.unwrap_or(&api_seg));
+            render_api_wired_create_subpage(
+                proj_dir,
+                meta,
+                schema_ir_opt.as_ref(),
+                &api_seg,
+                &resource_title,
+                &parent_route,
+            )
+        } else {
+            format!(
 r#""use client";
 
 import React, {{ useState }} from 'react';
@@ -15817,7 +21828,7 @@ export default function DynamicWorkspaceSubpage() {{
             {}
           </button>
           {{submitted && (
-            <p className="text-sm font-semibold {}">Saved changes for ${{itemTitle || '{}'}} in local workspace state.</p>
+            <p className="text-sm font-semibold {}">Saved changes for {{itemTitle || '{}'}} in local workspace state.</p>
           )}}
         </form>
       </div>
@@ -15825,35 +21836,42 @@ export default function DynamicWorkspaceSubpage() {{
   );
 }}
 "#,
-            meta.profile.canvas_cls,
-            meta.profile.border_cls,
-            meta.profile.badge_cls,
-            esc_tsx(&meta.proj_name),
-            esc_tsx(&title),
-            esc_js_single(&parent_route),
-            meta.profile.secondary_btn_cls,
-            meta.profile.card_cls,
-            meta.profile.text_muted,
-            esc_tsx(&title),
-            esc_tsx(&title),
-            meta.profile.border_cls,
-            meta.profile.text_muted,
-            meta.profile.border_cls,
-            meta.profile.cta_cls,
-            if is_create { "Create Entry" } else { "Save Configuration" },
-            meta.profile.accent_text,
-            esc_tsx(&title)
-        );
+                meta.profile.canvas_cls,
+                meta.profile.border_cls,
+                meta.profile.badge_cls,
+                esc_tsx(&meta.proj_name),
+                esc_tsx(&title),
+                esc_js_single(&parent_route),
+                meta.profile.secondary_btn_cls,
+                meta.profile.card_cls,
+                meta.profile.text_muted,
+                esc_tsx(&title),
+                esc_tsx(&title),
+                meta.profile.border_cls,
+                meta.profile.text_muted,
+                meta.profile.border_cls,
+                meta.profile.cta_cls,
+                if is_create { "Create Entry" } else { "Save Configuration" },
+                meta.profile.accent_text,
+                esc_js_single(&title)
+            )
+        };
         let _ = std::fs::create_dir_all(&check_src);
         let _ = std::fs::write(check_src.join("page.tsx"), page_code);
     }
 
-    // 5. Repair empty Navbar / Footer stubs (or ensure core links are reachable)
+    // 4b. Synthesize missing schema-driven `/api/<slug>/[id]/route.ts`, `/<slug>/[id]/edit/page.tsx`,
+    // and `/<slug>/[id]/page.tsx` so Edit/Detail/Delete buttons work across every entity resource.
+    ensure_api_item_crud_and_edit_pages(proj_dir, meta, schema_ir_opt.as_ref());
+
+    // 5. Repair empty Navbar / Footer / DashboardLayout shells so every generated page is reachable
     let mut nav_links: Vec<(String, String)> = vec![("/dashboard".to_string(), "Dashboard".to_string())];
-    for (r, l) in meta.domain_routes.iter().take(2) {
+    for (r, l) in meta.domain_routes.iter().take(3) {
         nav_links.push((r.clone(), l.clone()));
     }
-    nav_links.push(("/pricing".to_string(), "Pricing".to_string()));
+    if meta.include_pricing {
+        nav_links.push(("/pricing".to_string(), "Pricing".to_string()));
+    }
     nav_links.push(("/about".to_string(), "About".to_string()));
     if meta.include_blog {
         nav_links.push(("/blog".to_string(), "Blog".to_string()));
@@ -15867,26 +21885,98 @@ export default function DynamicWorkspaceSubpage() {{
     let navbar_path = comp_dir.join("Navbar.tsx");
     if navbar_path.is_file() {
         if let Ok(nav_src) = std::fs::read_to_string(&navbar_path) {
-            if !nav_src.contains("<Link") && !nav_src.contains("href=") {
-                let _ = std::fs::write(&navbar_path, build_industry_navbar_tsx(meta, &nav_links));
-            } else if !nav_src.contains("/pricing") {
+            let domain_hits = meta
+                .domain_routes
+                .iter()
+                .filter(|(r, _)| nav_src.contains(r.as_str()))
+                .count();
+            let gates_nav_on_user = (nav_src.contains("{user ?")
+                || nav_src.contains("{user?")
+                || nav_src.contains("{session ?")
+                || nav_src.contains("{session?"))
+                && nav_src.contains("/dashboard");
+            let missing_desktop_nav = !nav_src.contains("<nav")
+                || !nav_src.contains("/dashboard")
+                || gates_nav_on_user
+                || (!meta.domain_routes.is_empty() && domain_hits < ((meta.domain_routes.len() + 1) / 2).min(meta.domain_routes.len()))
+                || (!nav_src.contains("<Link") && !nav_src.contains("href="));
+
+            if missing_desktop_nav {
+                let _ = std::fs::write(&navbar_path, build_industry_navbar_tsx(proj_dir, meta, &nav_links));
+            } else if (meta.include_pricing && !nav_src.contains("/pricing"))
+                || (!meta.include_pricing && !nav_src.contains("/account"))
+            {
                 if let Some(close_nav) = nav_src.find("</nav>") {
-                    let link_cls = if meta.profile.is_dark {
-                        "text-slate-300 hover:text-white px-3 py-2 rounded-lg text-sm font-medium transition-colors"
+                    let nav_is_light = nav_src.contains("bg-white")
+                        || nav_src.contains("bg-slate-50")
+                        || nav_src.contains("bg-gray-50");
+                    let link_cls = if meta.profile.is_dark && !nav_is_light {
+                        "text-slate-300 hover:text-white hover:bg-slate-800 px-3 py-2 rounded-lg text-sm font-medium transition-colors"
                     } else {
                         "text-slate-600 hover:text-slate-900 hover:bg-slate-100 px-3 py-2 rounded-lg text-sm font-medium transition-colors"
                     };
-                    let extra_links = format!(
-                        "          <Link href=\"/pricing\" prefetch={{false}} className=\"{}\">Pricing</Link>\n          <Link href=\"/about\" prefetch={{false}} className=\"{}\">About</Link>\n          <Link href=\"/account\" prefetch={{false}} className=\"{}\">Account</Link>\n        ",
-                        link_cls, link_cls, link_cls
-                    );
-                    let mut cand = nav_src.clone();
-                    cand.insert_str(close_nav, &extra_links);
-                    if let Some(verified) = crate::ast_engine::verified_rewrite("Navbar.tsx", &nav_src, cand) {
-                        let _ = std::fs::write(&navbar_path, verified);
+                    let mut extra = String::new();
+                    if meta.include_pricing && !nav_src.contains("/pricing") {
+                        extra.push_str(&format!(
+                            "          <Link href=\"/pricing\" prefetch={{false}} className=\"{}\">Pricing</Link>\n",
+                            link_cls
+                        ));
                     }
+                    if !nav_src.contains("/about") {
+                        extra.push_str(&format!(
+                            "          <Link href=\"/about\" prefetch={{false}} className=\"{}\">About</Link>\n",
+                            link_cls
+                        ));
+                    }
+                    if !nav_src.contains("/account") {
+                        extra.push_str(&format!(
+                            "          <Link href=\"/account\" prefetch={{false}} className=\"{}\">Account</Link>\n",
+                            link_cls
+                        ));
+                    }
+                    if !extra.is_empty() {
+                        let extra_links = format!("{}        ", extra);
+                        let mut cand = nav_src.clone();
+                        cand.insert_str(close_nav, &extra_links);
+                        if let Some(verified) = crate::ast_engine::verified_rewrite("Navbar.tsx", &nav_src, cand) {
+                            let _ = std::fs::write(&navbar_path, verified);
+                        }
+                    }
+                } else {
+                    let _ = std::fs::write(&navbar_path, build_industry_navbar_tsx(proj_dir, meta, &nav_links));
                 }
             }
+        }
+    }
+
+    // Upgrade thin / missing `src/app/dashboard/layout.tsx` into a route-complete Branded Workspace AppShell
+    let dash_layout_path = src_app.join("dashboard/layout.tsx");
+    let has_dash_page = src_app.join("dashboard/page.tsx").is_file() || src_app.join("dashboard/page.jsx").is_file();
+    if has_dash_page || dash_layout_path.is_file() {
+        let should_upgrade_dash = if let Ok(cur) = std::fs::read_to_string(&dash_layout_path) {
+            let domain_hits = meta
+                .domain_routes
+                .iter()
+                .filter(|(r, _)| cur.contains(r.as_str()))
+                .count();
+            let missing_domain_routes = !meta.domain_routes.is_empty()
+                && domain_hits < ((meta.domain_routes.len() + 1) / 2).min(meta.domain_routes.len());
+            let missing_roles = meta.roles.len() >= 2
+                && meta.roles.iter().any(|role| !cur.contains(role.as_str()));
+            cur.lines().count() < 60
+                || !cur.contains("<header")
+                || !cur.contains("/dashboard")
+                || !cur.contains("/account")
+                || missing_domain_routes
+                || missing_roles
+        } else {
+            !src_app.join("dashboard/layout.jsx").is_file()
+        };
+        if should_upgrade_dash {
+            if let Some(parent) = dash_layout_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&dash_layout_path, build_industry_workspace_layout_tsx(proj_dir, meta));
         }
     }
 
@@ -15897,6 +21987,85 @@ export default function DynamicWorkspaceSubpage() {{
                 || (!foot_src.contains("/legal/terms") && !foot_src.contains("/pricing"))
             {
                 let _ = std::fs::write(&footer_path, build_industry_footer_tsx(meta));
+            }
+        }
+    }
+
+    reconcile_missing_public_image_assets(proj_dir);
+}
+
+/// Replaces references to nonexistent local `public/<asset>` images (e.g. `src="/preview.svg"` -> 404)
+/// with `/og-image.png` when `public/og-image.png` exists on disk, preserving `/api/...` routes and
+/// any image files that actually exist under `public/`.
+pub(crate) fn reconcile_missing_public_image_assets(proj_dir: &std::path::Path) {
+    if !proj_dir.join("public/og-image.png").is_file() {
+        return;
+    }
+    let Ok(re_img) =
+        regex::Regex::new(r#"\bsrc=(["'])/([A-Za-z0-9._/\-]+\.(?:svg|png|jpe?g|webp))(["'])"#)
+    else {
+        return;
+    };
+
+    let mut stack: Vec<std::path::PathBuf> = Vec::new();
+    for root_rel in ["src", "app"] {
+        let dir = proj_dir.join(root_rel);
+        if dir.is_dir() {
+            stack.push(dir);
+        }
+    }
+
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if matches!(name, "node_modules" | ".next" | "dist" | ".git") {
+                        continue;
+                    }
+                }
+                stack.push(p);
+                continue;
+            }
+            if !p.is_file() {
+                continue;
+            }
+            let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if !matches!(ext, "tsx" | "jsx") {
+                continue;
+            }
+            let Ok(src) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let mut changed = false;
+            let candidate = re_img
+                .replace_all(&src, |caps: &regex::Captures| {
+                    let q1 = &caps[1];
+                    let rel_asset = &caps[2];
+                    let q2 = &caps[3];
+                    if q1 == q2
+                        && !rel_asset.starts_with("api/")
+                        && !proj_dir.join("public").join(rel_asset).is_file()
+                    {
+                        changed = true;
+                        return format!("src={}/og-image.png{}", q1, q2);
+                    }
+                    caps[0].to_string()
+                })
+                .to_string();
+            if changed {
+                let rel_path = p
+                    .strip_prefix(proj_dir)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                if let Some(verified) = crate::ast_engine::verified_rewrite(&rel_path, &src, candidate) {
+                    let _ = std::fs::write(&p, verified);
+                }
             }
         }
     }
@@ -16123,6 +22292,2708 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     // and root `app/` precedence unification for Next.js App Router.
     let meta = detect_project_meta_and_profile(proj_dir);
     ensure_complete_service_pages_and_shell(proj_dir, &meta);
+    ensure_marketing_chrome_hidden_in_workspace(proj_dir);
+    reconcile_use_user_hook_session_fallback(proj_dir);
+    reconcile_all_hooks_duplicate_shared_types(proj_dir);
     sync_src_app_into_root_app_if_present(proj_dir);
 }
+
+/// Deduplicates locally re-declared entity types/interfaces across ALL hooks (`src/hooks/*`, `hooks/*`)
+/// whenever `@/types` already exports the canonical type (prevents TS2345 nominal mismatch between
+/// hook return types like `useNotifications().Notification` and `import type { Notification } from '@/types'`).
+pub fn reconcile_all_hooks_duplicate_shared_types(proj_dir: &std::path::Path) {
+    let types_src = ["src/types/index.ts", "types/index.ts"]
+        .iter()
+        .find_map(|r| std::fs::read_to_string(proj_dir.join(r)).ok());
+    let Some(types_src) = types_src else {
+        return;
+    };
+
+    let mut shared_types: Vec<String> = Vec::new();
+    if let Ok(re_decl) = regex::Regex::new(r"(?m)^export\s+(?:interface|type)\s+([A-Z][A-Za-z0-9_]*)\b") {
+        for cap in re_decl.captures_iter(&types_src) {
+            let tname = cap[1].to_string();
+            if !shared_types.contains(&tname) {
+                shared_types.push(tname);
+            }
+        }
+    }
+    if shared_types.is_empty() {
+        return;
+    }
+
+    for hook_dir_rel in ["src/hooks", "hooks"] {
+        let hook_dir = proj_dir.join(hook_dir_rel);
+        let Ok(entries) = std::fs::read_dir(&hook_dir) else { continue };
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext_ok = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("ts") || e.eq_ignore_ascii_case("tsx"))
+                .unwrap_or(false);
+            if !ext_ok {
+                continue;
+            }
+            let Ok(orig) = std::fs::read_to_string(&p) else { continue };
+            let mut updated = orig.clone();
+            let mut changed = false;
+
+            for tname in &shared_types {
+                let pat = format!(
+                    r"(?m)^export\s+(?:type\s+{0}\s*=\s*|interface\s+{0}(?:\s+extends\s+[^\{{]+)?\s*)\{{",
+                    regex::escape(tname)
+                );
+                let Ok(re_start) = regex::Regex::new(&pat) else { continue };
+                let Some(m) = re_start.find(&updated) else { continue };
+
+                // Scan balanced `{ ... }` (and optional trailing `;`) safely
+                let bytes = updated.as_bytes();
+                let mut depth = 0usize;
+                let mut idx = m.end() - 1;
+                let mut end_idx = None;
+                while idx < bytes.len() {
+                    let b = bytes[idx];
+                    if b == b'{' {
+                        depth += 1;
+                    } else if b == b'}' {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            let mut tail = idx + 1;
+                            if tail < bytes.len() && bytes[tail] == b';' {
+                                tail += 1;
+                            }
+                            end_idx = Some(tail);
+                            break;
+                        }
+                    }
+                    idx += 1;
+                }
+                let Some(end_pos) = end_idx else { continue };
+                let already_imported = updated.contains("from '@/types'") && updated.contains(tname.as_str())
+                    || updated.contains("from \"@/types\"") && updated.contains(tname.as_str());
+                let replacement = if already_imported {
+                    format!("export type {{ {} }};", tname)
+                } else {
+                    format!("import type {{ {} }} from '@/types';\nexport type {{ {} }};", tname, tname)
+                };
+                updated.replace_range(m.start()..end_pos, &replacement);
+                changed = true;
+            }
+
+            if changed && updated != orig {
+                let _ = std::fs::write(&p, updated);
+            }
+        }
+    }
+}
+
+/// Generic hook/API consistency guard:
+/// 1. If `src/hooks/useUser.{ts,tsx}` fetches `/api/user` when NO `/api/user/route.{ts,js}` exists
+///    AND the project uses NextAuth (`/api/auth/[...nextauth]` or `next-auth` in `package.json`),
+///    redirects the fetch to `/api/auth/session` and unwraps `session.user` so `/account` works live.
+/// 2. If `src/types/index.ts` already exports `User` and `useUser.ts` re-declares `export type User = {...}`
+///    or `export interface User {...}`, replaces the duplicate type with `import type { User } from '@/types'; export type { User };`
+///    to prevent TS2322 nominal type conflicts between `useUser().User` and `@/types.User`.
+/// Projects with their own `/api/user/route.ts` are NEVER modified.
+pub fn reconcile_use_user_hook_session_fallback(proj_dir: &std::path::Path) {
+    let hook_candidates = [
+        "src/hooks/useUser.ts",
+        "src/hooks/useUser.tsx",
+        "hooks/useUser.ts",
+        "hooks/useUser.tsx",
+    ];
+    let Some(hook_path) = hook_candidates.iter().map(|r| proj_dir.join(r)).find(|p| p.is_file()) else {
+        return;
+    };
+    let Ok(orig) = std::fs::read_to_string(&hook_path) else {
+        return;
+    };
+    let mut updated = orig.clone();
+
+    // Part A: Redirect missing `/api/user` to NextAuth `/api/auth/session` ONLY when `/api/user/route.*` is absent
+    let has_user_api = [
+        "src/app/api/user/route.ts",
+        "src/app/api/user/route.js",
+        "app/api/user/route.ts",
+        "app/api/user/route.js",
+    ]
+    .iter()
+    .any(|r| proj_dir.join(r).is_file());
+
+    let has_nextauth = [
+        "src/app/api/auth/[...nextauth]/route.ts",
+        "src/app/api/auth/[...nextauth]/route.js",
+        "app/api/auth/[...nextauth]/route.ts",
+        "app/api/auth/[...nextauth]/route.js",
+    ]
+    .iter()
+    .any(|r| proj_dir.join(r).is_file())
+        || std::fs::read_to_string(proj_dir.join("package.json"))
+            .map(|s| s.contains("\"next-auth\""))
+            .unwrap_or(false);
+
+    if !has_user_api
+        && has_nextauth
+        && (updated.contains("fetch('/api/user'") || updated.contains("fetch(\"/api/user\""))
+    {
+        updated = updated
+            .replace("fetch('/api/user'", "fetch('/api/auth/session'")
+            .replace("fetch(\"/api/user\"", "fetch(\"/api/auth/session\"");
+        if let Ok(re_json) = regex::Regex::new(r"\bawait\s+([A-Za-z_$][A-Za-z0-9_$]*)\.json\(\s*\)") {
+            updated = re_json
+                .replace(
+                    &updated,
+                    "((__d: any) => __d?.user ?? (__d && __d.email ? __d : null))(await $1.json())",
+                )
+                .into_owned();
+        }
+    }
+
+    // Part B: Deduplicate `export type User = { ... };` / `export interface User { ... }` when `@/types` exports `User`
+    let types_has_user = ["src/types/index.ts", "types/index.ts"]
+        .iter()
+        .filter_map(|r| std::fs::read_to_string(proj_dir.join(r)).ok())
+        .any(|s| has_named_export_symbol(&s, "User") || s.contains("export type User") || s.contains("export interface User"));
+
+    if types_has_user && !updated.contains("from '@/types'") && !updated.contains("from \"@/types\"") {
+        if let Ok(re_dup_user) = regex::Regex::new(
+            r"(?ms)^export\s+(?:type\s+User\s*=\s*\{[^}]*\}\s*;?|interface\s+User\s*\{[^}]*\}\s*;?)",
+        ) {
+            if re_dup_user.is_match(&updated) {
+                updated = re_dup_user
+                    .replace(&updated, "import type { User } from '@/types';\nexport type { User };")
+                    .into_owned();
+            }
+        }
+    }
+
+    if updated != orig {
+        let _ = std::fs::write(&hook_path, updated);
+    }
+}
+
+/// When a project defines its own nested workspace shell (`src/app/dashboard/layout.tsx` or
+/// `app/dashboard/layout.tsx`), guards marketing `Navbar.tsx` and `Footer.tsx` via `usePathname()`
+/// so they auto-hide on `/dashboard/**` routes (avoiding duplicate navbars/footers without using
+/// Next.js Route Groups or touching `src/app/layout.tsx`).
+pub fn ensure_marketing_chrome_hidden_in_workspace(proj_dir: &std::path::Path) {
+    let has_dashboard_layout = proj_dir.join("src/app/dashboard/layout.tsx").is_file()
+        || proj_dir.join("src/app/dashboard/layout.jsx").is_file()
+        || proj_dir.join("app/dashboard/layout.tsx").is_file()
+        || proj_dir.join("app/dashboard/layout.jsx").is_file();
+    if !has_dashboard_layout {
+        return;
+    }
+
+    let Ok(re_comp_body) = regex::Regex::new(
+        r"(?m)(?:export\s+default\s+|export\s+)?(?:function\s+(?:Navbar|Footer)\s*\([^)]*\)\s*(?::[^{]+)?\{|(?:const|let)\s+(?:Navbar|Footer)\b[^=]*=\s*(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=>\s*\{)",
+    ) else {
+        return;
+    };
+    let Ok(re_next_nav_imp) = regex::Regex::new(
+        r#"(?m)^(\s*import\s+\{)([^}]*)(\}\s*from\s*['"]next/navigation['"]\s*;?)"#,
+    ) else {
+        return;
+    };
+
+    for rel in [
+        "src/components/Navbar.tsx",
+        "src/components/Footer.tsx",
+        "components/Navbar.tsx",
+        "components/Footer.tsx",
+    ] {
+        let p = proj_dir.join(rel);
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(orig) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        if orig.contains("startsWith('/dashboard')")
+            || orig.contains("startsWith(\"/dashboard\")")
+            || orig.contains("__axiomWorkspacePath")
+        {
+            continue;
+        }
+        let Some(m) = re_comp_body.find(&orig) else {
+            continue;
+        };
+
+        // Rules-of-Hooks safety: place `const __axiomWorkspacePath = usePathname();` at top of component,
+        // and place the conditional `return null;` ONLY right before the component's JSX `return` (after all hooks!).
+        let open_brace_idx = m.end() - 1;
+        let Some(close_brace_idx) = find_matching_brace_byte(&orig, open_brace_idx) else {
+            continue;
+        };
+        let comp_body = &orig[m.end()..close_brace_idx];
+        let Ok(re_jsx_return) = regex::Regex::new(r"(?m)^([ \t]*)return\s*(\(|<)") else {
+            continue;
+        };
+        // Compute `{` / `}` brace nesting depth at each match inside `comp_body` (ignoring quotes & comments)
+        // so we target the outermost top-level component `return`, never an inner `.map(() => { return ... })`.
+        let comp_bytes = comp_body.as_bytes();
+        let ret_candidates: Vec<(usize, usize)> = re_jsx_return
+            .captures_iter(comp_body)
+            .filter_map(|cap| {
+                let whole = cap.get(0)?;
+                let indent_len = cap.get(1).map_or(0, |g| g.as_str().len());
+                Some((whole.start(), indent_len))
+            })
+            .collect();
+        if ret_candidates.is_empty() {
+            continue;
+        }
+        let mut depths_at_candidates: Vec<usize> = Vec::with_capacity(ret_candidates.len());
+        let mut brace_depth: usize = 0;
+        let mut scan_idx: usize = 0;
+        let mut quote_ch: Option<u8> = None;
+        let mut in_line_comment = false;
+        let mut in_block_comment = false;
+        let mut esc_next = false;
+        for &(target_off, _) in &ret_candidates {
+            while scan_idx < target_off && scan_idx < comp_bytes.len() {
+                let b = comp_bytes[scan_idx];
+                if in_line_comment {
+                    if b == b'\n' {
+                        in_line_comment = false;
+                    }
+                    scan_idx += 1;
+                    continue;
+                }
+                if in_block_comment {
+                    if b == b'*' && scan_idx + 1 < comp_bytes.len() && comp_bytes[scan_idx + 1] == b'/' {
+                        in_block_comment = false;
+                        scan_idx += 2;
+                    } else {
+                        scan_idx += 1;
+                    }
+                    continue;
+                }
+                if let Some(q) = quote_ch {
+                    if esc_next {
+                        esc_next = false;
+                    } else if b == b'\\' {
+                        esc_next = true;
+                    } else if b == q {
+                        quote_ch = None;
+                    }
+                    scan_idx += 1;
+                    continue;
+                }
+                if b == b'/' && scan_idx + 1 < comp_bytes.len() {
+                    if comp_bytes[scan_idx + 1] == b'/' {
+                        in_line_comment = true;
+                        scan_idx += 2;
+                        continue;
+                    }
+                    if comp_bytes[scan_idx + 1] == b'*' {
+                        in_block_comment = true;
+                        scan_idx += 2;
+                        continue;
+                    }
+                }
+                if b == b'\'' || b == b'"' || b == b'`' {
+                    quote_ch = Some(b);
+                } else if b == b'{' {
+                    brace_depth += 1;
+                } else if b == b'}' {
+                    brace_depth = brace_depth.saturating_sub(1);
+                }
+                scan_idx += 1;
+            }
+            depths_at_candidates.push(brace_depth);
+        }
+
+        let selected_offset = ret_candidates
+            .iter()
+            .zip(depths_at_candidates.iter())
+            .find(|(_, d)| **d == 0)
+            .map(|((off, _), _)| *off)
+            .or_else(|| {
+                ret_candidates
+                    .iter()
+                    .min_by_key(|(_, indent_len)| *indent_len)
+                    .map(|(off, _)| *off)
+            });
+        let Some(ret_off) = selected_offset else {
+            continue;
+        };
+        let ret_abs_pos = m.end() + ret_off;
+
+        let mut cand = orig.clone();
+        // Insert conditional return right before final JSX return FIRST (higher byte offset)
+        cand.insert_str(
+            ret_abs_pos,
+            "  if (__axiomWorkspacePath?.startsWith('/dashboard')) return null;\n",
+        );
+        // Insert unconditional hook call at top of component body SECOND (lower byte offset)
+        cand.insert_str(
+            m.end(),
+            "\n  const __axiomWorkspacePath = usePathname();",
+        );
+
+        let has_use_pathname_imp = cand.contains("usePathname")
+            && regex::Regex::new(r#"import\s*\{[^}]*\busePathname\b[^}]*\}\s*from\s*['"]next/navigation['"]"#)
+                .map_or(false, |re| re.is_match(&cand));
+        if !has_use_pathname_imp {
+            if re_next_nav_imp.is_match(&cand) {
+                cand = re_next_nav_imp
+                    .replace(&cand, |caps: &regex::Captures| {
+                        let inner = caps[2].trim().trim_end_matches(',');
+                        if inner.is_empty() {
+                            format!("{} usePathname {}", &caps[1], &caps[3])
+                        } else {
+                            format!("{} {}, usePathname {}", &caps[1], inner, &caps[3])
+                        }
+                    })
+                    .to_string();
+            } else {
+                // Insert right after "use client" if present, else at top
+                let trimmed_start = cand.trim_start();
+                if trimmed_start.starts_with("\"use client\"") || trimmed_start.starts_with("'use client'") {
+                    if let Some(nl) = cand.find('\n') {
+                        cand.insert_str(nl + 1, "import { usePathname } from 'next/navigation';\n");
+                    }
+                } else {
+                    cand = format!("\"use client\";\nimport {{ usePathname }} from 'next/navigation';\n{}", cand);
+                }
+            }
+        }
+
+        let trimmed_after = cand.trim_start();
+        if !trimmed_after.starts_with("\"use client\"") && !trimmed_after.starts_with("'use client'") {
+            cand = format!("\"use client\";\n{}", cand);
+        }
+
+        if let Some(verified) = crate::ast_engine::verified_rewrite(rel, &orig, cand) {
+            let _ = std::fs::write(&p, verified);
+        }
+    }
+}
+
+#[cfg(test)]
+mod prisma_reconcile_tests {
+    use super::*;
+
+    fn setup_prisma_dir(tag: &str, schema: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("axiom-prisma-rec-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("prisma")).unwrap();
+        std::fs::write(dir.join("prisma/schema.prisma"), schema).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_reconcile_server_prisma_enum_delegate_calls() {
+        let schema = r#"
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+enum RevisionStatus {
+  DRAFT
+  APPROVED
+}
+model Assembly {
+  id String @id @default(cuid())
+  priority Priority @default(MEDIUM)
+}
+"#;
+        let dir = setup_prisma_dir("enum_delegate", schema);
+        let src = r#"import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+
+export async function GET() {
+  const priorities = await prisma.priority.findMany();
+  return NextResponse.json(priorities);
+}
+
+export async function POST() {
+  const created = await prisma.revisionStatus.create({ data: { name: 'DRAFT' } });
+  return NextResponse.json(created, { status: 201 });
+}
+"#;
+        let fixed = reconcile_server_prisma_enum_usage(&dir, "src/app/api/priorities/route.ts", src);
+        assert!(!fixed.contains("prisma.priority.findMany"));
+        assert!(!fixed.contains("prisma.revisionStatus.create"));
+        assert!(fixed.contains("Object.values(Priority)"));
+        assert!(fixed.contains("Object.values(RevisionStatus)"));
+        assert!(fixed.contains("import {") && fixed.contains("@prisma/client"));
+        assert!(fixed.contains("Priority") && fixed.contains("RevisionStatus"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reconcile_server_prisma_includes_strips_only_invalid_relations() {
+        let schema = r#"
+model Doctor {
+  id String @id @default(cuid())
+  name String
+  appointments Appointment[]
+}
+model Patient {
+  id String @id @default(cuid())
+  appointments Appointment[]
+}
+model Availability {
+  id String @id @default(cuid())
+  doctorId String @unique
+  day Int
+}
+model Appointment {
+  id String @id @default(cuid())
+  doctorId String
+  doctor Doctor @relation(fields: [doctorId], references: [id])
+  patientId String
+  patient Patient @relation(fields: [patientId], references: [id])
+}
+"#;
+        let dir = setup_prisma_dir("includes", schema);
+
+        // Case 1: Availability has NO relations -> strip entire include: { doctor: true }
+        let avail_src = r#"import { prisma } from '@/lib/prisma';
+export async function GET() {
+  const rows = await prisma.availability.findMany({
+    where: { doctorId: '1' },
+    include: { doctor: true }
+  });
+  return rows;
+}
+"#;
+        let avail_fixed = reconcile_server_prisma_includes(&dir, "src/app/api/availability/route.ts", avail_src);
+        assert!(!avail_fixed.contains("include:"));
+        assert!(avail_fixed.contains("where: { doctorId: '1' }"));
+
+        // Case 2: Appointment has doctor & patient, NOT clinic -> keep doctor & _count, strip clinic
+        let appt_src = r#"import { prisma } from '@/lib/prisma';
+export async function GET() {
+  const rows = await prisma.appointment.findMany({
+    include: { doctor: { select: { name: true } }, clinic: true, _count: true }
+  });
+  return rows;
+}
+"#;
+        let appt_fixed = reconcile_server_prisma_includes(&dir, "src/app/api/appointments/route.ts", appt_src);
+        assert!(appt_fixed.contains("doctor: { select: { name: true } }"));
+        assert!(appt_fixed.contains("_count: true"));
+        assert!(!appt_fixed.contains("clinic"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_ensure_marketing_chrome_hidden_in_workspace_only_when_dashboard_layout_exists() {
+        let base = std::env::temp_dir().join(format!("axiom-ws-chrome-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src/components")).unwrap();
+        let nav_orig = "\"use client\";\nimport { useState } from 'react';\nimport Link from 'next/link';\n\nexport default function Navbar() {\n  const [open, setOpen] = useState(false);\n  return (\n    <nav data-open={open}><Link href=\"/\">Home</Link></nav>\n  );\n}\n";
+        let foot_orig = "import Link from 'next/link';\n\nexport default function Footer() {\n  return <footer><Link href=\"/about\">About</Link></footer>;\n}\n";
+        std::fs::write(base.join("src/components/Navbar.tsx"), nav_orig).unwrap();
+        std::fs::write(base.join("src/components/Footer.tsx"), foot_orig).unwrap();
+
+        // Without dashboard/layout.tsx -> untouched!
+        ensure_marketing_chrome_hidden_in_workspace(&base);
+        assert_eq!(std::fs::read_to_string(base.join("src/components/Navbar.tsx")).unwrap(), nav_orig);
+        assert_eq!(std::fs::read_to_string(base.join("src/components/Footer.tsx")).unwrap(), foot_orig);
+
+        // With dashboard/layout.tsx -> Navbar & Footer auto-hide on /dashboard/**
+        std::fs::create_dir_all(base.join("src/app/dashboard")).unwrap();
+        std::fs::write(
+            base.join("src/app/dashboard/layout.tsx"),
+            "export default function DashboardLayout({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }\n",
+        )
+        .unwrap();
+        ensure_marketing_chrome_hidden_in_workspace(&base);
+
+        let nav_after = std::fs::read_to_string(base.join("src/components/Navbar.tsx")).unwrap();
+        let foot_after = std::fs::read_to_string(base.join("src/components/Footer.tsx")).unwrap();
+        assert!(nav_after.contains("usePathname"));
+        assert!(nav_after.contains("startsWith('/dashboard')"));
+        // Rules of Hooks: useState MUST remain BEFORE conditional `return null;`!
+        let pos_use_state = nav_after.find("useState(false)").unwrap();
+        let pos_cond_ret = nav_after.find("startsWith('/dashboard')").unwrap();
+        assert!(pos_use_state < pos_cond_ret, "Conditional return must appear AFTER hooks:\n{}", nav_after);
+        assert!(foot_after.starts_with("\"use client\";"));
+        assert!(foot_after.contains("usePathname"));
+        assert!(foot_after.contains("startsWith('/dashboard')"));
+
+        // Idempotent on second call
+        ensure_marketing_chrome_hidden_in_workspace(&base);
+        assert_eq!(std::fs::read_to_string(base.join("src/components/Navbar.tsx")).unwrap(), nav_after);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_mikro_faza1_date_safety_zero_arg_props_and_nested_page_html_strip() {
+        let meta = serde_json::json!({});
+
+        // 1. Zero-arg component under src/components/** AND colocated under src/app/dashboard/** widens props (fixes IntrinsicAttributes TS2322)
+        let comp_src = "\"use client\";\nconst AppointmentKpi = () => {\n  return <div>KPI</div>;\n};\nexport default AppointmentKpi;\n";
+        let comp_out = post_process_generated_file("src/components/dashboard/AppointmentKpi.tsx", comp_src, &meta, true);
+        assert!(comp_out.contains("(_props: any = {})"), "Zero-arg component must widen props:\n{}", comp_out);
+
+        let colocated_chart = "\"use client\";\nconst TrendChart = () => {\n  const m = new Map();\n  const rows = [...m.entries()];\n  return <div>{rows.length}</div>;\n};\nexport default TrendChart;\n";
+        let chart_out = post_process_generated_file("src/app/dashboard/TrendChart.tsx", colocated_chart, &meta, true);
+        assert!(chart_out.contains("(_props: any = {})"), "Colocated child component must widen props:\n{}", chart_out);
+        assert!(chart_out.contains("Array.from(m.entries())"), "Map iterator spread must convert to Array.from:\n{}", chart_out);
+
+        // 2. Date formatting on JSON API strings wraps in `new Date(...)` + strips accidental <html>/<body> in page.tsx
+        let page_src = "\"use client\";\nexport default function DashboardPage() {\n  const item = { startTime: '2026-01-01T09:00:00Z' } as any;\n  return <html lang=\"en\"><body><div>{item.startTime.toISOString()}</div></body></html>;\n}\n";
+        let page_out = post_process_generated_file("src/app/dashboard/page.tsx", page_src, &meta, true);
+        assert!(page_out.contains("new Date(item.startTime).toISOString()"), "Date call must wrap in new Date():\n{}", page_out);
+        assert!(!page_out.contains("<html"), "page.tsx must not retain <html>:\n{}", page_out);
+        assert!(!page_out.contains("</body>"), "page.tsx must not retain </body>:\n{}", page_out);
+    }
+
+    #[test]
+    fn test_reconcile_use_user_hook_session_fallback_respects_custom_api() {
+        let base = std::env::temp_dir().join(format!("axiom-use-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src/hooks")).unwrap();
+        std::fs::create_dir_all(base.join("src/types")).unwrap();
+        std::fs::write(base.join("package.json"), r#"{"dependencies":{"next-auth":"^4.24.0"}}"#).unwrap();
+        std::fs::write(base.join("src/types/index.ts"), "export interface User { id: string; name: string; email: string; }\n").unwrap();
+
+        let hook_src = "\"use client\";\nimport { useState } from 'react';\nexport type User = {\n  id?: any;\n  name?: string;\n};\nexport function useUser() {\n  const run = async () => {\n    const response = await fetch('/api/user');\n    const userData: User = await response.json();\n    return userData;\n  };\n  return { run };\n}\n";
+        std::fs::write(base.join("src/hooks/useUser.ts"), hook_src).unwrap();
+
+        // Case 1: Custom /api/user/route.ts exists -> fetch('/api/user') MUST remain untouched!
+        std::fs::create_dir_all(base.join("src/app/api/user")).unwrap();
+        std::fs::write(base.join("src/app/api/user/route.ts"), "export async function GET() { return Response.json({}); }\n").unwrap();
+        reconcile_use_user_hook_session_fallback(&base);
+        let with_api = std::fs::read_to_string(base.join("src/hooks/useUser.ts")).unwrap();
+        assert!(with_api.contains("fetch('/api/user')"), "Custom /api/user route must NOT be rewritten:\n{}", with_api);
+        assert!(with_api.contains("import type { User } from '@/types';"), "Duplicate User type should still deduplicate:\n{}", with_api);
+
+        // Case 2: No /api/user/route.ts + NextAuth present -> redirects to /api/auth/session and unwraps session.user
+        std::fs::remove_file(base.join("src/app/api/user/route.ts")).unwrap();
+        std::fs::write(base.join("src/hooks/useUser.ts"), hook_src).unwrap();
+        reconcile_use_user_hook_session_fallback(&base);
+        let without_api = std::fs::read_to_string(base.join("src/hooks/useUser.ts")).unwrap();
+        assert!(without_api.contains("fetch('/api/auth/session')"), "Missing /api/user should fall back to /api/auth/session:\n{}", without_api);
+        assert!(without_api.contains("__d?.user"), "Session payload must unwrap .user:\n{}", without_api);
+        assert!(without_api.contains("import type { User } from '@/types';"), "Duplicate User type must be replaced:\n{}", without_api);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_api_wired_create_subpage_and_null_safe_includes() {
+        let base = std::env::temp_dir().join(format!("axiom-create-subpage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("prisma")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/api/appointments")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/api/doctors")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/appointments")).unwrap();
+
+        let schema = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+enum AppointmentStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+}
+model Doctor {
+  id String @id @default(cuid())
+  name String
+}
+model Appointment {
+  id String @id @default(cuid())
+  doctorId String
+  patientId String?
+  status AppointmentStatus @default(SCHEDULED)
+  startTime DateTime
+  endTime DateTime
+}
+"#;
+        std::fs::write(base.join("prisma/schema.prisma"), schema).unwrap();
+        std::fs::write(base.join("src/app/api/appointments/route.ts"), "export async function POST() { return Response.json({}); }\n").unwrap();
+        std::fs::write(base.join("src/app/api/doctors/route.ts"), "export async function GET() { return Response.json([]); }\n").unwrap();
+        std::fs::write(
+            base.join("src/app/appointments/page.tsx"),
+            "\"use client\";\nimport Link from 'next/link';\nexport default function Page() { return <Link href=\"/appointments/new\">New</Link>; }\n",
+        ).unwrap();
+
+        let meta = detect_project_meta_and_profile(&base);
+        ensure_complete_service_pages_and_shell(&base, &meta);
+
+        let new_page = std::fs::read_to_string(base.join("src/app/appointments/new/page.tsx")).unwrap();
+        assert!(new_page.contains("fetch('/api/appointments'"), "Must POST to /api/appointments:\n{}", new_page);
+        assert!(new_page.contains("method: 'POST'"), "Must send POST request:\n{}", new_page);
+        assert!(new_page.contains("fetch('/api/doctors')"), "Must load FK options from /api/doctors:\n{}", new_page);
+        assert!(new_page.contains("router.push('/appointments')"), "Must redirect back to /appointments:\n{}", new_page);
+        assert!(new_page.contains("SCHEDULED"), "Must include schema enum options:\n{}", new_page);
+        assert!(!new_page.contains("in local workspace state"), "Must not use dead local-only stub:\n{}", new_page);
+
+        // Verify null-safe `.includes(` guard
+        let meta_json = serde_json::json!({});
+        let page_src = "\"use client\";\nexport default function P() { const rows: any[] = []; return rows.filter((a: any) => a.date.includes('2026')).length; }\n";
+        let page_out = post_process_generated_file("src/app/appointments/page.tsx", page_src, &meta_json, true);
+        assert!(page_out.contains("((a as any)?.date ?? '').includes('2026')"), "Unsafe .includes must be guarded:\n{}", page_out);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_enterprise_a4_generic_fixes_default_ui_import_recharts_and_react_query_v5() {
+        let base = std::env::temp_dir().join(format!("axiom-ent-fixes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("src/components/ui")).unwrap();
+        std::fs::write(base.join("package.json"), r#"{"dependencies":{"next":"14.2.0","react":"18.2.0"}}"#).unwrap();
+        std::fs::write(
+            base.join("src/components/Navbar.tsx"),
+            "\"use client\";\nimport React from 'react';\nimport HamburgerMenuIcon from '@/components/ui/HamburgerMenuIcon';\nexport default function Navbar() { return <nav><HamburgerMenuIcon /></nav>; }\n",
+        )
+        .unwrap();
+
+        ensure_ui_primitives_reconciled(&base);
+        let icon_file = std::fs::read_to_string(base.join("src/components/ui/HamburgerMenuIcon.tsx")).unwrap();
+        assert!(icon_file.contains("export const HamburgerMenuIcon"), "Missing default-imported UI subpath must be synthesized:\n{}", icon_file);
+        assert!(icon_file.contains("export default HamburgerMenuIcon"), "Synthesized subpath must include default export:\n{}", icon_file);
+
+        let meta_json = serde_json::json!({});
+        let chart_src = "\"use client\";\nimport { ResponsiveContainer, StackedBarChart, Bar } from 'recharts';\nexport function C() { return <ResponsiveContainer><StackedBarChart data={[]}><Bar dataKey=\"v\" /></StackedBarChart></ResponsiveContainer>; }\nexport default C;\n";
+        let chart_out = post_process_generated_file("src/components/dashboard/TrendChart.tsx", chart_src, &meta_json, true);
+        assert!(chart_out.contains("BarChart"), "StackedBarChart must rewrite to BarChart:\n{}", chart_out);
+        assert!(!chart_out.contains("StackedBarChart"), "StackedBarChart must not remain:\n{}", chart_out);
+
+        let rq_src = "\"use client\";\nimport { useQuery } from '@tanstack/react-query';\nconst fetchKpis = async () => [];\nexport default function Dash() {\n  const a = useQuery(['kpis'], fetchKpis);\n  const b = useQuery(\n    ['occupancyTrend', '30D'],\n    () => fetchTrend('30D')\n  );\n  return null;\n}\n";
+        let rq_out = post_process_generated_file("src/app/dashboard/page.tsx", rq_src, &meta_json, true);
+        assert!(rq_out.contains("useQuery({ queryKey: ['kpis'], queryFn: fetchKpis })"), "Single-line positional useQuery must rewrite:\n{}", rq_out);
+        assert!(rq_out.contains("queryKey: ['occupancyTrend', '30D'], queryFn: () => fetchTrend('30D')"), "Multi-line positional useQuery with parens must rewrite:\n{}", rq_out);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_route_complete_navbar_appshell_and_nested_string_date_guards() {
+        let base = std::env::temp_dir().join(format!("axiom-appshell-upgrade-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("src/components")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/dashboard")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/appointments/new")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/doctors")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/login")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/register")).unwrap();
+        std::fs::create_dir_all(base.join("public")).unwrap();
+        std::fs::write(base.join("public/logo-mark.svg"), "<svg/>").unwrap();
+
+        std::fs::write(base.join("src/app/dashboard/page.tsx"), "export default function D() { return <div/>; }\n").unwrap();
+        std::fs::write(base.join("src/app/appointments/page.tsx"), "export default function A() { return <div/>; }\n").unwrap();
+        std::fs::write(base.join("src/app/appointments/new/page.tsx"), "export default function AN() { return <div/>; }\n").unwrap();
+        std::fs::write(base.join("src/app/doctors/page.tsx"), "export default function Doc() { return <div/>; }\n").unwrap();
+        // Thin Navbar missing <nav and missing domain links
+        std::fs::write(
+            base.join("src/components/Navbar.tsx"),
+            "\"use client\";\nimport Link from 'next/link';\nexport default function Navbar() { return <header><Link href=\"/login\">Sign In</Link></header>; }\n",
+        ).unwrap();
+        // Bare 2-link DashboardLayout missing header & account
+        std::fs::write(
+            base.join("src/app/dashboard/layout.tsx"),
+            "\"use client\";\nimport Link from 'next/link';\nexport default function DashboardLayout({ children }: { children: React.ReactNode }) { return <div><aside><Link href=\"/appointments\">Appointments</Link></aside>{children}</div>; }\n",
+        ).unwrap();
+
+        let meta = detect_project_meta_and_profile(&base);
+        ensure_complete_service_pages_and_shell(&base, &meta);
+        ensure_marketing_chrome_hidden_in_workspace(&base);
+
+        let nav_after = std::fs::read_to_string(base.join("src/components/Navbar.tsx")).unwrap();
+        assert!(nav_after.contains("<nav"), "Navbar must include desktop <nav>:\n{}", nav_after);
+        assert!(nav_after.contains("/dashboard"), "Navbar must link /dashboard:\n{}", nav_after);
+        assert!(nav_after.contains("/appointments"), "Navbar must link /appointments:\n{}", nav_after);
+        assert!(nav_after.contains("/doctors"), "Navbar must link /doctors:\n{}", nav_after);
+        assert!(!nav_after.contains("/pricing"), "Non-SaaS clinic fixture must not inject /pricing:\n{}", nav_after);
+        assert!(nav_after.contains("/about"), "Navbar must link /about:\n{}", nav_after);
+        assert!(nav_after.contains("/account"), "Navbar must link /account:\n{}", nav_after);
+        assert!(nav_after.contains("/logo-mark.svg"), "Navbar should use public/logo-mark.svg when present:\n{}", nav_after);
+
+        let ws_after = std::fs::read_to_string(base.join("src/app/dashboard/layout.tsx")).unwrap();
+        assert!(ws_after.contains("<aside"), "DashboardLayout must include sidebar <aside>:\n{}", ws_after);
+        assert!(ws_after.contains("<header"), "DashboardLayout must include sticky top command bar:\n{}", ws_after);
+        assert!(ws_after.contains("/appointments/new"), "DashboardLayout CTA should link to real /appointments/new route:\n{}", ws_after);
+        assert!(ws_after.contains("/account"), "DashboardLayout must link /account:\n{}", ws_after);
+        assert!(!ws_after.contains("<html"), "Nested DashboardLayout must NEVER contain <html>");
+
+        // Nested optional chaining + fallback date accessor
+        let meta_json = serde_json::json!({});
+        let unsafe_page = "\"use client\";\nexport default function Doctors({ doctors = [], appointments = [] }: any) {\n  const f = doctors.filter((d: any) => d.user.name.toLowerCase().includes(q));\n  const dt = appointments.map((a: any) => new Date(a.date).toLocaleDateString());\n  return null;\n}\n";
+        let safe_out = post_process_generated_file("src/app/doctors/page.tsx", unsafe_page, &meta_json, true);
+        assert!(
+            safe_out.contains("String((d as any)?.user?.name ?? '').toLowerCase()"),
+            "3-level nested string call must be optional-chained:\n{}",
+            safe_out
+        );
+        assert!(
+            safe_out.contains("(a as any)?.date ?? (a as any)?.startTime"),
+            "new Date(a.date) must fall back to startTime/createdAt:\n{}",
+            safe_out
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_navbar_hiding_places_guard_before_outer_return_not_inside_map() {
+        let base = std::env::temp_dir().join(format!("axiom-nav-hide-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("src/components")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/dashboard")).unwrap();
+        std::fs::write(base.join("src/app/dashboard/layout.tsx"), "export default function L({ children }: any) { return <div>{children}</div>; }\n").unwrap();
+        let navbar_src = r#""use client";
+
+import React from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+
+const NAV_ITEMS = [{ href: '/appointments', label: 'Appointments' }];
+
+export default function Navbar() {
+  const pathname = usePathname();
+  return (
+    <header>
+      <nav>
+        {NAV_ITEMS.map((item) => {
+          return (
+            <Link key={item.href} href={item.href}>
+              {item.label}
+            </Link>
+          );
+        })}
+      </nav>
+    </header>
+  );
+}
+"#;
+        std::fs::write(base.join("src/components/Navbar.tsx"), navbar_src).unwrap();
+
+        ensure_marketing_chrome_hidden_in_workspace(&base);
+
+        let after = std::fs::read_to_string(base.join("src/components/Navbar.tsx")).unwrap();
+        let guard_pos = after.find("if (__axiomWorkspacePath?.startsWith('/dashboard')) return null;")
+            .expect("Must inject __axiomWorkspacePath guard");
+        let header_ret_pos = after.find("<header>")
+            .expect("Must contain outer <header>");
+        let map_pos = after.find("NAV_ITEMS.map")
+            .expect("Must contain NAV_ITEMS.map");
+
+        assert!(guard_pos < header_ret_pos, "Guard must come BEFORE outer return (<header>):\n{}", after);
+        assert!(guard_pos < map_pos, "Guard must come BEFORE NAV_ITEMS.map:\n{}", after);
+        assert!(!after[map_pos..].contains("if (__axiomWorkspacePath"), "Guard must NOT appear inside NAV_ITEMS.map:\n{}", after);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_sanitize_prisma_relations_strips_backwards_pk_fk_relation() {
+        let schema = r#"
+enum Role {
+  DOCTOR
+  PATIENT
+  ADMIN
+}
+
+model User {
+  id             String    @id @default(cuid())
+  email          String    @unique
+  role           Role      @default(DOCTOR)
+  doctor         Doctor?   @relation("UserDoctor", fields: [id], references: [userId], map: "user_doctor")
+  patient        Patient?  @relation("UserPatient", fields: [id], references: [userId], map: "user_patient")
+  doctorDoctor   Doctor?   @relation("DoctorUser")
+  patientPatient Patient?  @relation("PatientUser")
+}
+
+model Doctor {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  name        String
+  user        User     @relation("DoctorUser", fields: [userId], references: [id])
+  doctorUsers User[]   @relation("UserDoctor")
+}
+
+model Patient {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  name         String
+  user         User     @relation("PatientUser", fields: [userId], references: [id])
+  patientUsers User[]   @relation("UserPatient")
+}
+"#;
+        let out = sanitize_prisma_relations(schema);
+        assert!(!out.contains("fields: [id]"), "Backwards fields: [id] must be stripped:\n{}", out);
+        assert!(!out.contains("references: [userId]"), "Backwards references: [userId] must be stripped:\n{}", out);
+        assert!(!out.contains("doctorUsers"), "Orphan doctorUsers must be pruned:\n{}", out);
+        assert!(!out.contains("doctorDoctor"), "Duplicate doctorDoctor must be pruned:\n{}", out);
+        assert!(!out.contains("patientUsers"), "Orphan patientUsers must be pruned:\n{}", out);
+        assert!(!out.contains("patientPatient"), "Duplicate patientPatient must be pruned:\n{}", out);
+        assert!(out.contains("doctor") && out.contains("@relation(\"DoctorUser\")"), "User.doctor must pair with DoctorUser:\n{}", out);
+        assert!(out.contains("fields: [userId], references: [id]"), "Doctor.user/Patient.user defining side must remain:\n{}", out);
+    }
+
+    #[test]
+    fn test_sanitize_zod_date_gt_and_cuid_uuid_rewrites() {
+        let meta_json = serde_json::json!({});
+        let api_src = r#"import { z } from 'zod';
+const Schema = z.object({
+  doctorId: z.string().uuid(),
+  patientId: z.string().uuid().optional(),
+  startTime: z.coerce.date(),
+  endTime: z.coerce.date().gt(z.refine((val) => val > new Date(), { message: 'err' })),
+});
+"#;
+        let out = post_process_generated_file("src/app/api/doctors/route.ts", api_src, &meta_json, true);
+        assert!(out.contains("doctorId: z.string().min(1),"), "doctorId .uuid() must rewrite to .min(1):\n{}", out);
+        assert!(out.contains("patientId: z.string().min(1).optional(),"), "patientId .uuid().optional() must rewrite cleanly:\n{}", out);
+        assert!(out.contains("endTime: z.coerce.date(),"), "z.coerce.date().gt(z.refine(...)) must strip to z.coerce.date():\n{}", out);
+        assert!(!out.contains(".gt(") && !out.contains("z.refine"), "Invalid .gt(z.refine(...)) must be removed:\n{}", out);
+    }
+
+    #[test]
+    fn test_recharts_string_dimensions_rewrite_preserves_responsive_container() {
+        let meta_json = serde_json::json!({});
+        let chart_src = r#""use client";
+import { ResponsiveContainer, LineChart, Line } from 'recharts';
+export function Chart() {
+  return (
+    <ResponsiveContainer width="100%" height={300}>
+      <LineChart width="100%" height="100%" data={[]}>
+        <Line dataKey="v" />
+      </LineChart>
+    </ResponsiveContainer>
+  );
+}
+export default Chart;
+"#;
+        let out = post_process_generated_file("src/app/dashboard/Chart.tsx", chart_src, &meta_json, true);
+        assert!(out.contains("<ResponsiveContainer") && out.contains(r#"width="100%" height={300}>"#), "ResponsiveContainer must remain 100%:\n{}", out);
+        assert!(out.contains("<LineChart width={600} height={300} data={[]}>"), "LineChart string dimensions must rewrite to numbers:\n{}", out);
+    }
+
+    #[test]
+    fn test_double_array_generic_hook_and_jsx_nested_member_interpolation() {
+        let meta_json = serde_json::json!({});
+        let hook_src = r#""use client";
+import { useState } from 'react';
+import type { Appointment } from '@/types';
+
+interface HookOptions<T> {
+  fallbackData?: T[];
+}
+
+const useAppointments = <T extends Appointment[]>(
+  options: HookOptions<T> = {} as any,
+): {
+  data: T[];
+  isLoading: boolean;
+} => {
+  const { fallbackData = [] } = options;
+  const [data] = useState<T[]>(fallbackData);
+  return { data, isLoading: false };
+};
+
+export { useAppointments };
+"#;
+        let hook_out = post_process_generated_file("src/hooks/useAppointments.ts", hook_src, &meta_json, true);
+        assert!(
+            hook_out.contains("<T extends Appointment = Appointment>"),
+            "Double-array generic hook signature must collapse <T extends Foo[]> to <T extends Foo = Foo>:\n{}",
+            hook_out
+        );
+        assert!(hook_out.contains("data: T[];") && hook_out.contains("useState<T[]>(fallbackData)"), "data: T[] and useState<T[]> must remain:\n{}", hook_out);
+
+        let page_src = r#""use client";
+export default function AppointmentsPage({ appointment, doctor }: any) {
+  const sameLineJs = () => { const a = appointment.doctor.name; return a; };
+  return (
+    <div>
+      <h2>{appointment.doctor.name}</h2>
+      <p title={doctor.user.name}>{doctor.user.name}</p>
+      <span>{props.user.name}</span>
+      <span>{sameLineJs()}</span>
+    </div>
+  );
+}
+"#;
+        let page_out = post_process_generated_file("src/app/appointments/page.tsx", page_src, &meta_json, true);
+        assert!(
+            page_out.contains("((appointment as any)?.doctor?.name ?? (appointment as any)?.doctor?.user?.name ?? (appointment as any)?.name ?? '')"),
+            "JSX child {{appointment.doctor.name}} must be guarded with optional chaining:\n{}",
+            page_out
+        );
+        assert!(
+            page_out.contains("title={((doctor as any)?.user?.name ?? (doctor as any)?.name ?? '')}"),
+            "JSX attribute {{doctor.user.name}} must be guarded with optional chaining:\n{}",
+            page_out
+        );
+        assert!(
+            page_out.contains("{props.user.name}") && page_out.contains("const a = appointment.doctor.name;"),
+            "props and non-JSX JS must stay untouched:\n{}",
+            page_out
+        );
+    }
+
+    #[test]
+    fn test_reconcile_server_prisma_create_fks_injects_missing_required_fk() {
+        let schema = r#"
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  doctor Doctor?
+  patient Patient?
+}
+model Doctor {
+  id String @id @default(cuid())
+  userId String @unique
+  user User @relation(fields: [userId], references: [id])
+  appointments Appointment[]
+}
+model Patient {
+  id String @id @default(cuid())
+  userId String @unique
+  user User @relation(fields: [userId], references: [id])
+  appointments Appointment[]
+}
+model Appointment {
+  id String @id @default(cuid())
+  doctorId String
+  doctor Doctor @relation(fields: [doctorId], references: [id])
+  patientId String
+  patient Patient @relation(fields: [patientId], references: [id])
+  startTime DateTime
+  endTime DateTime
+}
+"#;
+        let dir = setup_prisma_dir("create_fks", schema);
+        let route_src = r#"import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+
+export async function POST() {
+  const doctor = await prisma.doctor.create({
+    data: {
+      user: { connectOrCreate: { where: { id: 'u1' }, create: { email: 'a@b.com' } } },
+    },
+  });
+  const availability = await prisma.appointment.create({
+    data: {
+      doctorId: doctor.id,
+      startTime: new Date(),
+      endTime: new Date(),
+    },
+  });
+  return NextResponse.json(availability);
+}
+"#;
+        let fixed = reconcile_server_prisma_create_fks(&dir, "src/app/api/doctors/route.ts", route_src);
+        assert!(
+            fixed.contains("const __axiomFk_patientId = (await prisma.patient.findFirst({ select: { id: true } }))?.id ?? '';"),
+            "Must inject patient findFirst lookup before appointment.create:\n{}",
+            fixed
+        );
+        assert!(
+            fixed.contains("patientId: __axiomFk_patientId,"),
+            "Must inject patientId into appointment.create data:\n{}",
+            fixed
+        );
+        assert_eq!(fixed.matches("doctorId:").count(), 1, "Must NOT duplicate already-present doctorId:\n{}", fixed);
+        assert!(!fixed.contains("__axiomFk_userId"), "Must NOT inject userId when `user:` nested connect is present:\n{}", fixed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reconcile_nested_select_relocates_user_fields_to_user_select() {
+        let schema = r#"
+model User {
+  id      String   @id @default(cuid())
+  email   String   @unique
+  name    String?
+  patient Patient?
+}
+model Patient {
+  id           String        @id @default(cuid())
+  userId       String        @unique
+  user         User          @relation(fields: [userId], references: [id])
+  appointments Appointment[]
+}
+model Doctor {
+  id           String        @id @default(cuid())
+  appointments Appointment[]
+}
+model Appointment {
+  id        String   @id @default(cuid())
+  doctorId  String
+  doctor    Doctor   @relation(fields: [doctorId], references: [id])
+  patientId String?
+  patient   Patient? @relation(fields: [patientId], references: [id])
+}
+"#;
+        let dir = setup_prisma_dir("nested_select", schema);
+        let route_src = r#"import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+
+export async function GET() {
+  const appointments = await prisma.appointment.findMany({
+    include: {
+      doctor: true,
+      patient: { select: { id: true, name: true, email: true, bogusField: true } },
+    },
+  });
+  return NextResponse.json(appointments);
+}
+"#;
+        let fixed = reconcile_server_prisma_includes(&dir, "src/app/api/appointments/route.ts", route_src);
+        assert!(
+            fixed.contains("user: { select: { name: true, email: true } }"),
+            "name & email missing on Patient must relocate to Patient.user.select:\n{}",
+            fixed
+        );
+        assert!(fixed.contains("id: true"), "Valid scalar id on Patient must remain:\n{}", fixed);
+        assert!(!fixed.contains("bogusField"), "Completely non-existent field must be stripped:\n{}", fixed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_widen_inline_component_props_on_colocated_tsx_only() {
+        let meta_json = serde_json::json!({});
+        let comp_src = r#""use client";
+export function AppointmentList({ appointments = [] }: { appointments?: any[] }) {
+  return <div />;
+}
+"#;
+        let comp_out = post_process_generated_file("src/app/dashboard/AppointmentList.tsx", comp_src, &meta_json, true);
+        assert!(
+            comp_out.contains("appointments?: any[]; [key: string]: any;"),
+            "Colocated src/app/dashboard/AppointmentList.tsx inline props must be widened:\n{}",
+            comp_out
+        );
+
+        let page_src = r#""use client";
+export function DashboardPage({ appointments = [] }: { appointments?: any[] }) {
+  return <div />;
+}
+"#;
+        let page_out = post_process_generated_file("src/app/dashboard/page.tsx", page_src, &meta_json, true);
+        assert!(
+            !page_out.contains("[key: string]: any"),
+            "Route file page.tsx inline signature must NOT be modified:\n{}",
+            page_out
+        );
+    }
+
+    #[test]
+    fn test_post_process_skips_dangerously_set_inner_html_scripts() {
+        let meta_json = serde_json::json!({});
+        let layout_src = format!(
+            "export default function RootLayout({{ children }}: {{ children: React.ReactNode }}) {{\n  return (\n    <html><body>{{children}}\n{}\n    </body></html>\n  );\n}}\n",
+            get_axiom_inspector_script()
+        );
+        let out = post_process_generated_file("src/app/layout.tsx", &layout_src, &meta_json, true);
+        assert!(!out.contains("(h as any)?.tagName"), "Must NOT emit TypeScript `as any` inside inline <script>:\n{}", out);
+        assert!(!out.contains("(i as any)?.tagName"), "Must NOT emit TypeScript `as any` on i.tagName inside inline <script>:\n{}", out);
+        assert!(out.contains("h.tagName.toLowerCase()"), "Clean JS inspector snippet must remain intact");
+    }
+
+    #[test]
+    fn test_null_safe_nested_length_guard_and_scrollbar_free_navbar() {
+        let meta_json = serde_json::json!({});
+        let tsx_src = r#""use client";
+export default function Doctors({ doctors = [] }: any) {
+  const avail = doctors.filter((doctor: any) => doctor.availability.length > 0 && e.target.length > 0);
+  return <div>{avail.length}</div>;
+}
+"#;
+        let out = post_process_generated_file("src/app/doctors/page.tsx", tsx_src, &meta_json, true);
+        assert!(
+            out.contains("((doctor as any)?.availability?.length ?? 0) > 0"),
+            "Nested array .length must be guarded:\n{}",
+            out
+        );
+        assert!(out.contains("e.target.length > 0"), "Event target.length must NOT be wrapped");
+
+        let base = std::env::temp_dir().join(format!("axiom-nav-noscroll-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("src/components")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/dashboard")).unwrap();
+        std::fs::write(base.join("src/app/dashboard/page.tsx"), "export default function D() { return <div/>; }\n").unwrap();
+        std::fs::write(base.join("src/components/Navbar.tsx"), "export default function Navbar() { return <header/>; }\n").unwrap();
+        let meta = detect_project_meta_and_profile(&base);
+        ensure_complete_service_pages_and_shell(&base, &meta);
+        let nav_after = std::fs::read_to_string(base.join("src/components/Navbar.tsx")).unwrap();
+        assert!(!nav_after.contains("overflow-x-auto"), "Navbar <nav> must not render horizontal scrollbar:\n{}", nav_after);
+        assert!(nav_after.contains("truncate"), "Navbar brand title should truncate gracefully:\n{}", nav_after);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_reconcile_server_prisma_api_collection_delegate_doctors_timeslot() {
+        let schema = r#"
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  name String?
+  doctors Doctor[]
+}
+model Doctor {
+  id String @id @default(cuid())
+  name String
+  userId String
+  User User @relation(fields: [userId], references: [id])
+  availability TimeSlot[]
+}
+model TimeSlot {
+  id String @id @default(cuid())
+  doctorId String
+  doctor Doctor @relation(fields: [doctorId], references: [id])
+}
+"#;
+        let dir = setup_prisma_dir("col_delegate", schema);
+        let route_src = r#"import { NextResponse, NextRequest } from 'next/server';
+import { prisma } from '@/lib/prisma';
+
+export async function GET() {
+  const timeSlots = await prisma.timeSlot.findMany({ include: { doctor: true } });
+  return NextResponse.json(timeSlots);
+}
+
+export async function POST(req: NextRequest) {
+  return NextResponse.json({ ok: true });
+}
+"#;
+        let fixed = reconcile_server_prisma_api_collection_delegate(&dir, "src/app/api/doctors/route.ts", route_src);
+        assert!(fixed.contains("prisma.doctor.findMany("), "GET /api/doctors must query prisma.doctor.findMany:\n{}", fixed);
+        assert!(fixed.contains("availability: true"), "Must include Doctor.availability relation:\n{}", fixed);
+        assert!(fixed.contains("User: { select: { id: true, name: true, email: true } }"), "Must include User relation cleanly:\n{}", fixed);
+        assert!(fixed.contains("export async function POST"), "POST handler must stay preserved:\n{}", fixed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_render_api_wired_create_subpage_synthesizes_missing_fk_api_route() {
+        let base = std::env::temp_dir().join(format!("axiom-synth-fk-api-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("prisma")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/api/doctors")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/appointments/new")).unwrap();
+        std::fs::write(base.join("src/app/api/doctors/route.ts"), "export async function GET() { return Response.json([]); }\n").unwrap();
+        let schema = r#"
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  name String?
+  patients Patient[]
+}
+model Doctor {
+  id String @id @default(cuid())
+  name String
+  appointments Appointment[]
+}
+model Patient {
+  id String @id @default(cuid())
+  name String
+  email String @unique
+  userId String
+  User User @relation(fields: [userId], references: [id])
+  appointments Appointment[]
+}
+model Appointment {
+  id String @id @default(cuid())
+  doctorId String
+  doctor Doctor @relation(fields: [doctorId], references: [id])
+  patientId String
+  patient Patient @relation(fields: [patientId], references: [id])
+  startTime DateTime
+}
+"#;
+        std::fs::write(base.join("prisma/schema.prisma"), schema).unwrap();
+        let ir = crate::templates::parse_prisma_schema(schema);
+        let meta = detect_project_meta_and_profile(&base);
+        let subpage = render_api_wired_create_subpage(&base, &meta, Some(&ir), "appointments", "Appointment", "/appointments");
+        let patients_api = base.join("src/app/api/patients/route.ts");
+        assert!(patients_api.is_file(), "Must synthesize missing src/app/api/patients/route.ts");
+        let patients_src = std::fs::read_to_string(&patients_api).unwrap();
+        assert!(patients_src.contains("prisma.patient.findMany("), "Synthesized patients API must query prisma.patient:\n{}", patients_src);
+        assert!(subpage.contains("opt_doctorId") && subpage.contains("/api/doctors"), "Subpage must wire doctors select:\n{}", subpage);
+        assert!(subpage.contains("opt_patientId") && subpage.contains("/api/patients"), "Subpage must wire patients select:\n{}", subpage);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_zod_partial_extends_id_when_parsed_id_referenced() {
+        let meta_json = serde_json::json!({});
+        let api_src = r#"import { z } from 'zod';
+import { prisma } from '@/lib/prisma';
+
+const createAppointmentSchema = z.object({
+  doctorId: z.string().min(1),
+  patientId: z.string().min(1),
+});
+const updateAppointmentSchema = createAppointmentSchema.partial();
+
+export async function PUT(req: Request) {
+  const body = await req.json();
+  const validatedBody = updateAppointmentSchema.parse(body);
+  return Response.json(await prisma.appointment.update({
+    where: { id: validatedBody.id },
+    data: { doctorId: validatedBody.doctorId },
+  }));
+}
+"#;
+        let out = post_process_generated_file("src/app/api/appointments/route.ts", api_src, &meta_json, true);
+        assert!(
+            out.contains("createAppointmentSchema.partial().extend({ id: z.string().min(1) });"),
+            ".partial() update schema must extend with id: z.string().min(1):\n{}",
+            out
+        );
+    }
+
+    #[test]
+    fn test_reconcile_client_prisma_jsx_rendering_guards_relations_and_fks() {
+        let base = std::env::temp_dir().join(format!("axiom_test_jsx_rel_fk_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::create_dir_all(base.join("prisma"));
+        std::fs::write(
+            base.join("prisma/schema.prisma"),
+            r#"
+model User {
+  id      String   @id @default(cuid())
+  name    String
+  email   String   @unique
+  doctors Doctor[]
+}
+
+model Doctor {
+  id           String        @id @default(cuid())
+  userId       String
+  user         User          @relation(fields: [userId], references: [id])
+  specialty    String
+  availability TimeSlot[]
+  appointments Appointment[]
+}
+
+model Patient {
+  id           String        @id @default(cuid())
+  userId       String
+  user         User          @relation(fields: [userId], references: [id])
+  appointments Appointment[]
+}
+
+model TimeSlot {
+  id        String @id @default(cuid())
+  doctorId  String
+  doctor    Doctor @relation(fields: [doctorId], references: [id])
+  dayOfWeek String
+}
+
+model Appointment {
+  id        String  @id @default(cuid())
+  doctorId  String
+  doctor    Doctor  @relation(fields: [doctorId], references: [id])
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+  reason    String
+}
+"#,
+        )
+        .unwrap();
+
+        let src = r#""use client";
+import React from 'react';
+
+export function ShiftCard({ doctor, appointment }: any) {
+  return (
+    <div>
+      <p>{doctor.availability}</p>
+      <p>{doctor.availability.length}</p>
+      <Widget data={doctor.availability} value={appointment.patientId} />
+      <td>{appointment.patientId}</td>
+      <span>{doctor.specialty}</span>
+    </div>
+  );
+}
+"#;
+        let out = reconcile_client_prisma_jsx_rendering(&base, "src/components/ShiftCard.tsx", src);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(
+            out.contains("Array.isArray((doctor as any)?.availability)"),
+            "Standalone relation child must be array/object guarded:\n{}",
+            out
+        );
+        assert!(
+            out.contains("((appointment as any)?.patient?.name ?? (appointment as any)?.patient?.title ?? (appointment as any)?.patient?.user?.name"),
+            "Standalone FK ID child must resolve related name fallback:\n{}",
+            out
+        );
+        assert!(
+            out.contains("<p>{doctor.availability.length}</p>"),
+            "Nested member access must remain untouched:\n{}",
+            out
+        );
+        assert!(
+            out.contains("<Widget data={doctor.availability} value={appointment.patientId} />"),
+            "JSX attributes must remain untouched:\n{}",
+            out
+        );
+        assert!(
+            out.contains("<span>{doctor.specialty}</span>"),
+            "Scalar fields must remain untouched:\n{}",
+            out
+        );
+    }
+
+    #[test]
+    fn test_reconcile_client_prisma_jsx_rendering_flattened_names_and_joins() {
+        let base = std::env::temp_dir().join(format!("axiom_test_jsx_flat_join_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::create_dir_all(base.join("prisma"));
+        std::fs::write(
+            base.join("prisma/schema.prisma"),
+            r#"
+model Doctor {
+  id           String        @id @default(cuid())
+  name         String
+  availability Shift[]
+  appointments Appointment[]
+}
+
+model Patient {
+  id           String        @id @default(cuid())
+  name         String
+  appointments Appointment[]
+}
+
+model Shift {
+  id        String   @id @default(cuid())
+  doctorId  String
+  doctor    Doctor   @relation(fields: [doctorId], references: [id])
+  startTime DateTime
+}
+
+model Appointment {
+  id        String   @id @default(cuid())
+  patientId String
+  patient   Patient  @relation(fields: [patientId], references: [id])
+  doctorId  String
+  doctor    Doctor   @relation(fields: [doctorId], references: [id])
+  startTime DateTime
+}
+"#,
+        )
+        .unwrap();
+
+        let src = r#""use client";
+import React from 'react';
+
+export function TableAndDoctors({ appointment, doctor }: any) {
+  return (
+    <div>
+      <td>{appointment.patientName}</td>
+      <td>{appointment.doctorName}</td>
+      <td>{doctor.availability.join(', ')}</td>
+    </div>
+  );
+}
+"#;
+        let out = reconcile_client_prisma_jsx_rendering(&base, "src/components/TableAndDoctors.tsx", src);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(
+            out.contains("((appointment as any)?.patientName ?? (appointment as any)?.patient?.name"),
+            "Flattened relation Name child must fall back to nested relation name:\n{}",
+            out
+        );
+        assert!(
+            out.contains("((appointment as any)?.doctorName ?? (appointment as any)?.doctor?.name"),
+            "Flattened doctorName child must fall back to doctor.name:\n{}",
+            out
+        );
+        assert!(
+            out.contains("(doctor as any).availability.map((__x: any)"),
+            "Relation array .join() must safely format objects:\n{}",
+            out
+        );
+    }
+
+    #[test]
+    fn test_reconcile_missing_public_image_assets_repairs_broken_local_srcs() {
+        let base = std::env::temp_dir().join(format!("axiom_test_missing_img_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::create_dir_all(base.join("public"));
+        let _ = std::fs::create_dir_all(base.join("src/app"));
+        std::fs::write(base.join("public/og-image.png"), b"PNG").unwrap();
+        std::fs::write(base.join("public/logo.svg"), b"<svg/>").unwrap();
+        std::fs::write(
+            base.join("src/app/page.tsx"),
+            r#"import React from 'react';
+export default function Landing() {
+  return (
+    <div>
+      <img src="/preview.svg" alt="Preview" />
+      <img src="/logo.svg" alt="Logo" />
+      <img src="/api/avatar.png" alt="Avatar" />
+    </div>
+  );
+}
+"#,
+        )
+        .unwrap();
+
+        reconcile_missing_public_image_assets(&base);
+        let page_after = std::fs::read_to_string(base.join("src/app/page.tsx")).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(
+            page_after.contains(r#"src="/og-image.png""#),
+            "Missing /preview.svg must rewrite to /og-image.png:\n{}",
+            page_after
+        );
+        assert!(
+            page_after.contains(r#"src="/logo.svg""#),
+            "Existing /logo.svg must remain untouched:\n{}",
+            page_after
+        );
+        assert!(
+            page_after.contains(r#"src="/api/avatar.png""#),
+            "/api/... image routes must remain untouched:\n{}",
+            page_after
+        );
+    }
+
+    #[test]
+    fn test_proactive_domain_new_subpage_synthesis_without_explicit_link() {
+        let base = std::env::temp_dir().join(format!("axiom-proactive-new-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("prisma")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/api/appointments")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/appointments")).unwrap();
+
+        std::fs::write(
+            base.join("prisma/schema.prisma"),
+            r#"
+model Doctor {
+  id   String @id @default(cuid())
+  name String
+}
+model Appointment {
+  id       String   @id @default(cuid())
+  doctorId String
+  doctor   Doctor   @relation(fields: [doctorId], references: [id])
+  status   String
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("src/app/api/appointments/route.ts"),
+            "export async function GET() { return Response.json([]); }\n",
+        )
+        .unwrap();
+        // Deliberately NO `<Link href="/appointments/new">` anywhere in appointments/page.tsx
+        std::fs::write(
+            base.join("src/app/appointments/page.tsx"),
+            "\"use client\";\nexport default function AppointmentsPage() { return <div>Inline Booking</div>; }\n",
+        )
+        .unwrap();
+
+        let meta = detect_project_meta_and_profile(&base);
+        ensure_complete_service_pages_and_shell(&base, &meta);
+
+        let new_page = std::fs::read_to_string(base.join("src/app/appointments/new/page.tsx"))
+            .expect("Proactive /appointments/new/page.tsx must be synthesized");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            new_page.contains("fetch('/api/appointments'"),
+            "Synthesized /appointments/new must POST to /api/appointments:\n{}",
+            new_page
+        );
+        assert!(
+            new_page.contains("fetch('/api/doctors')"),
+            "Synthesized /appointments/new must populate doctor select:\n{}",
+            new_page
+        );
+    }
+
+    #[test]
+    fn test_safe_optional_to_iso_string_guard_preserves_item_start_time() {
+        let meta_json = serde_json::json!({});
+        let form_src = r#""use client";
+import React, { useState } from 'react';
+export default function AppointmentForm() {
+  const [date, setDate] = useState<Date | null>(null);
+  return <input type="datetime-local" value={date?.toISOString().split('T')[0]} onChange={(e) => setDate(new Date(e.target.value))} />;
+}
+"#;
+        let out_form = post_process_generated_file("src/components/AppointmentForm.tsx", form_src, &meta_json, true);
+        assert!(
+            out_form.contains("!isNaN((date as any).getTime())"),
+            "Optional ?.toISOString() must guard Invalid Date with !isNaN:\n{}",
+            out_form
+        );
+        assert!(
+            out_form.contains("? (date as any).toISOString() :"),
+            "Optional ?.toISOString() must keep valid Date ISO path:\n{}",
+            out_form
+        );
+
+        let item_src = "\"use client\";\nexport default function DashboardPage() {\n  const item = { startTime: '2026-01-01T10:00:00Z' };\n  return <span>{item.startTime.toISOString()}</span>;\n}\n";
+        let out_item = post_process_generated_file("src/app/dashboard/page.tsx", item_src, &meta_json, true);
+        assert!(
+            out_item.contains("new Date(item.startTime).toISOString()"),
+            "Non-optional item.startTime.toISOString() rule must stay intact:\n{}",
+            out_item
+        );
+    }
+
+    #[test]
+    fn test_zod_strips_illegal_await_inside_default_preserves_valid_defaults() {
+        let meta_json = serde_json::json!({});
+        let api_src = r#"import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import { z } from 'zod';
+
+const DoctorSchema = z.object({
+  userId: z.string().optional().default(() => (await prisma.user.findFirst())?.id),
+  clinicId: z.string().default(async () => (await prisma.clinic.findFirst())?.id || ''),
+  status: z.string().default('SCHEDULED'),
+  createdAt: z.coerce.date().default(() => new Date()),
+});
+"#;
+        let out = post_process_generated_file("src/app/api/doctors/route.ts", api_src, &meta_json, true);
+        assert!(
+            !out.contains("await prisma"),
+            "Async await inside Zod .default() must be stripped (TS1308):\n{}",
+            out
+        );
+        assert!(
+            out.contains("userId: z.string().optional(),"),
+            "Should preserve single .optional() without duplicating it:\n{}",
+            out
+        );
+        assert!(
+            out.contains("clinicId: z.string().optional(),"),
+            "Should add .optional() when .optional() was absent:\n{}",
+            out
+        );
+        assert!(
+            out.contains("status: z.string().default('SCHEDULED'),"),
+            "Valid synchronous .default('SCHEDULED') must stay untouched:\n{}",
+            out
+        );
+        assert!(
+            out.contains("createdAt: z.coerce.date().default(() => new Date()),"),
+            "Valid synchronous .default(() => new Date()) must stay untouched:\n{}",
+            out
+        );
+    }
+
+    #[test]
+    fn test_deep_react_icons_subpath_and_mutated_zod_parse_binding() {
+        let meta_json = serde_json::json!({});
+
+        let ui_src = r#""use client";
+import HiOutlinePlusCircle from 'react-icons/hi2/HoOutlinePlusCircle';
+export default function Page() { return <HiOutlinePlusCircle />; }
+"#;
+        let ui_out = post_process_generated_file("src/app/doctors/page.tsx", ui_src, &meta_json, true);
+        assert!(
+            ui_out.contains("import { HiOutlinePlusCircle } from 'react-icons/hi2';"),
+            "Deep react-icons subpath default import must rewrite to named pack import:\n{}",
+            ui_out
+        );
+
+        let api_src = r#"import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import { z } from 'zod';
+
+const DoctorSchema = z.object({ id: z.string().optional(), name: z.string() });
+const ReadOnlySchema = z.object({ name: z.string() });
+
+export async function POST(req: NextRequest) {
+  const body = await req.json();
+  const validatedBody = DoctorSchema.parse(body);
+  if (!validatedBody.userId) {
+    validatedBody.userId = 'u1';
+  }
+  const readOnly = ReadOnlySchema.parse(body);
+  return NextResponse.json({ validatedBody, readOnly });
+}
+"#;
+        let api_out = post_process_generated_file("src/app/api/doctors/route.ts", api_src, &meta_json, true);
+        assert!(
+            api_out.contains("const validatedBody: any = DoctorSchema.parse(body);"),
+            "Mutated Zod .parse() binding must widen to `: any`:\n{}",
+            api_out
+        );
+        assert!(
+            api_out.contains("const readOnly = ReadOnlySchema.parse(body);"),
+            "Unmutated Zod .parse() binding must remain strongly typed:\n{}",
+            api_out
+        );
+    }
+
+    #[test]
+    fn test_generic_item_crud_and_edit_pages_synthesized_without_overwriting_custom() {
+        let base = std::env::temp_dir().join(format!("axiom-item-crud-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("prisma")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/api/reservations")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/reservations")).unwrap();
+
+        std::fs::write(
+            base.join("prisma/schema.prisma"),
+            r#"
+enum ReservationStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+}
+model Guest {
+  id           String        @id @default(cuid())
+  fullName     String
+  email        String        @unique
+  reservations Reservation[]
+}
+model Reservation {
+  id        String            @id @default(cuid())
+  guestId   String
+  guest     Guest             @relation(fields: [guestId], references: [id])
+  status    ReservationStatus @default(PENDING)
+  checkIn   DateTime
+  checkOut  DateTime
+  notes     String?
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("src/app/api/reservations/route.ts"),
+            "export async function GET() { return Response.json([]); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("src/app/reservations/page.tsx"),
+            "\"use client\";\nexport default function ReservationsPage() { return <div>Reservations</div>; }\n",
+        )
+        .unwrap();
+
+        // Pre-seed a custom detail page to confirm existing files are NEVER overwritten
+        std::fs::create_dir_all(base.join("src/app/reservations/[id]")).unwrap();
+        std::fs::write(
+            base.join("src/app/reservations/[id]/page.tsx"),
+            "// CUSTOM DETAIL PAGE PRESERVED\nexport default function CustomDetail() { return <div />; }\n",
+        )
+        .unwrap();
+
+        let meta = detect_project_meta_and_profile(&base);
+        ensure_complete_service_pages_and_shell(&base, &meta);
+
+        let api_item = std::fs::read_to_string(base.join("src/app/api/reservations/[id]/route.ts"))
+            .expect("Missing /api/reservations/[id]/route.ts");
+        let edit_page = std::fs::read_to_string(base.join("src/app/reservations/[id]/edit/page.tsx"))
+            .expect("Missing /reservations/[id]/edit/page.tsx");
+        let detail_page = std::fs::read_to_string(base.join("src/app/reservations/[id]/page.tsx")).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(api_item.contains("export async function GET(") && api_item.contains("export async function PATCH("));
+        assert!(api_item.contains("export const PUT = PATCH;") && api_item.contains("export async function DELETE("));
+        assert!(api_item.contains("prisma.reservation.update("));
+        assert!(edit_page.contains("method: 'PATCH'"));
+        assert!(edit_page.contains("fetch(`/api/reservations/${id}`"));
+        assert!(edit_page.contains("fetch('/api/guests')"));
+        assert!(detail_page.contains("CUSTOM DETAIL PAGE PRESERVED"), "Existing [id]/page.tsx must not be overwritten");
+    }
+
+    #[test]
+    fn test_enterprise_seven_generic_sanitizer_fixes() {
+        let meta_json = serde_json::json!({});
+
+        // 1. Auto-export component *Props interface
+        let billing_src = r#""use client";
+interface BillingLedgerProps { invoices?: any[]; }
+export default function BillingLedger({ invoices = [] }: BillingLedgerProps) { return null; }
+"#;
+        let billing_out = post_process_generated_file("src/components/invoices/BillingLedger.tsx", billing_src, &meta_json, true);
+        assert!(billing_out.contains("export interface BillingLedgerProps"), "Must export *Props:\n{}", billing_out);
+
+        // 2. Client-file prisma.<del>.findMany -> fetch('/api/<plural>')
+        let inv_page = r#""use client";
+import { useQuery } from '@tanstack/react-query';
+const fetchInvoices = async () => {
+  const invoices = await prisma.invoice.findMany({ include: { guest: true } });
+  return invoices;
+};
+export default function InvoicesPage() {
+  const { data } = useQuery({ queryKey: ['invoices'], queryFn: fetchInvoices });
+  return <div>{data?.length}</div>;
+}
+"#;
+        let inv_out = post_process_generated_file("src/app/invoices/page.tsx", inv_page, &meta_json, true);
+        assert!(!inv_out.contains("prisma.invoice"), "Client prisma call must rewrite:\n{}", inv_out);
+        assert!(inv_out.contains("fetch('/api/invoices')"), "Client prisma must fetch /api/invoices:\n{}", inv_out);
+
+        // 3. Undeclared queryFn: <ident> + handle*({}) empty object call
+        let rooms_page = r#""use client";
+import { useQuery } from '@tanstack/react-query';
+export default function RoomsPage() {
+  const roomsQuery = useQuery({ queryKey: ['rooms'], queryFn: getRooms });
+  const handleRoomFormSubmit = (r: { id: string }) => {};
+  return <button onClick={() => handleRoomFormSubmit({})}>Add</button>;
+}
+"#;
+        let rooms_out = post_process_generated_file("src/app/rooms/page.tsx", rooms_page, &meta_json, true);
+        assert!(!rooms_out.contains("queryFn: getRooms"), "Undeclared queryFn must be replaced:\n{}", rooms_out);
+        assert!(rooms_out.contains("fetch('/api/rooms')"), "Inferred slug /api/rooms expected:\n{}", rooms_out);
+        assert!(rooms_out.contains("handleRoomFormSubmit({} as any)"), "Empty obj arg must cast as any:\n{}", rooms_out);
+
+        // 4. lucide-react <LucideIcon icon={ZapOn} /> + Recharts default import
+        let ota_src = r#""use client";
+import LucideIcon, { ZapOff, ZapOn } from 'lucide-react';
+export function OtaSyncHub({ on }: { on?: boolean }) {
+  return on ? <LucideIcon icon={ZapOn} /> : <LucideIcon icon={ZapOff} />;
+}
+"#;
+        let ota_out = post_process_generated_file("src/components/ota/OtaSyncHub.tsx", ota_src, &meta_json, true);
+        assert!(ota_out.contains("import { ZapOff, Zap } from 'lucide-react';"), "Lucide import must fix ZapOn & default:\n{}", ota_out);
+        assert!(ota_out.contains("<Zap ") && !ota_out.contains("<LucideIcon") && ota_out.contains("<ZapOff />"), "Must unwrap LucideIcon:\n{}", ota_out);
+
+        let kpi_src = r#""use client";
+import Recharts, { ResponsiveContainer, LineChart, Line } from 'recharts';
+export function KpiChart() { return <ResponsiveContainer><LineChart data={[]}><Line dataKey="v" /></LineChart></ResponsiveContainer>; }
+"#;
+        let kpi_out = post_process_generated_file("src/components/dashboard/KpiOverview.tsx", kpi_src, &meta_json, true);
+        assert!(kpi_out.contains("import { ResponsiveContainer, LineChart, Line } from 'recharts';"), "Must drop unused Recharts default:\n{}", kpi_out);
+
+        // 5. Missing const router = useRouter()
+        let tl_src = r#""use client";
+import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+const Timeline = ({ reservations = [] }: any) => {
+  const [q, setQ] = useState('');
+  return <button onClick={() => router.push('/reservations/new')}>{q}</button>;
+};
+export default Timeline;
+"#;
+        let tl_out = post_process_generated_file("src/components/reservations/Timeline.tsx", tl_src, &meta_json, true);
+        assert!(tl_out.contains("const router = useRouter();"), "Must inject router = useRouter():\n{}", tl_out);
+
+        // 6. Controlled form useState<Model>({ field: init || '' }) -> useState<any>({ ... })
+        let inv_form = r#""use client";
+import { Room } from '@/types';
+import { useState } from 'react';
+export function InventoryForm({ initialData }: any) {
+  const [formData, setFormData] = useState<Room>({
+    floor: initialData?.floor || '',
+    number: initialData?.number || '',
+  });
+  return <div>{formData.floor}</div>;
+}
+"#;
+        let inv_form_out = post_process_generated_file("src/components/rooms/InventoryForm.tsx", inv_form, &meta_json, true);
+        assert!(inv_form_out.contains("useState<any>({"), "Must widen strict model form state:\n{}", inv_form_out);
+
+        // 7a. Navbar user?: User -> user?: any
+        let nav_src = r#""use client";
+import { User } from '@/types';
+type NavbarProps = { user?: User | null; };
+export function Navbar({ user }: NavbarProps) { return <nav>{user?.name}</nav>; }
+"#;
+        let nav_out = post_process_generated_file("src/components/Navbar.tsx", nav_src, &meta_json, true);
+        assert!(nav_out.contains("user?: any"), "Navbar user prop must widen to any:\n{}", nav_out);
+
+        // 7b. ensure_complete_service_pages_and_shell upgrades user-gated Navbar & keeps light surface contrast
+        let base = std::env::temp_dir().join(format!("axiom-nav-upgrade-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("src/app/dashboard")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/reservations")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/rooms")).unwrap();
+        std::fs::create_dir_all(base.join("src/components")).unwrap();
+        std::fs::write(base.join("package.json"), r#"{"name":"staypulse","version":"0.1.0"}"#).unwrap();
+        std::fs::write(
+            base.join("src/components/Navbar.tsx"),
+            r#""use client";
+import Link from 'next/link';
+export default function Navbar({ user = null }: any) {
+  return <header className="bg-white"><nav>{user ? (<><Link href="/dashboard">Dashboard</Link><Link href="/reservations">Reservations</Link><Link href="/rooms">Rooms</Link></>) : (<Link href="/login">Sign In</Link>)}</nav></header>;
+}
+"#,
+        )
+        .unwrap();
+        let proj_meta = detect_project_meta_and_profile(&base);
+        ensure_complete_service_pages_and_shell(&base, &proj_meta);
+        let upgraded_nav = std::fs::read_to_string(base.join("src/components/Navbar.tsx")).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(!upgraded_nav.contains("{user ?"), "User-gated Navbar must be upgraded to always-visible links:\n{}", upgraded_nav);
+        assert!(upgraded_nav.contains("if (pathname?.startsWith('/dashboard')) return null;"), "Upgraded Navbar must hide on /dashboard:\n{}", upgraded_nav);
+    }
+
+    #[test]
+    fn test_expo_segment_detection_form_control_select_change_and_ui_casing() {
+        // Expo/RN detection must be segment-aware (ExportButton.tsx is NOT an Expo file)
+        assert!(!path_targets_react_native("src/components/rooms/ExportButton.tsx"));
+        assert!(!path_targets_react_native("src/lib/exports.ts"));
+        assert!(path_targets_react_native("apps/expo/app/index.tsx"));
+        assert!(path_targets_react_native("packages/react-native-ui/Button.tsx"));
+
+        let meta_json = serde_json::json!({});
+        let export_src = r#""use client";
+import { Download } from 'lucide-react';
+export function ExportButton() { return <button><Download /></button>; }
+"#;
+        let export_out = post_process_generated_file("src/components/rooms/ExportButton.tsx", export_src, &meta_json, true);
+        assert!(export_out.contains("from 'lucide-react'") && !export_out.contains("lucide-react-native"), "Web ExportButton must keep lucide-react:\n{}", export_out);
+
+        // Undeclared control={control} -> inject useForm()
+        let drawer_src = r#""use client";
+import { FormField } from '@/components/ui/form';
+export const RoomFormDrawer = ({ open }: any) => {
+  return <FormField control={control} name="number" />;
+};
+"#;
+        let drawer_out = post_process_generated_file("src/components/rooms/FormDrawer.tsx", drawer_src, &meta_json, true);
+        assert!(drawer_out.contains("const { control } = useForm();"), "Must declare control:\n{}", drawer_out);
+        assert!(drawer_out.contains("import { useForm } from 'react-hook-form';"), "Must import useForm:\n{}", drawer_out);
+
+        // Form state typed as full Model without `id`, and select handler union widening
+        let task_src = r#""use client";
+import { HousekeepingTask } from '@/types';
+import { useState } from 'react';
+export function TaskForm() {
+  const [formData, setFormData] = useState<HousekeepingTask>({
+    title: '',
+    assignedTo: null,
+  });
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    setFormData({ ...formData, [e.target.name]: e.target.value });
+  };
+  return <select name="status" onChange={handleChange}><option>a</option></select>;
+}
+"#;
+        let task_out = post_process_generated_file("src/components/housekeeping/TaskForm.tsx", task_src, &meta_json, true);
+        assert!(task_out.contains("useState<any>({"), "Form state without id must widen:\n{}", task_out);
+        assert!(task_out.contains("HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement"), "Select handler must widen:\n{}", task_out);
+
+        // Typed state that already includes `id` and has no string fallback stays strict
+        let strict_src = r#""use client";
+import { useState } from 'react';
+import { Room } from '@/types';
+export function RoomView() { const [room, setRoom] = useState<Room>({ id: '1', number: 101 }); return <div>{room.number}</div>; }
+"#;
+        let strict_out = post_process_generated_file("src/components/rooms/RoomView.tsx", strict_src, &meta_json, true);
+        assert!(strict_out.contains("useState<Room>({"), "Non-form strict state must stay typed:\n{}", strict_out);
+
+        // UI import casing reconciliation
+        let base = std::env::temp_dir().join(format!("axiom-ui-casing-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("src/components/ui")).unwrap();
+        std::fs::create_dir_all(base.join("src/components/invoices")).unwrap();
+        std::fs::write(base.join("src/components/ui/table.tsx"), "export const Table = () => null;\n").unwrap();
+        std::fs::write(
+            base.join("src/components/invoices/Table.tsx"),
+            "import { Table } from '@/components/ui/Table';\nexport const InvoiceTable = () => <Table />;\n",
+        )
+        .unwrap();
+        reconcile_ui_import_casing(&base);
+        let inv = std::fs::read_to_string(base.join("src/components/invoices/Table.tsx")).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(inv.contains("from '@/components/ui/table'"), "UI import casing must match disk:\n{}", inv);
+    }
+
+    #[test]
+    fn test_nested_dashboard_subroutes_discovered_as_domain_routes() {
+        let base = std::env::temp_dir().join(format!("axiom-nested-dash-routes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("src/app/dashboard/financialOverview")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/dashboard/votingSystem")).unwrap();
+        std::fs::write(base.join("src/app/dashboard/page.tsx"), "export default function D() { return null; }\n").unwrap();
+        std::fs::write(base.join("src/app/dashboard/financialOverview/page.tsx"), "export default function F() { return null; }\n").unwrap();
+        std::fs::write(base.join("src/app/dashboard/votingSystem/page.tsx"), "export default function V() { return null; }\n").unwrap();
+
+        let meta = detect_project_meta_and_profile(&base);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(
+            meta.domain_routes.iter().any(|(r, l)| r == "/dashboard/financialOverview" && l == "Financial Overview"),
+            "Must discover nested financialOverview route: {:?}",
+            meta.domain_routes
+        );
+        assert!(
+            meta.domain_routes.iter().any(|(r, l)| r == "/dashboard/votingSystem" && l == "Voting System"),
+            "Must discover nested votingSystem route: {:?}",
+            meta.domain_routes
+        );
+    }
+}
+
+fn rewrite_legacy_positional_use_query(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len() + 64);
+    let mut cursor = 0usize;
+
+    while cursor < bytes.len() {
+        let Some(rel) = src[cursor..].find("useQuery") else {
+            out.push_str(&src[cursor..]);
+            break;
+        };
+        let pos = cursor + rel;
+        let word_before_ok = pos == 0
+            || !(bytes[pos - 1].is_ascii_alphanumeric()
+                || bytes[pos - 1] == b'_'
+                || bytes[pos - 1] == b'$');
+        if !word_before_ok {
+            out.push_str(&src[cursor..pos + 8]);
+            cursor = pos + 8;
+            continue;
+        }
+        let mut p = pos + 8;
+        while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if p >= bytes.len() || bytes[p] != b'(' {
+            out.push_str(&src[cursor..pos + 8]);
+            cursor = pos + 8;
+            continue;
+        }
+
+        let open_paren = p;
+        let mut i = open_paren + 1;
+        let mut paren_depth = 1usize;
+        let mut bracket_depth = 0usize;
+        let mut brace_depth = 0usize;
+        let mut quote: Option<u8> = None;
+        let mut escape = false;
+        let mut commas: Vec<usize> = Vec::new();
+        let mut close_paren: Option<usize> = None;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if escape {
+                    escape = false;
+                } else if b == b'\\' {
+                    escape = true;
+                } else if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'\'' || b == b'"' || b == b'`' {
+                quote = Some(b);
+                i += 1;
+                continue;
+            }
+            match b {
+                b'(' => paren_depth += 1,
+                b')' => {
+                    paren_depth = paren_depth.saturating_sub(1);
+                    if paren_depth == 0 {
+                        close_paren = Some(i);
+                        break;
+                    }
+                }
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                b'{' => brace_depth += 1,
+                b'}' => brace_depth = brace_depth.saturating_sub(1),
+                b',' if paren_depth == 1 && bracket_depth == 0 && brace_depth == 0 => {
+                    commas.push(i);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+
+        let Some(end_paren) = close_paren else {
+            out.push_str(&src[cursor..pos + 8]);
+            cursor = pos + 8;
+            continue;
+        };
+
+        let mut args: Vec<&str> = Vec::new();
+        let mut seg_start = open_paren + 1;
+        for c in commas {
+            args.push(src[seg_start..c].trim());
+            seg_start = c + 1;
+        }
+        let tail = src[seg_start..end_paren].trim();
+        if !tail.is_empty() || !args.is_empty() {
+            if !tail.is_empty() {
+                args.push(tail);
+            }
+        }
+
+        if (args.len() == 2 || args.len() == 3) && args[0].starts_with('[') {
+            out.push_str(&src[cursor..pos]);
+            let mut replacement = format!("useQuery({{ queryKey: {}, queryFn: {}", args[0], args[1]);
+            if args.len() == 3 && args[2].starts_with('{') && args[2].ends_with('}') {
+                let inner = args[2][1..args[2].len() - 1].trim();
+                if !inner.is_empty() {
+                    replacement.push_str(", ");
+                    replacement.push_str(inner);
+                }
+            }
+            replacement.push_str(" })");
+            out.push_str(&replacement);
+            cursor = end_paren + 1;
+        } else {
+            out.push_str(&src[cursor..end_paren + 1]);
+            cursor = end_paren + 1;
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod v2_guard_tests {
+    use super::*;
+
+    fn mk_temp_proj(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "axiom_v2_test_{}_{}",
+            tag,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(dir.join("prisma"));
+        let _ = std::fs::create_dir_all(dir.join("src/app/dashboard/socialFeed"));
+        let _ = std::fs::create_dir_all(dir.join("src/app/dashboard/issueTracking"));
+        let _ = std::fs::create_dir_all(dir.join("src/components"));
+        dir
+    }
+
+    #[test]
+    fn test_extract_prisma_role_enum_from_schema() {
+        let schema = r#"
+enum Role {
+  RESIDENT // resident access
+  ADMIN
+  MANAGER
+}
+enum Status {
+  OPEN
+  CLOSED
+}
+"#;
+        let roles = extract_prisma_role_enum_from_schema(schema);
+        assert_eq!(roles, vec!["RESIDENT", "ADMIN", "MANAGER"]);
+    }
+
+    #[test]
+    fn test_intent_driven_non_saas_community_shells_have_no_pricing_and_have_role_switcher() {
+        let dir = mk_temp_proj("community_shell");
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"communitypulse-resident-portal","description":"Housing community portal for residents, building board, and property manager"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("prisma/schema.prisma"),
+            "enum Role {\n  RESIDENT\n  ADMIN\n  MANAGER\n}\nmodel User {\n  id String @id\n  role Role @default(RESIDENT)\n}\nmodel Issue {\n  id String @id\n  title String\n  reportedById String\n  reportedBy User @relation(fields: [reportedById], references: [id])\n}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/app/dashboard/socialFeed/page.tsx"), "export default function P() { return <div />; }").unwrap();
+        std::fs::write(dir.join("src/app/dashboard/issueTracking/page.tsx"), "export default function I() { return <div />; }").unwrap();
+
+        let meta = detect_project_meta_and_profile(&dir);
+        assert!(!meta.include_pricing, "Community portal must not infer SaaS pricing");
+        assert!(!meta.include_blog, "Community portal without blog/articles must not force /blog");
+        assert_eq!(meta.roles, vec!["RESIDENT", "ADMIN", "MANAGER"]);
+
+        let nav_links = vec![
+            ("/dashboard".to_string(), "Dashboard".to_string()),
+            ("/dashboard/socialFeed".to_string(), "Social Feed".to_string()),
+        ];
+        let home = build_industry_homepage_tsx(&meta);
+        let navbar = build_industry_navbar_tsx(&dir, &meta, &nav_links);
+        let account = build_account_page_tsx(&meta);
+        let layout = build_industry_workspace_layout_tsx(&dir, &meta);
+        let footer = build_industry_footer_tsx(&meta);
+        let about = build_about_page_tsx(&meta);
+
+        for (label, code) in [
+            ("home", &home),
+            ("navbar", &navbar),
+            ("account", &account),
+            ("layout", &layout),
+            ("footer", &footer),
+            ("about", &about),
+        ] {
+            assert!(!code.contains("/pricing"), "{} should not contain /pricing", label);
+            assert!(!code.contains("useUserTier"), "{} should not import useUserTier", label);
+            assert!(!code.contains("Starter Plan"), "{} should not contain Starter Plan", label);
+        }
+        assert!(navbar.contains("overflow-hidden"), "Navbar nav should prevent link overflow");
+        assert!(layout.contains("WORKSPACE_ROLES"), "DashboardLayout should include schema Role Switcher");
+        assert!(account.contains("WORKSPACE_ROLES"), "AccountPage should include schema Role Switcher");
+        assert!(layout.contains("function NavIcon"), "DashboardLayout must emit valid TS `function NavIcon`");
+
+        for (file_label, code) in [
+            ("src/app/page.tsx", &home),
+            ("src/components/Navbar.tsx", &navbar),
+            ("src/app/account/page.tsx", &account),
+            ("src/app/dashboard/layout.tsx", &layout),
+            ("src/components/Footer.tsx", &footer),
+            ("src/app/about/page.tsx", &about),
+        ] {
+            let tree = crate::ast_engine::parse_source(file_label, code)
+                .unwrap_or_else(|| panic!("Failed to AST-parse {}", file_label));
+            assert!(
+                !tree.root_node().has_error(),
+                "Generated shell template {} has TypeScript/TSX syntax errors:\n{}",
+                file_label,
+                code
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_intent_driven_saas_pricing_enabled() {
+        let dir = mk_temp_proj("saas_pricing");
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"pulseledger-saas","description":"B2B SaaS platform with Stripe subscription pricing plans"}"#,
+        )
+        .unwrap();
+        // Without persisted .axiom/service_intent.json or existing pricing/blog routes,
+        // hardcoded keyword matching must NOT silently turn pricing/blog on.
+        let meta_without_intent = detect_project_meta_and_profile(&dir);
+        assert!(
+            !meta_without_intent.include_pricing && !meta_without_intent.include_blog,
+            "Without LLM service_intent.json or existing route, keywords alone must not force pricing/blog"
+        );
+
+        std::fs::create_dir_all(dir.join(".axiom")).unwrap();
+        std::fs::write(
+            dir.join(".axiom/service_intent.json"),
+            r#"{"includePricing":true,"pricingRationale":"Multi-tenant commercial SaaS","includeBlog":false,"blogRationale":"Operational tool","decidedBy":"llm"}"#,
+        )
+        .unwrap();
+        let meta = detect_project_meta_and_profile(&dir);
+        assert!(meta.include_pricing, "Persisted LLM service_intent.json with includePricing=true must enable pricing");
+        assert!(!meta.include_blog, "Persisted LLM service_intent.json with includeBlog=false must disable blog");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_post_process_preserves_custom_tailwind_classes_without_hardcoded_contrast_mutation() {
+        let src = r#""use client";
+import React from 'react';
+export default function SocialFeed() {
+  return (
+    <div className="bg-surface text-foreground">
+      <div className="w-full max-w-3xl bg-white shadow-md rounded-lg">
+        <h2>Resident Forum</h2>
+      </div>
+      <input type="text" className="w-full border rounded px-3 py-2" />
+    </div>
+  );
+}
+"#;
+        let out = post_process_generated_file("src/app/dashboard/socialFeed/page.tsx", src, &serde_json::json!({}), true);
+        assert!(out.contains("className=\"w-full max-w-3xl bg-white shadow-md rounded-lg\""), "Post-processor must not hardcode text-slate-900: {}", out);
+        assert!(out.contains("className=\"w-full border rounded px-3 py-2\""), "Post-processor must not hardcode bg-white/text-slate-900 on inputs: {}", out);
+    }
+
+    #[test]
+    fn test_post_process_rewrites_linechart_containing_bar_to_barchart() {
+        let src = r##""use client";
+import React from 'react';
+import { ResponsiveContainer, LineChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
+
+export default function DashboardPage() {
+  return (
+    <div className="h-72 w-full">
+      <ResponsiveContainer width="100%" height="100%">
+        <LineChart data={[{ name: 'A', total: 5 }]}>
+          <XAxis dataKey="name" />
+          <YAxis />
+          <Tooltip />
+          <Bar dataKey="total" fill="#10b981" />
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+"##;
+        let meta = serde_json::json!({});
+        let out = post_process_generated_file("src/app/dashboard/page.tsx", src, &meta, true);
+        assert!(out.contains("<BarChart data="), "LineChart with <Bar> must become <BarChart>: {}", out);
+        assert!(!out.contains("<LineChart"), "LineChart tag must be replaced");
+        assert!(out.contains("BarChart"), "BarChart must be imported from recharts");
+    }
+
+    #[test]
+    fn test_reconcile_server_prisma_create_fks_relaxes_required_user_fk() {
+        let dir = mk_temp_proj("user_fk");
+        std::fs::write(
+            dir.join("prisma/schema.prisma"),
+            r#"
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  issues Issue[]
+}
+model Issue {
+  id String @id @default(cuid())
+  title String
+  description String
+  reportedById String
+  reportedBy User @relation(fields: [reportedById], references: [id])
+}
+"#,
+        )
+        .unwrap();
+        let route_src = r#"
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { prisma } from '@/lib/prisma';
+
+const issueSchema = z.object({
+  title: z.string().min(1),
+  description: z.string().min(1),
+  reportedById: z.string().min(1),
+});
+
+export async function POST(request: Request) {
+  const validatedBody = issueSchema.parse(await request.json());
+  if (!validatedBody.reportedById) {
+    throw new Error('reportedById is required');
+  }
+  const reportedByUser = await prisma.user.findFirst({ where: { id: validatedBody.reportedById } });
+  if (!reportedByUser) throw new Error('User not found');
+  const created = await prisma.issue.create({
+    data: {
+      title: validatedBody.title,
+      description: validatedBody.description,
+      reportedById: validatedBody.reportedById,
+    },
+  });
+  return NextResponse.json(created, { status: 201 });
+}
+"#;
+        let out = reconcile_server_prisma_create_fks(&dir, "src/app/api/issues/route.ts", route_src);
+        assert!(out.contains("reportedById: z.string().min(1).optional()"), "Zod user FK must be optional: {}", out);
+        assert!(!out.contains("throw new Error('reportedById is required')"), "Strict missing FK throw should be removed");
+        assert!(out.contains("await prisma.user.findFirst({ select: { id: true } })"), "create data FK should fallback to seeded user");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reconcile_client_prisma_jsx_title_only_model() {
+        let dir = mk_temp_proj("jsx_title");
+        std::fs::write(
+            dir.join("prisma/schema.prisma"),
+            r#"
+model User {
+  id String @id
+  name String
+}
+model Project {
+  id String @id
+  title String
+}
+"#,
+        )
+        .unwrap();
+        let ui_src = r#""use client";
+import React from 'react';
+export default function ProjectsPage({ projects, user }: any) {
+  return (
+    <div>
+      <span>{user.name}</span>
+      <ul>{projects.map((project: any) => <li key={project.id}>{project.name}</li>)}</ul>
+    </div>
+  );
+}
+"#;
+        let out = reconcile_client_prisma_jsx_rendering(&dir, "src/app/dashboard/projectManagement/page.tsx", ui_src);
+        assert!(out.contains("<span>{user.name}</span>"), "User model has name so user.name stays untouched");
+        assert!(
+            out.contains("(project as any)?.title ?? (project as any)?.name"),
+            "Title-only Project model should fallback from .name to .title: {}",
+            out
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_prisma_schema_strips_inline_enum_and_float_decimal() {
+        let schema = r#"
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+generator client {
+  provider = "prisma-client-js"
+}
+model FinancialTransaction {
+  id     String @id @default(cuid())
+  amount Float  @db.Decimal(10,2)
+  type   String @enum(["INCOME", "EXPENSE"])
+}
+"#;
+        let meta = serde_json::json!({});
+        let out = post_process_generated_file("prisma/schema.prisma", schema, &meta, false);
+        assert!(!out.contains("@enum("), "Hallucinated @enum(...) must be stripped: {}", out);
+        assert!(!out.contains("@db.Decimal("), "Incompatible Float @db.Decimal(...) must be stripped: {}", out);
+        assert!(out.contains("amount Float") && out.contains("type   String"), "Valid column types preserved: {}", out);
+    }
+
+    #[test]
+    fn test_ui_barrel_attaches_select_option_from_destructuring() {
+        let dir = mk_temp_proj("select_option");
+        std::fs::write(
+            dir.join("src/components/ui.tsx"),
+            "\"use client\";\nimport React from 'react';\nexport const Select = ({ children, ...props }: any) => <select {...props}>{children}</select>;\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("src/app/dashboard/projectManagement")).unwrap();
+        std::fs::write(
+            dir.join("src/app/dashboard/projectManagement/page.tsx"),
+            "\"use client\";\nimport React from 'react';\nimport { Select } from '@/components/ui';\nconst { Option } = Select;\nexport default function P() { return <Select><Option value=\"1\">One</Option></Select>; }\n",
+        )
+        .unwrap();
+        ensure_ui_primitives_reconciled(&dir);
+        let ui_out = std::fs::read_to_string(dir.join("src/components/ui.tsx")).unwrap();
+        assert!(ui_out.contains("Record<string, any>"), "Select type must allow .Option access: {}", ui_out);
+        assert!(ui_out.contains("SelectOption") || ui_out.contains("Option"), "Option subcomponent must be exported: {}", ui_out);
+        assert!(ui_out.contains("(Select as any).Option ="), "Runtime Select.Option property must be attached: {}", ui_out);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_bare_recharts_barchart_autowrapped_in_responsive_container() {
+        let src = r##""use client";
+import React from 'react';
+import { BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
+
+export default function DashboardPage() {
+  return (
+    <BarChart width={300} height={200} data={[{ name: 'A', v: 1 }]}>
+      <XAxis dataKey="name" />
+      <YAxis />
+      <Tooltip />
+      <Bar dataKey="v" fill="#10b981" />
+    </BarChart>
+  );
+}
+"##;
+        let meta = serde_json::json!({});
+        let out = post_process_generated_file("src/app/dashboard/page.tsx", src, &meta, true);
+        assert!(out.contains("ResponsiveContainer"), "ResponsiveContainer import & wrapper must be added: {}", out);
+        assert!(out.contains("<ResponsiveContainer width=\"100%\" height=\"100%\">"), "Wrapper missing: {}", out);
+        assert!(!out.contains("width={300}") && !out.contains("height={200}"), "Fixed dims on inner chart must be stripped: {}", out);
+    }
+
+    #[test]
+    fn test_dashboard_layout_upgraded_when_missing_roles_or_domain_routes() {
+        let dir = mk_temp_proj("dash_upgrade");
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"communitypulse-resident-portal","description":"Housing community resident portal"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("prisma/schema.prisma"),
+            "enum Role {\n  RESIDENT\n  ADMIN\n  MANAGER\n}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/app/dashboard/page.tsx"), "export default function D() { return <div/>; }").unwrap();
+        std::fs::write(dir.join("src/app/dashboard/socialFeed/page.tsx"), "export default function S() { return <div/>; }").unwrap();
+        std::fs::write(dir.join("src/app/dashboard/issueTracking/page.tsx"), "export default function I() { return <div/>; }").unwrap();
+        // AI-truncated DashboardLayout >60 lines with <header and /dashboard and /account, but missing MANAGER and domain links
+        let mut truncated_layout = String::from("\"use client\";\nimport Link from 'next/link';\nconst ROLES = ['RESIDENT', 'ADMIN'];\nexport default function DashboardLayout({ children }: any) {\n  return <div><header><Link href=\"/dashboard\">Dashboard</Link><Link href=\"/account\">Account</Link></header>\n");
+        for _ in 0..65 {
+            truncated_layout.push_str("  {/* padding line */}\n");
+        }
+        truncated_layout.push_str("  {children}</div>;\n}\n");
+        std::fs::write(dir.join("src/app/dashboard/layout.tsx"), &truncated_layout).unwrap();
+
+        let meta = detect_project_meta_and_profile(&dir);
+        ensure_complete_service_pages_and_shell(&dir, &meta);
+        let upgraded = std::fs::read_to_string(dir.join("src/app/dashboard/layout.tsx")).unwrap();
+        assert!(upgraded.contains("MANAGER"), "Truncated DashboardLayout missing schema role MANAGER must be upgraded: {}", upgraded);
+        assert!(upgraded.contains("/dashboard/socialFeed"), "Upgraded DashboardLayout must include domain routes: {}", upgraded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reconcile_prisma_nonunique_upsert_rewrites_undeclared_compound_key() {
+        let dir = mk_temp_proj("upsert_fallback");
+        std::fs::write(
+            dir.join("prisma/schema.prisma"),
+            r#"
+model Vote {
+  id      String @id @default(cuid())
+  option  String
+  count   Int    @default(0)
+  issueId String?
+}
+model PollVote {
+  id     String @id @default(cuid())
+  pollId String
+  userId String
+  @@unique([pollId, userId])
+}
+"#,
+        )
+        .unwrap();
+        let bad_route = r#"
+import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+
+export async function POST(req: Request) {
+  const { issueId, option } = await req.json();
+  const vote = await prisma.vote.upsert({
+    create: { option, count: 1, issue: { connect: { id: issueId } } },
+    update: { count: { increment: 1 } },
+    where: { issueId_option: { issueId, option } },
+  });
+  return NextResponse.json(vote);
+}
+"#;
+        let out_bad = reconcile_prisma_nonunique_upsert(&dir, "src/app/api/votes/route.ts", bad_route);
+        assert!(!out_bad.contains("issueId_option"), "Undeclared compound key must be rewritten: {}", out_bad);
+        assert!(out_bad.contains("prisma.vote.findFirst"), "Must lookup existing via findFirst: {}", out_bad);
+        assert!(out_bad.contains("prisma.vote.update") && out_bad.contains("prisma.vote.create"), "Must update or create: {}", out_bad);
+
+        let good_route = r#"
+import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+
+export async function POST(req: Request) {
+  const { pollId, userId } = await req.json();
+  const pv = await prisma.pollVote.upsert({
+    create: { pollId, userId },
+    update: {},
+    where: { pollId_userId: { pollId, userId } },
+  });
+  return NextResponse.json(pv);
+}
+"#;
+        let out_good = reconcile_prisma_nonunique_upsert(&dir, "src/app/api/pollvotes/route.ts", good_route);
+        assert!(out_good.contains("pollId_userId"), "Declared @@unique compound upsert must be preserved: {}", out_good);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_jsx_missing_equals_attribute_repaired() {
+        let broken = r#""use client";
+import React from 'react';
+export default function DashboardPage() {
+  return (
+    <div>
+      <KPI title="Total" value="1" />
+      <KPI title"In Progress Issues" value="2" />
+    </div>
+  );
+}
+"#;
+        let meta = serde_json::json!({});
+        let fixed = post_process_generated_file("src/app/dashboard/page.tsx", broken, &meta, true);
+        assert!(
+            fixed.contains(r#"<KPI title="In Progress Issues" value="2" />"#),
+            "Missing = in JSX prop must be repaired: {}",
+            fixed
+        );
+        let tree = crate::ast_engine::parse_source("src/app/dashboard/page.tsx", &fixed).unwrap();
+        assert!(!tree.root_node().has_error(), "Repaired JSX must parse cleanly");
+    }
+
+    #[test]
+    fn test_lib_prisma_singleton_repaired_for_dual_exports() {
+        let broken_prisma = r#"import { PrismaClient } from "@prisma/client";
+
+const globalForPrisma = globalThis as unknown as { prisma: PrismaClient | undefined };
+
+globalForPrisma.prisma ??= new PrismaClient();
+if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
+
+export default globalForPrisma.prisma;
+"#;
+        let meta = serde_json::json!({});
+        let fixed = post_process_generated_file("src/lib/prisma.ts", broken_prisma, &meta, true);
+        assert!(fixed.contains("export const prisma ="), "Named export must exist: {}", fixed);
+        assert!(fixed.contains("export default prisma;"), "Default export must exist: {}", fixed);
+        assert!(!fixed.contains("= prisma;\n\nexport default globalForPrisma"), "Broken prisma ref must be cleaned");
+    }
+
+    #[test]
+    fn test_recharts_tag_and_usesession_destructuring_repaired() {
+        let src = r##""use client";
+import React from 'react';
+import { useSession } from 'next-auth/react';
+import { Bar, XAxis, YAxis, Tooltip } from 'recharts';
+
+export default function DashboardPage() {
+  const session = useSession();
+  const role = (session?.user as any)?.role || 'RESIDENT';
+  return (
+    <div>
+      <span>{role}</span>
+      <Recharts width={700} height={250}>
+        <XAxis dataKey="name" />
+        <YAxis />
+        <Tooltip />
+        <Bar dataKey="value" fill="#10b981" />
+      </Recharts>
+    </div>
+  );
+}
+"##;
+        let meta = serde_json::json!({});
+        let out = post_process_generated_file("src/app/dashboard/page.tsx", src, &meta, true);
+        assert!(out.contains("const { data: session } = useSession("), "useSession must be destructured: {}", out);
+        assert!(!out.contains("<Recharts"), "<Recharts> hallucination must be replaced: {}", out);
+        assert!(out.contains("<BarChart"), "Must pick <BarChart> for <Bar> series: {}", out);
+        assert!(out.contains("<ResponsiveContainer width=\"100%\" height=\"100%\">"), "Must wrap in ResponsiveContainer: {}", out);
+    }
+
+    #[test]
+    fn test_reconcile_server_prisma_create_fks_fixes_xor_connect_and_enum_cast() {
+        let dir = mk_temp_proj("xor_enum");
+        std::fs::write(
+            dir.join("prisma/schema.prisma"),
+            r#"
+enum Status {
+  PENDING
+  APPROVED
+}
+model User {
+  id String @id @default(cuid())
+  votes Vote[]
+  projects Project[]
+}
+model Project {
+  id String @id @default(cuid())
+  title String
+  status Status @default(PENDING)
+  userId String?
+  user User? @relation(fields: [userId], references: [id])
+  votes Vote[]
+}
+model Vote {
+  id String @id @default(cuid())
+  option String
+  projectId String?
+  project Project? @relation(fields: [projectId], references: [id])
+  userId String?
+  user User? @relation(fields: [userId], references: [id])
+}
+"#,
+        )
+        .unwrap();
+        let proj_route = r#"
+import { prisma } from '@/lib/prisma';
+export async function POST(validatedBody: any) {
+  const user = await prisma.user.findFirst();
+  const projectData = {
+    title: validatedBody.title,
+    status: validatedBody.status,
+    userId: user?.id,
+  };
+  return prisma.project.create({ data: projectData });
+}
+"#;
+        let out_proj = reconcile_server_prisma_create_fks(&dir, "src/app/api/projects/route.ts", proj_route);
+        assert!(out_proj.contains("(validatedBody.status as any)"), "Enum assignment must be cast as any: {}", out_proj);
+
+        let vote_route = r#"
+import { prisma } from '@/lib/prisma';
+export async function POST(validatedBody: any, userId: string | null) {
+  return prisma.vote.create({
+    data: {
+      option: validatedBody.option,
+      projectId: validatedBody.projectId || undefined,
+      user: { connect: { id: userId } },
+    },
+  });
+}
+"#;
+        let out_vote = reconcile_server_prisma_create_fks(&dir, "src/app/api/votes/route.ts", vote_route);
+        assert!(!out_vote.contains("connect:"), "Mixed scalar FK + connect must be flattened to scalar FK: {}", out_vote);
+        assert!(out_vote.contains("userId: (userId) || undefined"), "Must emit optional scalar userId: {}", out_vote);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_post_process_fixes_empty_comment_jsx_attr_and_zod_parse_missing_prop() {
+        let bad_jsx = r#""use client";
+import React from 'react';
+export default function DashboardPage() {
+  return <BarChart title="Budget" data={/* Fetch and format */} meta={/* optional */} />;
+}
+"#;
+        let fixed_jsx = post_process_generated_file("src/app/dashboard/page.tsx", bad_jsx, &serde_json::json!({}), true);
+        assert!(fixed_jsx.contains("data={[]}"), "Array-like prop with comment-only expression must become []: {}", fixed_jsx);
+        assert!(fixed_jsx.contains("meta={undefined}"), "Non-array prop with comment-only expression must become undefined: {}", fixed_jsx);
+
+        let api_src = r#"import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+const projectCreateSchema = z.object({
+  title: z.string().min(1),
+  budget: z.number().positive(),
+});
+export async function POST(req: NextRequest) {
+  const body = await req.json();
+  const validatedBody = projectCreateSchema.parse(body);
+  const userId = validatedBody.userId || 'fallback';
+  return NextResponse.json({ title: validatedBody.title, userId });
+}
+"#;
+        let fixed_api = post_process_generated_file("src/app/api/projects/route.ts", api_src, &serde_json::json!({}), false);
+        assert!(fixed_api.contains("const validatedBody: any = projectCreateSchema.parse("), "Missing prop access on Zod parse result must widen binding to : any: {}", fixed_api);
+    }
+
+    #[test]
+    fn test_reconcile_all_hooks_duplicate_shared_types_and_dashboard_main_theme_polarity() {
+        let dir = mk_temp_proj("hook_types_and_layout");
+        std::fs::create_dir_all(dir.join("src/types")).unwrap();
+        std::fs::create_dir_all(dir.join("src/hooks")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/dashboard")).unwrap();
+        std::fs::write(
+            dir.join("src/types/index.ts"),
+            "export interface Notification {\n  id: string;\n  message: string;\n  createdAt: string;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/hooks/useNotifications.ts"),
+            "\"use client\";\nimport { useState } from 'react';\nexport type Notification = {\n  id?: any;\n  message?: string;\n  [key: string]: any;\n};\nexport function useNotifications() {\n  const [data] = useState<Notification[]>([]);\n  return { data };\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/globals.css"),
+            ":root {\n  --background: 248 250 252;\n  --foreground: 15 23 42;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"communitypulse-resident-portal","description":"Housing community portal ledger"}"#,
+        )
+        .unwrap();
+
+        reconcile_all_hooks_duplicate_shared_types(&dir);
+        let hook_out = std::fs::read_to_string(dir.join("src/hooks/useNotifications.ts")).unwrap();
+        assert!(
+            hook_out.contains("import type { Notification } from '@/types';")
+                && hook_out.contains("export type { Notification };")
+                && !hook_out.contains("id?: any;"),
+            "Duplicate Notification type in hook must be replaced with canonical import/re-export: {}",
+            hook_out
+        );
+
+        let meta = detect_project_meta_and_profile(&dir);
+        let layout_src = build_industry_workspace_layout_tsx(&dir, &meta);
+        assert!(
+            layout_src.contains("<main className=\"flex-1 min-w-0 w-full p-4 sm:p-6 lg:p-8 bg-background text-foreground\">"),
+            "DashboardLayout <main> must apply theme bg-background text-foreground when globals.css defines theme tokens: {}",
+            layout_src
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 

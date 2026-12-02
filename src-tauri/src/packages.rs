@@ -675,6 +675,118 @@ pub fn get_relevant_packages_db_summary(
     format_relevant_packages_db_summary(&packages_db, &pkg_json_deps, context_text)
 }
 
+fn expo_safe_package_version(pkg_name: &str, packages_db: &[PackageMeta]) -> String {
+    // Explicit React 18 / Expo SDK 52 compatible pins for common pure-JS state/utility libraries
+    match pkg_name {
+        "zustand" => return "^4.5.5".to_string(),
+        "date-fns" => return "^3.6.0".to_string(),
+        "dayjs" => return "^1.11.13".to_string(),
+        "clsx" => return "^2.1.1".to_string(),
+        "uuid" => return "^10.0.0".to_string(),
+        "nanoid" => return "^5.0.7".to_string(),
+        "immer" => return "^10.1.1".to_string(),
+        "zod" => return "^3.23.8".to_string(),
+        "lodash" => return "^4.17.21".to_string(),
+        "axios" => return "^1.7.2".to_string(),
+        _ => {}
+    }
+    if let Some(meta) = packages_db.iter().find(|p| p.name == pkg_name && !p.version.is_empty()) {
+        return meta.version.clone();
+    }
+    "*".to_string()
+}
+
+fn collect_safe_expo_external_imports(proj_dir: &std::path::Path) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    let Ok(re_import_from) = regex::Regex::new(
+        r#"(?m)^\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]"#,
+    ) else {
+        return found;
+    };
+    let Ok(re_require) = regex::Regex::new(r#"\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)"#) else {
+        return found;
+    };
+
+    let node_builtins = [
+        "fs", "path", "http", "https", "os", "crypto", "stream", "util", "events", "assert",
+        "dns", "net", "tls", "querystring", "url", "zlib", "buffer", "child_process", "cluster",
+        "dgram", "process", "readline", "vm", "worker_threads",
+    ];
+    let blocked_expo_pkgs = [
+        "react", "react-dom", "react-native", "react-native-web", "expo", "expo-router",
+        "next", "next-auth", "prisma", "@prisma/client", "lucide-react", "react-icons",
+        "tailwindcss", "postcss", "autoprefixer", "express", "fastify", "koa", "electron",
+        "vue", "vue-router", "pinia", "nuxt", "svelte", "@sveltejs/kit", "@angular/core",
+        "@angular/common", "bcrypt", "bcryptjs", "pg", "mysql2", "sqlite3", "better-sqlite3",
+        "puppeteer", "playwright", "sharp", "canvas",
+        "app", "src", "components", "hooks", "store", "stores", "types", "theme",
+        "utils", "lib", "assets", "screens", "services", "context", "contexts", "pages",
+    ];
+    let local_aliases = [
+        "@components", "@hooks", "@utils", "@lib", "@styles", "@services",
+        "@context", "@types", "@pages", "@app", "@assets", "@config", "@store", "@theme",
+    ];
+
+    let mut stack = vec![proj_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !matches!(
+                    name,
+                    "node_modules" | ".expo" | ".expo-e2e-dist" | ".expo-verify" | ".git" | ".next" | "dist" | ".axiom" | "android" | "ios"
+                ) {
+                    stack.push(path);
+                }
+            } else if path.is_file() {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if !matches!(ext, "ts" | "tsx" | "js" | "jsx") {
+                    continue;
+                }
+                let Ok(content) = std::fs::read_to_string(&path) else { continue };
+                let mut consider = |spec: &str| {
+                    let s = spec.trim();
+                    if s.is_empty() || is_local_import_specifier(s) || s.starts_with("node:") {
+                        return;
+                    }
+                    let parts: Vec<&str> = s.split('/').collect();
+                    if parts.is_empty() || local_aliases.contains(&parts[0]) {
+                        return;
+                    }
+                    let pkg = if parts[0].starts_with('@') && parts.len() > 1 {
+                        format!("{}/{}", parts[0], parts[1])
+                    } else {
+                        parts[0].to_string()
+                    };
+                    if !is_valid_npm_package_name(&pkg) {
+                        return;
+                    }
+                    if node_builtins.contains(&pkg.as_str())
+                        || blocked_expo_pkgs.contains(&pkg.as_str())
+                        || crate::sanitizer::is_banned_external_ui_package(&pkg)
+                    {
+                        return;
+                    }
+                    found.insert(pkg);
+                };
+                for cap in re_import_from.captures_iter(&content) {
+                    if let Some(m) = cap.get(1) {
+                        consider(m.as_str());
+                    }
+                }
+                for cap in re_require.captures_iter(&content) {
+                    if let Some(m) = cap.get(1) {
+                        consider(m.as_str());
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
 pub fn repair_package_json_dependencies(proj_dir: &std::path::Path) {
     let pkg_path = proj_dir.join("package.json");
     if !pkg_path.exists() {
@@ -715,6 +827,36 @@ pub fn repair_package_json_dependencies(proj_dir: &std::path::Path) {
                             }
                         }
                     }
+
+                    // Scan Expo source files for imported safe third-party npm packages (e.g. zustand, date-fns, zod)
+                    // that are not part of expo_default_dependencies(), so Metro bundler never fails with HTTP 500
+                    // on missing modules while still strictly blocking Next.js / Node-only / foreign framework packages.
+                    let expo_extra_imports = collect_safe_expo_external_imports(proj_dir);
+                    if !expo_extra_imports.is_empty() {
+                        let packages_db = load_packages_db();
+                        let dev_has: std::collections::HashSet<String> = pkg_obj
+                            .get("devDependencies")
+                            .and_then(|v| v.as_object())
+                            .map(|m| m.keys().cloned().collect())
+                            .unwrap_or_default();
+                        let deps_entry = pkg_obj.entry("dependencies").or_insert_with(|| serde_json::json!({}));
+                        if let Some(deps_obj) = deps_entry.as_object_mut() {
+                            for raw_pkg in expo_extra_imports {
+                                let mapped = packages_db
+                                    .iter()
+                                    .find(|p| p.aliases.contains(&raw_pkg))
+                                    .map(|p| p.name.clone())
+                                    .unwrap_or(raw_pkg);
+                                if deps_obj.contains_key(&mapped) || dev_has.contains(&mapped) {
+                                    continue;
+                                }
+                                let pinned = expo_safe_package_version(&mapped, &packages_db);
+                                deps_obj.insert(mapped, serde_json::json!(pinned));
+                                changed = true;
+                            }
+                        }
+                    }
+
                     if changed {
                         if let Ok(pretty) = serde_json::to_string_pretty(&pkg_json) {
                             let _ = std::fs::write(&pkg_path, format!("{}\n", pretty));
@@ -2763,6 +2905,56 @@ mod prisma_schema_pkg_tests {
             preserved.get("prisma").and_then(|p| p.get("schema")).and_then(|s| s.as_str()),
             Some("./custom/schema.prisma")
         );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_repair_expo_package_json_adds_safe_third_party_imports_and_blocks_web_pkgs() {
+        let base = std::env::temp_dir().join(format!("axiom-expo-pkg-repair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src/store")).unwrap();
+        std::fs::create_dir_all(base.join("app/(tabs)")).unwrap();
+
+        std::fs::write(
+            base.join("package.json"),
+            serde_json::json!({
+                "name": "pulsefit",
+                "version": "1.0.0",
+                "main": "expo-router/entry",
+                "dependencies": {
+                    "expo": "~52.0.0",
+                    "expo-router": "~4.0.9",
+                    "react": "18.3.1"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        std::fs::write(
+            base.join("src/store/useHabitStore.tsx"),
+            "import { create } from 'zustand';\nimport { format } from 'date-fns';\nimport type { Habit } from '@/types';\nexport const useHabitStore = create(() => ({}));\n",
+        )
+        .unwrap();
+
+        // Even if an uncleaned file momentarily references a web/server package, Expo repair must NOT add it
+        std::fs::write(
+            base.join("app/(tabs)/index.tsx"),
+            "import Link from 'next/link';\nimport { PrismaClient } from '@prisma/client';\nimport { Home } from 'lucide-react';\nexport default function HomeScreen() { return null; }\n",
+        )
+        .unwrap();
+
+        super::repair_package_json_dependencies(&base);
+
+        let updated: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(base.join("package.json")).unwrap()).unwrap();
+        let deps = updated["dependencies"].as_object().unwrap();
+        assert_eq!(deps.get("zustand").and_then(|v| v.as_str()), Some("^4.5.5"));
+        assert_eq!(deps.get("date-fns").and_then(|v| v.as_str()), Some("^3.6.0"));
+        assert!(!deps.contains_key("next"));
+        assert!(!deps.contains_key("@prisma/client"));
+        assert!(!deps.contains_key("lucide-react"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

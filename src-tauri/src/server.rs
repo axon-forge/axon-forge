@@ -386,6 +386,10 @@ pub fn resolve_project_file_candidate(proj_dir: &Path, rel_path: &str) -> Option
         norm_rel = norm_rel[prisma_idx + 1..].to_string();
     }
     let rel_path = norm_rel.trim_start_matches("./");
+    let rel_path = rel_path
+        .strip_prefix("@/")
+        .or_else(|| rel_path.strip_prefix("~/"))
+        .unwrap_or(rel_path);
 
     if proj_dir.join(rel_path).is_file() {
         return Some(rel_path.to_string());
@@ -1336,39 +1340,99 @@ pub async fn server_start(
             return Err(e);
         }
 
-        // Obavezan prisma db push pre starta dev servera
+        // Osiguraj da je lokalna PostgreSQL baza (port 54321) pokrenuta pre `prisma db push`
+        if crate::self_healing::extract_local_postgres_db_name_from_env(&proj_dir).is_some() {
+            let _ = window.emit("server:log", serde_json::json!({
+                "text": "> [Local DB] Proveravam i pokrećem lokalnu PostgreSQL bazu (port 54321)...\n",
+                "type": "info"
+            }));
+            match crate::self_healing::ensure_local_postgres_running_for_project(&proj_dir).await {
+                Ok(Some(msg)) => {
+                    let _ = window.emit("server:log", serde_json::json!({
+                        "text": format!("> [Local DB] {}\n", msg),
+                        "type": "info"
+                    }));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    let _ = window.emit("server:log", serde_json::json!({
+                        "text": format!("> [Local DB Warning] {}\n", err),
+                        "type": "warning"
+                    }));
+                }
+            }
+        }
+
+        // Obavezan prisma db push pre starta dev servera (uz lokalni --force-reset fallback ako stara shema ima konflikt)
         let _ = window.emit("server:log", serde_json::json!({
             "text": "> [Prisma Sync] Sinhronizujem bazu podataka sa semom (db push)...\n",
             "type": "info"
         }));
-        let local_prisma_js = proj_dir.join("node_modules").join("prisma").join("build").join("index.js");
-        let mut push_cmd = if local_prisma_js.exists() {
-            let mut c = tokio::process::Command::new("node");
-            c.arg(&local_prisma_js).arg("db").arg("push").arg("--accept-data-loss").current_dir(&proj_dir);
-            c
-        } else {
+        let build_async_push = |force_reset: bool, skip_generate: bool| -> tokio::process::Command {
+            let (prog, args) = crate::templates::prisma_push_command_spec(&proj_dir, force_reset, skip_generate);
+            let mut c = tokio::process::Command::new(&prog);
+            c.args(&args).current_dir(&proj_dir);
             #[cfg(target_os = "windows")]
-            let mut c = tokio::process::Command::new("cmd");
-            #[cfg(target_os = "windows")]
-            c.arg("/C").arg("npx").arg("-y").arg("prisma@5.22.0").arg("db").arg("push").arg("--accept-data-loss").current_dir(&proj_dir);
-            #[cfg(not(target_os = "windows"))]
-            let mut c = tokio::process::Command::new("npx");
-            #[cfg(not(target_os = "windows"))]
-            c.arg("-y").arg("prisma@5.22.0").arg("db").arg("push").arg("--accept-data-loss").current_dir(&proj_dir);
+            {
+                c.creation_flags(0x08000000);
+            }
             c
         };
-        #[cfg(target_os = "windows")]
-        {
-            push_cmd.creation_flags(0x08000000);
-        }
+        let mut push_cmd = build_async_push(false, false);
         if let Ok(po) = push_cmd.output().await {
-            if po.status.success() {
+            let mut push_ok = po.status.success();
+            let mut last_err = String::from_utf8_lossy(&po.stderr).to_string();
+            if push_ok {
                 let _ = window.emit("server:log", serde_json::json!({
                     "text": "> [Prisma Sync] Baza podataka uspesno sinhronizovana!\n",
                     "type": "info"
                 }));
             } else {
-                let err_text = crate::healer::clean_cli_output_for_llm(&String::from_utf8_lossy(&po.stderr));
+                let combined = format!("{}\n{}", String::from_utf8_lossy(&po.stdout), last_err);
+                if crate::templates::is_local_database_url(&proj_dir)
+                    && crate::templates::prisma_push_needs_force_reset(&combined)
+                {
+                    let _ = window.emit("server:log", serde_json::json!({
+                        "text": "> [Prisma Sync] Detektovan konflikt lokalne sheme — resetujem lokalnu bazu (--force-reset)...\n",
+                        "type": "info"
+                    }));
+                    let mut reset_cmd = build_async_push(true, true);
+                    if let Ok(ro) = reset_cmd.output().await {
+                        if ro.status.success() {
+                            push_ok = true;
+                            let _ = window.emit("server:log", serde_json::json!({
+                                "text": "> [Prisma Sync] Lokalna baza je resetovana i sinhronizovana!\n",
+                                "type": "info"
+                            }));
+                        } else {
+                            last_err = String::from_utf8_lossy(&ro.stderr).to_string();
+                        }
+                    }
+                }
+            }
+
+            if push_ok {
+                if crate::templates::ensure_deterministic_prisma_seed(&proj_dir) {
+                    let seed_path = proj_dir.join("prisma/seed.cjs");
+                    if seed_path.is_file() {
+                        let mut seed_cmd = tokio::process::Command::new("node");
+                        seed_cmd.arg(&seed_path).current_dir(&proj_dir);
+                        #[cfg(target_os = "windows")]
+                        {
+                            seed_cmd.creation_flags(0x08000000);
+                        }
+                        if let Ok(so) = seed_cmd.output().await {
+                            if so.status.success() {
+                                let _ = window.emit("server:log", serde_json::json!({
+                                    "text": "> [Prisma Seed] Demo podaci baze su provereni i spremni.\n",
+                                    "type": "info"
+                                }));
+                            }
+                        }
+                    }
+                }
+            } else {
+                let err_text = crate::healer::clean_cli_output_for_llm(&last_err);
                 let first_err = err_text.lines().find(|l| !l.trim().is_empty()).unwrap_or("db push upozorenje");
                 let _ = window.emit("server:log", serde_json::json!({
                     "text": format!("> [Prisma Sync Warning] {}\n", first_err),

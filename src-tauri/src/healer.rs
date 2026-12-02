@@ -2832,6 +2832,7 @@ pub async fn project_heal_compile_error(
         })?;
 
     let raw_clean = strip_axiom_inspector_script(&raw_file_content);
+    crate::editor_ai::ensure_fresh_project_maps(&proj_dir, &project_id, &rel_file_path);
     let has_tailwind = proj_dir.join("tailwind.config.js").exists() || proj_dir.join("tailwind.config.ts").exists();
 
     let mut active_file_content = raw_file_content.clone();
@@ -2853,6 +2854,14 @@ pub async fn project_heal_compile_error(
             if let Some(cleaned) = crate::ast_engine::remove_unused_named_import_specifiers(&rel_file_path, &pre_sanitized, &ts2305_targets) {
                 pre_sanitized = cleaned;
             }
+        }
+        let imp_chk = crate::editor_ai::reconcile_and_validate_local_imports_against_maps(
+            &proj_dir,
+            &rel_file_path,
+            &pre_sanitized,
+        );
+        if !imp_chk.auto_redirected.is_empty() {
+            pre_sanitized = imp_chk.rewritten;
         }
     }
     let pre_routes = get_project_routes_from_dir(&proj_dir);
@@ -3332,6 +3341,23 @@ pub async fn project_heal_compile_error(
     }
 
     let contracts_prompt = crate::orchestrator::format_axiom_contracts_prompt(&proj_dir, &rel_file_path);
+    if current_error_context.contains("not exported from")
+        || current_error_context.contains("TS2614")
+        || current_error_context.contains("TS2305")
+        || current_error_context.contains("is not a function")
+    {
+        let imp_chk = crate::editor_ai::reconcile_and_validate_local_imports_against_maps(
+            &proj_dir,
+            &rel_file_path,
+            &file_content,
+        );
+        if let Some(hint) = imp_chk.broken_hint {
+            base_system_prompt = format!(
+                "CRITICAL CONTRACT MISMATCH IN LOCAL IMPORTS:\n{}\nJSON FORMAT RULE: Output ONLY {{\"edits\":[{{\"path\":\"src/...\",\"target\":\"exact existing line(s)\",\"replacement\":\"fixed line(s)\"}}]}}. NEVER invent \"type\":\"export-addition\" or \"add-import\", and NEVER put \"@/\" inside \"path\".\n\n{}",
+                hint, base_system_prompt
+            );
+        }
+    }
     let prisma_heal_summary = if is_api_or_prisma_issue {
         crate::self_healing::extract_prisma_schema_summary_for_healing(&proj_dir)
     } else {
@@ -3393,34 +3419,50 @@ pub async fn project_heal_compile_error(
             ));
         }
 
-        let metadata_path = proj_dir.join(".axiom").join("metadata.json");
-        if metadata_path.exists() && project_context.len() < max_aux_total_chars {
-            if let Ok(meta_content) = std::fs::read_to_string(&metadata_path) {
-                if let Ok(meta_json) = serde_json::from_str::<serde_json::Value>(&meta_content) {
-                    if let Some(deps) = meta_json.get("dependencies").and_then(|d| d.get(&rel_file_path)).and_then(|a| a.as_array()) {
-                        let mut meta_added = 0usize;
-                        for dep_val in deps {
-                            if meta_added >= 3 || project_context.len() >= max_aux_total_chars {
+        if project_context.len() < max_aux_total_chars {
+            let mut dep_list: Vec<String> = Vec::new();
+            if let Ok(map_content) = std::fs::read_to_string(proj_dir.join("axiom-map.json")) {
+                if let Ok(map_json) = serde_json::from_str::<serde_json::Value>(&map_content) {
+                    if let Some(files_obj) = map_json.get("files").and_then(|f| f.as_object()) {
+                        for (p, info) in files_obj {
+                            if p.replace('\\', "/").eq_ignore_ascii_case(&rel_file_path) {
+                                if let Some(deps) = info.get("dependencies").and_then(|d| d.as_array()) {
+                                    dep_list = deps.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                                }
                                 break;
                             }
-                            if let Some(dep_path_str) = dep_val.as_str() {
-                                let norm_key = normalize_rel_path_str(dep_path_str).to_lowercase();
-                                if !seen_ctx_files.insert(norm_key) {
-                                    continue;
-                                }
-                                let dep_full_path = proj_dir.join(dep_path_str);
-                                if dep_full_path.exists() {
-                                    if let Ok(dep_content) = std::fs::read_to_string(&dep_full_path) {
-                                        let dep_snippet = truncate_context_snippet(&dep_content, max_snippet_chars);
-                                        project_context.push_str(&format!(
-                                            "\n--- Related File Context: {} ---\n{}\n-----------------------------------\n",
-                                            dep_path_str, dep_snippet
-                                        ));
-                                        meta_added += 1;
-                                    }
-                                }
-                            }
                         }
+                    }
+                }
+            }
+            let metadata_path = proj_dir.join(".axiom").join("metadata.json");
+            if dep_list.is_empty() && metadata_path.exists() {
+                if let Ok(meta_content) = std::fs::read_to_string(&metadata_path) {
+                    if let Ok(meta_json) = serde_json::from_str::<serde_json::Value>(&meta_content) {
+                        if let Some(deps) = meta_json.get("dependencies").and_then(|d| d.get(&rel_file_path)).and_then(|a| a.as_array()) {
+                            dep_list = deps.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                        }
+                    }
+                }
+            }
+            let mut meta_added = 0usize;
+            for dep_path_str in dep_list {
+                if meta_added >= 3 || project_context.len() >= max_aux_total_chars {
+                    break;
+                }
+                let norm_key = normalize_rel_path_str(&dep_path_str).to_lowercase();
+                if !seen_ctx_files.insert(norm_key) {
+                    continue;
+                }
+                let dep_full_path = proj_dir.join(&dep_path_str);
+                if dep_full_path.exists() {
+                    if let Ok(dep_content) = std::fs::read_to_string(&dep_full_path) {
+                        let dep_snippet = truncate_context_snippet(&dep_content, max_snippet_chars);
+                        project_context.push_str(&format!(
+                            "\n--- Related File Context: {} ---\n{}\n-----------------------------------\n",
+                            dep_path_str, dep_snippet
+                        ));
+                        meta_added += 1;
                     }
                 }
             }

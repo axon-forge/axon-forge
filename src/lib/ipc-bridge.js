@@ -960,6 +960,32 @@ window.electronAPI = {
       }
     }
   },
+  diagnostics: {
+    runGeneralTests: async (projectId, modelId = null, recentLogs = [], includeAiAnalysis = true) => {
+      const effectiveModel = modelId
+        || localStorage.getItem('axiom-forge-editor-model')
+        || localStorage.getItem('axiom-forge-model')
+        || 'qwen2.5-coder:7b';
+      return await invoke('project_run_general_diagnostics', {
+        projectId,
+        modelId: effectiveModel,
+        recentLogs: Array.isArray(recentLogs) ? recentLogs : [],
+        includeAiAnalysis: Boolean(includeAiAnalysis),
+      });
+    },
+    applyRecovery: async (projectId, modelId = null, targetFiles = null, recentLogs = []) => {
+      const effectiveModel = modelId
+        || localStorage.getItem('axiom-forge-editor-model')
+        || localStorage.getItem('axiom-forge-model')
+        || 'qwen2.5-coder:7b';
+      return await invoke('project_apply_diagnostic_recovery', {
+        projectId,
+        modelId: effectiveModel,
+        targetFiles,
+        recentLogs: Array.isArray(recentLogs) ? recentLogs : [],
+      });
+    },
+  },
   copilot: {
     getCapability: async (modelId) => {
       try {

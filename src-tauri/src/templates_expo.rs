@@ -213,7 +213,7 @@ const EXPO_TSCONFIG_TEMPLATE: &str = r#"{
 const EXPO_ROOT_LAYOUT_TEMPLATE: &str = r#"import React, { useEffect } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import { installAxiomWebInspector } from '../src/axiomInspector';
 
 export default function RootLayout() {
@@ -222,7 +222,7 @@ export default function RootLayout() {
   }, []);
 
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider initialMetrics={initialWindowMetrics} style={{ flex: 1 }}>
       <StatusBar style="auto" />
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
@@ -279,7 +279,8 @@ return (\n    \
 name=\"viewport\"\n          \
 content=\"width=device-width, initial-scale=1, shrink-to-fit=no\"\n        \
 />\n        \
-<ScrollViewStyleReset />\n      \
+<ScrollViewStyleReset />\n        \
+<style dangerouslySetInnerHTML={{{{ __html: 'html, body, #root {{ width: 100%; height: 100%; min-height: 100vh; margin: 0; padding: 0; }}' }}}} />\n      \
 </head>\n      \
 <body>\n        \
 {{children}}\n\
@@ -331,7 +332,9 @@ pub fn ensure_expo_html_inspector_injected(proj_dir: &Path) {
 
     let root_layout_path = proj_dir.join("app").join("_layout.tsx");
     if let Ok(layout_src) = std::fs::read_to_string(&root_layout_path) {
-        if !layout_src.contains("installAxiomWebInspector") {
+        if !layout_src.contains("installAxiomWebInspector")
+            || (layout_src.contains("<SafeAreaProvider>") && !layout_src.contains("initialWindowMetrics"))
+        {
             let _ = std::fs::write(&root_layout_path, EXPO_ROOT_LAYOUT_TEMPLATE);
         }
     }
@@ -662,10 +665,13 @@ mod tests {
 
         let root_layout = render_expo_deterministic_file(&dir, "expo", "app/_layout.tsx", "").unwrap();
         assert!(root_layout.content.contains("SafeAreaProvider"));
+        assert!(root_layout.content.contains("initialWindowMetrics"));
+        assert!(root_layout.content.contains("style={{ flex: 1 }}"));
         assert!(root_layout.content.contains("installAxiomWebInspector"));
         let html_side = root_layout.side_files.iter().find(|(p, _)| p == "app/+html.tsx").unwrap();
         assert!(html_side.1.contains("findAxiomOwner"));
         assert!(html_side.1.contains("axiom-agent-dom-cmd"));
+        assert!(html_side.1.contains("html, body, #root { width: 100%"));
         let ts_side = root_layout.side_files.iter().find(|(p, _)| p == "src/axiomInspector.ts").unwrap();
         assert!(ts_side.1.contains("findAxiomOwner"));
 

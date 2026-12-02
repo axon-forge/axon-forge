@@ -583,9 +583,14 @@ export interface ETA_Prediction {
         std::fs::write(temp_dir.join("node_modules/react-icons/hi/index.d.ts"), "export declare const HiOutlineBell: any;\n").unwrap();
         std::fs::write(temp_dir.join("node_modules/react-icons/hi2/index.d.ts"), "export declare const HiOutlineBellAlert: any;\n").unwrap();
 
+        std::fs::create_dir_all(temp_dir.join(".axiom")).unwrap();
         std::fs::write(
             temp_dir.join(".axiom/generation_state.json"),
-            r#"{"name":"TunnelSense QA","projectDescription":"Industrial bore sensor telemetry and automated compliance tracking."}"#,
+            r#"{"name":"TunnelSense QA","projectDescription":"Industrial bore sensor telemetry and automated SaaS subscription compliance tracking."}"#,
+        ).unwrap();
+        std::fs::write(
+            temp_dir.join(".axiom/service_intent.json"),
+            r#"{"includePricing":true,"includeBlog":false,"pricingRationale":"Commercial B2B SaaS","blogRationale":"Operational portal","decidedBy":"test"}"#,
         ).unwrap();
         std::fs::write(
             temp_dir.join("src/hooks/useAuth.ts"),

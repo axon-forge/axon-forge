@@ -735,6 +735,144 @@ pub fn post_process_edited_file(
     )
 }
 
+pub fn sync_project_maps_now(
+    proj_dir: &std::path::Path,
+    project_id: &str,
+    changed_rel_path: Option<(&str, &str)>,
+) {
+    let lock = MAP_REFRESH_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = match lock.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if !proj_dir.is_dir() {
+        return;
+    }
+
+    let mut files_specs: Vec<Value> = Vec::new();
+    let mut stack = vec![proj_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if p.is_dir() {
+                if !matches!(
+                    name.as_str(),
+                    "node_modules" | ".next" | ".expo" | ".expo-verify" | ".expo-e2e-dist" | ".git" | ".axiom" | "dist" | "build" | "target"
+                ) {
+                    stack.push(p);
+                }
+            } else if p.is_file() {
+                if let Ok(rel) = p.strip_prefix(proj_dir) {
+                    let rel_norm = rel.to_string_lossy().replace('\\', "/");
+                    if !is_ignored_or_meta_edit_path(&rel_norm) {
+                        files_specs.push(serde_json::json!({ "path": rel_norm }));
+                    }
+                }
+            }
+        }
+    }
+    files_specs.sort_by(|a, b| {
+        a.get("path")
+            .and_then(|v| v.as_str())
+            .cmp(&b.get("path").and_then(|v| v.as_str()))
+    });
+
+    if let Some((rel_p, content)) = changed_rel_path {
+        let rel_norm = rel_p.replace('\\', "/").trim_start_matches("./").to_string();
+        if !rel_norm.is_empty() && !is_ignored_or_meta_edit_path(&rel_norm) {
+            crate::orchestrator::harvest_file_to_axiom_contracts(
+                proj_dir,
+                project_id,
+                &rel_norm,
+                content,
+                &files_specs,
+            );
+        }
+    }
+    let _ = crate::orchestrator::generate_axiom_map(proj_dir);
+
+    // Sync `.axiom/metadata.json` directly from the freshly built `axiom-map.json` so both files never drift
+    let mut deps_map = serde_json::Map::new();
+    if let Ok(raw_map) = fs::read_to_string(proj_dir.join("axiom-map.json")) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw_map) {
+            if let Some(files_obj) = val.get("files").and_then(|f| f.as_object()) {
+                for (path, info) in files_obj {
+                    let dep_val = info
+                        .get("dependencies")
+                        .cloned()
+                        .unwrap_or_else(|| Value::Array(Vec::new()));
+                    deps_map.insert(path.clone(), dep_val);
+                }
+            }
+        }
+    }
+    let axiom_dir = proj_dir.join(".axiom");
+    let _ = fs::create_dir_all(&axiom_dir);
+    let metadata = serde_json::json!({
+        "projectId": project_id,
+        "generatedAt": chrono::Utc::now().to_rfc3339(),
+        "dependencies": deps_map
+    });
+    if let Ok(meta_str) = serde_json::to_string_pretty(&metadata) {
+        let _ = fs::write(axiom_dir.join("metadata.json"), meta_str);
+    }
+
+    let proj_name = fs::read_to_string(proj_dir.join("axiom-features.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("projectName").and_then(|s| s.as_str()).map(|s| s.to_string()))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| project_id.to_string());
+
+    generate_axiom_features_json(proj_dir, &proj_name, &files_specs);
+}
+
+/// Ensures `axiom-map.json` and `.axiom/metadata.json` are up-to-date before editor/healer context assembly.
+/// Pure filesystem mtime check + synchronous Rust harvest (~10-20ms, zero LLM cost).
+pub fn ensure_fresh_project_maps(
+    proj_dir: &std::path::Path,
+    project_id: &str,
+    target_rel_path: &str,
+) {
+    if !proj_dir.is_dir() {
+        return;
+    }
+    let map_path = proj_dir.join("axiom-map.json");
+    let meta_path = proj_dir.join(".axiom").join("metadata.json");
+    let map_mtime = fs::metadata(&map_path).and_then(|m| m.modified()).ok();
+    let meta_mtime = fs::metadata(&meta_path).and_then(|m| m.modified()).ok();
+    let target_norm = target_rel_path.replace('\\', "/").trim_start_matches("./").to_string();
+    let target_full = if target_norm.is_empty() {
+        None
+    } else {
+        Some(proj_dir.join(&target_norm))
+    };
+    let target_mtime = target_full
+        .as_ref()
+        .and_then(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
+
+    let needs_refresh = match (map_mtime, meta_mtime) {
+        (None, _) | (_, None) => true,
+        (Some(mm), Some(metm)) => {
+            metm < mm || target_mtime.map_or(false, |tm| tm > mm)
+        }
+    };
+    if !needs_refresh {
+        return;
+    }
+
+    let target_content = target_full
+        .as_ref()
+        .filter(|p| p.is_file())
+        .and_then(|p| fs::read_to_string(p).ok());
+    let changed_arg = target_content
+        .as_deref()
+        .map(|c| (target_norm.as_str(), c));
+    sync_project_maps_now(proj_dir, project_id, changed_arg);
+}
+
 pub fn refresh_project_maps_after_file_write(
     proj_dir: std::path::PathBuf,
     project_id: String,
@@ -757,64 +895,391 @@ pub fn refresh_project_maps_after_file_write(
     }
 
     std::thread::spawn(move || {
-        let lock = MAP_REFRESH_LOCK.get_or_init(|| Mutex::new(()));
-        let _guard = match lock.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if !proj_dir.is_dir() {
-            return;
-        }
+        sync_project_maps_now(&proj_dir, &project_id, Some((&rel_file_path, &content)));
+    });
+}
 
-        let mut files_specs: Vec<Value> = Vec::new();
-        let mut stack = vec![proj_dir.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let p = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                if p.is_dir() {
-                    if !matches!(
-                        name.as_str(),
-                        "node_modules" | ".next" | ".expo" | ".expo-verify" | ".expo-e2e-dist" | ".git" | ".axiom" | "dist" | "build" | "target"
-                    ) {
-                        stack.push(p);
-                    }
-                } else if p.is_file() {
-                    if let Ok(rel) = p.strip_prefix(&proj_dir) {
-                        let rel_norm = rel.to_string_lossy().replace('\\', "/");
-                        if !is_ignored_or_meta_edit_path(&rel_norm) {
-                            files_specs.push(serde_json::json!({ "path": rel_norm }));
+#[derive(Debug, Clone)]
+pub struct ImportContractCheck {
+    pub rewritten: String,
+    pub auto_redirected: Vec<String>,
+    pub broken_hint: Option<String>,
+}
+
+fn path_to_tsconfig_alias(proj_dir: &std::path::Path, rel_file_path: &str) -> String {
+    let norm = rel_file_path.replace('\\', "/").trim_start_matches("./").to_string();
+    let mut no_ext = norm.clone();
+    for ext in &[".tsx", ".ts", ".jsx", ".js"] {
+        if no_ext.ends_with(ext) {
+            no_ext.truncate(no_ext.len() - ext.len());
+            break;
+        }
+    }
+    if let Some(s) = no_ext.strip_suffix("/index") {
+        no_ext = s.to_string();
+    }
+    if proj_dir.join("src").is_dir() {
+        if let Some(rest) = no_ext.strip_prefix("src/") {
+            return format!("@/{}", rest);
+        }
+    }
+    format!("@/{}", no_ext)
+}
+
+fn resolve_map_target_path(
+    proj_dir: &std::path::Path,
+    from_file: &str,
+    specifier: &str,
+    map_files: &HashMap<String, Vec<String>>,
+) -> Option<String> {
+    let mut cands: Vec<String> = Vec::new();
+    if let Some(rest) = specifier.strip_prefix("@/").or_else(|| specifier.strip_prefix("~/")) {
+        if proj_dir.join("src").is_dir() {
+            cands.push(format!("src/{}", rest));
+        }
+        cands.push(rest.to_string());
+    } else if specifier.starts_with("./") || specifier.starts_with("../") {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(parent) = std::path::Path::new(from_file).parent() {
+            for c in parent.join(specifier).components() {
+                match c {
+                    std::path::Component::Normal(s) => {
+                        if let Some(st) = s.to_str() {
+                            parts.push(st.to_string());
                         }
                     }
+                    std::path::Component::ParentDir => {
+                        parts.pop();
+                    }
+                    _ => {}
                 }
             }
         }
-        files_specs.sort_by(|a, b| {
-            a.get("path")
-                .and_then(|v| v.as_str())
-                .cmp(&b.get("path").and_then(|v| v.as_str()))
-        });
+        let joined = parts.join("/");
+        if !joined.is_empty() {
+            cands.push(joined);
+        }
+    } else {
+        return None;
+    }
 
-        let rel_norm = rel_file_path.replace('\\', "/").trim_start_matches("./").to_string();
-        crate::orchestrator::harvest_file_to_axiom_contracts(
-            &proj_dir,
-            &project_id,
-            &rel_norm,
-            &content,
-            &files_specs,
-        );
-        let _ = crate::orchestrator::generate_axiom_map(&proj_dir);
+    for base in cands {
+        let norm_base = base.replace('\\', "/");
+        if map_files.contains_key(&norm_base) {
+            return Some(norm_base);
+        }
+        for suffix in &[".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx"] {
+            let full = format!("{}{}", norm_base, suffix);
+            if map_files.contains_key(&full) {
+                return Some(full);
+            }
+        }
+        for k in map_files.keys() {
+            if k.eq_ignore_ascii_case(&norm_base) {
+                return Some(k.clone());
+            }
+            for suffix in &[".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx"] {
+                if k.eq_ignore_ascii_case(&format!("{}{}", norm_base, suffix)) {
+                    return Some(k.clone());
+                }
+            }
+        }
+    }
+    None
+}
 
-        let proj_name = fs::read_to_string(proj_dir.join("axiom-features.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|v| v.get("projectName").and_then(|s| s.as_str()).map(|s| s.to_string()))
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| project_id.clone());
+fn tokenize_symbol_for_match(sym: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in sym.chars() {
+        if ch == '_' || ch == '-' {
+            if !cur.is_empty() {
+                out.push(cur.to_ascii_lowercase());
+                cur.clear();
+            }
+        } else if ch.is_ascii_uppercase() && !cur.is_empty() {
+            out.push(cur.to_ascii_lowercase());
+            cur.clear();
+            cur.push(ch);
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur.to_ascii_lowercase());
+    }
+    out.into_iter()
+        .filter(|t| t.len() >= 3 && !matches!(t.as_str(), "use" | "get" | "set" | "the" | "app" | "api"))
+        .collect()
+}
 
-        generate_axiom_features_json(&proj_dir, &proj_name, &files_specs);
-    });
+/// Validates local `@/...` / `./...` named imports in a candidate TS/JS file against fresh `axiom-map.json`:
+/// - Step A: If an imported symbol doesn't exist in target module `M`, but uniquely exists in another project
+///   module `P`, deterministically redirects that symbol's import to `P` (0 LLM cost).
+/// - Step B: Otherwise produces a compact (~60-90 token) contract hint showing `M`'s real exports and
+///   nearest matching project/NextAuth exports so a targeted retry fixes the hallucination immediately.
+pub fn reconcile_and_validate_local_imports_against_maps(
+    proj_dir: &std::path::Path,
+    rel_file_path: &str,
+    candidate: &str,
+) -> ImportContractCheck {
+    let unchanged = ImportContractCheck {
+        rewritten: candidate.to_string(),
+        auto_redirected: Vec::new(),
+        broken_hint: None,
+    };
+    let norm_file = rel_file_path.replace('\\', "/");
+    let low_file = norm_file.to_ascii_lowercase();
+    if !(low_file.ends_with(".ts") || low_file.ends_with(".tsx") || low_file.ends_with(".js") || low_file.ends_with(".jsx"))
+        || low_file.ends_with(".d.ts")
+        || is_ignored_or_meta_edit_path(&norm_file)
+    {
+        return unchanged;
+    }
+
+    let Ok(raw_map) = fs::read_to_string(proj_dir.join("axiom-map.json")) else {
+        return unchanged;
+    };
+    let Ok(map_val) = serde_json::from_str::<Value>(&raw_map) else {
+        return unchanged;
+    };
+    let Some(files_obj) = map_val.get("files").and_then(|f| f.as_object()) else {
+        return unchanged;
+    };
+
+    let mut file_exports: HashMap<String, Vec<String>> = HashMap::new();
+    let mut symbol_providers: HashMap<String, Vec<String>> = HashMap::new();
+    for (p, info) in files_obj {
+        let norm_p = p.replace('\\', "/");
+        let exps: Vec<String> = info
+            .get("exports")
+            .and_then(|e| e.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        for sym in &exps {
+            if sym != "default" {
+                symbol_providers.entry(sym.clone()).or_default().push(norm_p.clone());
+            }
+        }
+        file_exports.insert(norm_p, exps);
+    }
+    if file_exports.is_empty() {
+        return unchanged;
+    }
+
+    let Ok(re_imp) = regex::Regex::new(
+        r#"(?m)^([ \t]*import\s+)([^;\r\n]+?)(\s+from\s+['"]([^'"]+)['"]\s*;?)"#,
+    ) else {
+        return unchanged;
+    };
+
+    struct BrokenRef {
+        sym: String,
+        spec: String,
+        target_path: String,
+        real_exports: Vec<String>,
+    }
+
+    let mut broken_refs: Vec<BrokenRef> = Vec::new();
+    let mut auto_redirected: Vec<String> = Vec::new();
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+
+    for cap in re_imp.captures_iter(candidate) {
+        let Some(full_m) = cap.get(0) else { continue };
+        let prefix = cap.get(1).map_or("", |m| m.as_str());
+        let clause = cap.get(2).map_or("", |m| m.as_str());
+        let spec = cap.get(4).map_or("", |m| m.as_str());
+        if clause.trim_start().starts_with("type ") {
+            continue;
+        }
+        let (Some(open_b), Some(close_b)) = (clause.find('{'), clause.rfind('}')) else {
+            continue;
+        };
+        if close_b <= open_b {
+            continue;
+        }
+        let Some(target_path) = resolve_map_target_path(proj_dir, &norm_file, spec, &file_exports) else {
+            continue;
+        };
+        if target_path.to_ascii_lowercase().ends_with(".d.ts") {
+            continue;
+        }
+        let disk_target = fs::read_to_string(proj_dir.join(&target_path)).unwrap_or_default();
+        if disk_target.contains("export * from") || disk_target.contains("export * as") {
+            continue;
+        }
+
+        let target_exports = file_exports.get(&target_path).cloned().unwrap_or_default();
+        let default_part = clause[..open_b].trim().trim_end_matches(',').trim();
+        let inner = &clause[open_b + 1..close_b];
+        let mut kept_items: Vec<String> = Vec::new();
+        let mut redirected_lines: Vec<String> = Vec::new();
+        let mut line_changed = false;
+
+        for raw_item in inner.split(',') {
+            let item = raw_item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            if item.starts_with("type ") {
+                kept_items.push(item.to_string());
+                continue;
+            }
+            let sym = item.split(" as ").next().unwrap_or(item).trim();
+            let exists_in_target = target_exports.iter().any(|e| e == sym)
+                || crate::sanitizer::has_named_export_symbol(&disk_target, sym);
+            if exists_in_target {
+                kept_items.push(item.to_string());
+                continue;
+            }
+
+            // Step A: deterministic redirect if a local module uniquely provides `sym`
+            let mut other_providers: Vec<String> = symbol_providers
+                .get(sym)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| p != &target_path && p != &norm_file && !p.to_ascii_lowercase().ends_with(".d.ts"))
+                .collect();
+            other_providers.sort();
+            other_providers.dedup();
+            if other_providers.len() == 1 {
+                let dest = &other_providers[0];
+                let dest_spec = path_to_tsconfig_alias(proj_dir, dest);
+                let indent: String = prefix.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                redirected_lines.push(format!("{}import {{ {} }} from '{}';", indent, item, dest_spec));
+                auto_redirected.push(format!("{} ({} -> {})", sym, spec, dest_spec));
+                line_changed = true;
+            } else {
+                kept_items.push(item.to_string());
+                broken_refs.push(BrokenRef {
+                    sym: sym.to_string(),
+                    spec: spec.to_string(),
+                    target_path: target_path.clone(),
+                    real_exports: target_exports.clone(),
+                });
+            }
+        }
+
+        if line_changed {
+            let quote = if cap.get(3).map_or(false, |m| m.as_str().contains('"')) { '"' } else { '\'' };
+            let mut new_stmt_parts: Vec<String> = Vec::new();
+            let mut base_clause = String::new();
+            if !default_part.is_empty() && !kept_items.is_empty() {
+                base_clause = format!("{}, {{ {} }}", default_part, kept_items.join(", "));
+            } else if !default_part.is_empty() {
+                base_clause = default_part.to_string();
+            } else if !kept_items.is_empty() {
+                base_clause = format!("{{ {} }}", kept_items.join(", "));
+            }
+            if !base_clause.is_empty() {
+                new_stmt_parts.push(format!("{}{} from {}{}{};", prefix, base_clause, quote, spec, quote));
+            }
+            new_stmt_parts.extend(redirected_lines);
+            replacements.push((full_m.start(), full_m.end(), new_stmt_parts.join("\n")));
+        }
+    }
+
+    let rewritten = if replacements.is_empty() {
+        candidate.to_string()
+    } else {
+        let mut out = String::with_capacity(candidate.len() + 64);
+        let mut cursor = 0usize;
+        for (s, e, repl) in replacements {
+            out.push_str(&candidate[cursor..s]);
+            out.push_str(&repl);
+            cursor = e;
+        }
+        out.push_str(&candidate[cursor..]);
+        out
+    };
+
+    let broken_hint = if broken_refs.is_empty() {
+        None
+    } else {
+        let pkg_json = fs::read_to_string(proj_dir.join("package.json")).unwrap_or_default();
+        let has_next_auth = pkg_json.contains("\"next-auth\"");
+        let mut lines: Vec<String> = Vec::new();
+        for br in broken_refs.iter().take(2) {
+            let named_real: Vec<&str> = br
+                .real_exports
+                .iter()
+                .map(|s| s.as_str())
+                .filter(|s| *s != "default")
+                .collect();
+            let real_list = if named_real.is_empty() {
+                "none".to_string()
+            } else {
+                named_real.join(", ")
+            };
+            let sym_tokens = tokenize_symbol_for_match(&br.sym);
+            let target_dir = std::path::Path::new(&br.target_path)
+                .parent()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+
+            let mut similar: Vec<String> = Vec::new();
+            let mut scored: Vec<(i32, String)> = Vec::new();
+            for (fp, exps) in &file_exports {
+                if exps.is_empty() || fp == &norm_file {
+                    continue;
+                }
+                let non_def: Vec<&String> = exps.iter().filter(|e| e.as_str() != "default").collect();
+                if non_def.is_empty() {
+                    continue;
+                }
+                let mut score = 0i32;
+                if !target_dir.is_empty() && fp.starts_with(&format!("{}/", target_dir)) {
+                    score += 2;
+                }
+                for exp in &non_def {
+                    let exp_toks = tokenize_symbol_for_match(exp);
+                    if sym_tokens.iter().any(|t| exp_toks.contains(t)) {
+                        score += 5;
+                    }
+                }
+                if score > 0 {
+                    let alias = path_to_tsconfig_alias(proj_dir, fp);
+                    let exp_str: Vec<&str> = non_def.iter().take(4).map(|s| s.as_str()).collect();
+                    scored.push((-score, format!("'{}' exports:[{}]", alias, exp_str.join(", "))));
+                }
+            }
+            scored.sort();
+            for (_, item) in scored.into_iter().take(3) {
+                similar.push(item);
+            }
+            let sym_low = br.sym.to_ascii_lowercase();
+            if has_next_auth && (sym_low.contains("auth") || sym_low.contains("session")) {
+                similar.insert(0, "'next-auth/react' exports:[useSession, signIn, signOut]".to_string());
+            }
+
+            lines.push(format!(
+                "BROKEN IMPORT: '{}' is NOT exported from '{}' ({}).",
+                br.sym, br.spec, br.target_path
+            ));
+            lines.push(format!("REAL EXPORTS OF {}: [{}].", br.target_path, real_list));
+            if !similar.is_empty() {
+                lines.push(format!(
+                    "USE EXISTING PROJECT/PACKAGE EXPORTS INSTEAD: {}. Remove or replace the nonexistent symbol '{}'; do NOT invent exports on '{}'.",
+                    similar.join("; "),
+                    br.sym,
+                    br.target_path
+                ));
+            } else {
+                lines.push(format!(
+                    "Only import symbols that exist in [{}] or build local logic in '{}'.",
+                    real_list, norm_file
+                ));
+            }
+        }
+        Some(lines.join("\n"))
+    };
+
+    ImportContractCheck {
+        rewritten,
+        auto_redirected,
+        broken_hint,
+    }
 }
 
 pub fn generate_axiom_features_json(proj_dir: &std::path::Path, project_name: &str, files_list: &[Value]) {
@@ -1555,6 +2020,36 @@ pub fn detect_wrong_file_overwrite(rel_file_path: &str, original: &str, candidat
     None
 }
 
+fn prompt_or_file_touches_roles(prompt: &str, file_path: &str) -> bool {
+    let p_low = prompt.to_lowercase();
+    let fp_low = file_path.replace('\\', "/").to_lowercase();
+    let prompt_mentions_role = [
+        "role", "roles", "uloga", "uloge", "permission", "pristup", "rbac",
+        "enum role", "user level", "stepen", "admin", "manager", "resident", "moderator",
+    ]
+    .iter()
+    .any(|kw| p_low.contains(kw));
+    let is_role_ui_shell = fp_low.contains("/dashboard/page.")
+        || fp_low.contains("/dashboard/layout.")
+        || fp_low.contains("/account/page.");
+    prompt_mentions_role || is_role_ui_shell
+}
+
+fn prompt_or_file_touches_ui_styling(prompt: &str, file_path: &str, content: &str) -> bool {
+    if !crate::orchestrator::is_ui_styling_file(file_path) {
+        return false;
+    }
+    let p_low = prompt.to_lowercase();
+    let mentions_style = [
+        "color", "boje", "boja", "style", "stil", "theme", "tema", "contrast",
+        "kontrast", "dark", "light", "bg-", "text-", "card", "ui", "layout",
+        "css", "izgled", "pozadin",
+    ]
+    .iter()
+    .any(|kw| p_low.contains(kw));
+    mentions_style || content.contains("className")
+}
+
 #[tauri::command]
 pub async fn editor_ai_edit(
     file_path: String,
@@ -1645,6 +2140,25 @@ pub async fn editor_ai_edit(
     } else {
         file_path.replace('\\', "/")
     };
+    ensure_fresh_project_maps(&proj_dir, &project_id, &rel_file_path);
+
+    if prompt_or_file_touches_ui_styling(&prompt, &rel_file_path, &content) {
+        base_system_prompt.push_str("\n\n");
+        base_system_prompt.push_str(crate::orchestrator::UI_NESTED_COLOR_CONTRAST_RULEPACK);
+        full_file_retry_system_prompt.push_str("\n\n");
+        full_file_retry_system_prompt.push_str(crate::orchestrator::UI_NESTED_COLOR_CONTRAST_RULEPACK);
+    }
+
+    let (_, schema_roles) = crate::sanitizer::get_project_role_meta(&proj_dir);
+    if !schema_roles.is_empty() && prompt_or_file_touches_roles(&prompt, &rel_file_path) {
+        let role_note = format!(
+            "\n\n{}\nDETECTED SCHEMA ROLES: [{}]",
+            crate::orchestrator::METACOGNITIVE_ROLE_UI_AUDIT_RULEPACK,
+            schema_roles.join(", ")
+        );
+        base_system_prompt.push_str(&role_note);
+        full_file_retry_system_prompt.push_str(&role_note);
+    }
 
     let path_lower = rel_file_path.to_lowercase();
     let is_nav_or_link = !is_expo_proj
@@ -1695,30 +2209,57 @@ pub async fn editor_ai_edit(
         if !prisma_summary.is_empty() {
             append_within_budget(&mut aux_context, &truncate_chars(&prisma_summary, 1100), aux_budget_chars);
         }
+    } else if is_expo_proj && path_lower != "src/theme.ts" && path_lower != "theme.ts" {
+        let theme_path = proj_dir.join("src/theme.ts");
+        if theme_path.is_file() {
+            if let Ok(theme_src) = fs::read_to_string(&theme_path) {
+                let theme_block = format!(
+                    "\n--- READ-ONLY Expo Theme Tokens (src/theme.ts — use ONLY these exact keys; NEVER invent nonexistent keys) ---\n{}\n-----------------------------------\n",
+                    truncate_chars(&theme_src, 1100)
+                );
+                append_within_budget(&mut aux_context, &theme_block, aux_budget_chars);
+            }
+        }
     }
 
-    if metadata_path.exists() && aux_context.chars().count() < aux_budget_chars {
-        if let Ok(meta_content) = fs::read_to_string(&metadata_path) {
-            if let Ok(meta_json) = serde_json::from_str::<Value>(&meta_content) {
-                if let Some(deps) = meta_json.get("dependencies").and_then(|d| d.get(&rel_file_path)).and_then(|a| a.as_array()) {
-                    for dep_val in deps {
-                        if aux_context.chars().count() >= aux_budget_chars {
+    if aux_context.chars().count() < aux_budget_chars {
+        let mut dep_paths: Vec<String> = Vec::new();
+        if let Ok(map_content) = fs::read_to_string(proj_dir.join("axiom-map.json")) {
+            if let Ok(map_json) = serde_json::from_str::<Value>(&map_content) {
+                if let Some(files_obj) = map_json.get("files").and_then(|f| f.as_object()) {
+                    for (p, info) in files_obj {
+                        if p.replace('\\', "/").eq_ignore_ascii_case(&rel_file_path) {
+                            if let Some(deps) = info.get("dependencies").and_then(|d| d.as_array()) {
+                                dep_paths = deps.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                            }
                             break;
                         }
-                        if let Some(dep_path_str) = dep_val.as_str() {
-                            let dep_full_path = proj_dir.join(dep_path_str);
-                            if dep_full_path.exists() {
-                                if let Ok(dep_content) = fs::read_to_string(&dep_full_path) {
-                                    let dep_block = format!(
-                                        "\n--- READ-ONLY Reference File (DO NOT return this file): {} ---\n{}\n-----------------------------------\n",
-                                        dep_path_str,
-                                        truncate_chars(&dep_content, 900)
-                                    );
-                                    append_within_budget(&mut aux_context, &dep_block, aux_budget_chars);
-                                }
-                            }
-                        }
                     }
+                }
+            }
+        }
+        if dep_paths.is_empty() && metadata_path.exists() {
+            if let Ok(meta_content) = fs::read_to_string(&metadata_path) {
+                if let Ok(meta_json) = serde_json::from_str::<Value>(&meta_content) {
+                    if let Some(deps) = meta_json.get("dependencies").and_then(|d| d.get(&rel_file_path)).and_then(|a| a.as_array()) {
+                        dep_paths = deps.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                    }
+                }
+            }
+        }
+        for dep_path_str in dep_paths {
+            if aux_context.chars().count() >= aux_budget_chars {
+                break;
+            }
+            let dep_full_path = proj_dir.join(&dep_path_str);
+            if dep_full_path.exists() {
+                if let Ok(dep_content) = fs::read_to_string(&dep_full_path) {
+                    let dep_block = format!(
+                        "\n--- READ-ONLY Reference File (DO NOT return this file): {} ---\n{}\n-----------------------------------\n",
+                        dep_path_str,
+                        truncate_chars(&dep_content, 900)
+                    );
+                    append_within_budget(&mut aux_context, &dep_block, aux_budget_chars);
                 }
             }
         }
@@ -1993,6 +2534,25 @@ pub async fn editor_ai_edit(
             }
         }
 
+        let import_chk = reconcile_and_validate_local_imports_against_maps(&proj_dir, &rel_file_path, &final_content);
+        if !import_chk.auto_redirected.is_empty() {
+            debug_log_to_file(format!(
+                "[AI Edit Contract Guard] Auto-redirected imports in '{}': {:?}",
+                rel_file_path, import_chk.auto_redirected
+            ));
+        }
+        final_content = import_chk.rewritten;
+        if let Some(hint) = import_chk.broken_hint {
+            debug_log_to_file(format!(
+                "[AI Edit Contract Guard] Attempt {} blocked broken import(s) in '{}':\n{}",
+                attempt + 1,
+                rel_file_path,
+                hint
+            ));
+            last_error = Some(hint);
+            continue;
+        }
+
         if strip_axiom_inspector_script(&final_content).trim() == strip_axiom_inspector_script(&content).trim() {
             debug_log_to_file(format!("[AI Edit] No effective changes produced for '{}'.", rel_file_path));
             return Ok(AIEditResult {
@@ -2097,6 +2657,7 @@ pub async fn editor_ai_project_edit_opt(
         }
     }
     scan_dir(&proj_dir, &proj_dir, &mut files);
+    ensure_fresh_project_maps(&proj_dir, &project_id, "");
 
     emit_progress("Routing request to identify affected files...", 10.0);
 
@@ -2109,6 +2670,7 @@ pub async fn editor_ai_project_edit_opt(
         RULES:\n\
         - For UI, copy, color, styling, or layout tweaks, select ONLY the 1-2 directly relevant UI files (NEVER touch schema.prisma, API routes, or hooks).\n\
         - Include schema/models, API routes, hooks, and UI together ONLY when the request explicitly adds or changes stored data fields, validation, or backend endpoints.\n\
+        - If the request adds or modifies user roles or role-based UI views, also include the affected role-sensitive UI files (`dashboard/layout.tsx`, `dashboard/page.tsx`, `account/page.tsx`, or impacted views) so every role's UI is audited and updated.\n\
         - Never select `axiom-*.json`, `.axiom/*`, or lockfiles.\n\
         Respond ONLY with a JSON array of relative file paths.";
     let routing_user_prompt = format!(
@@ -2248,10 +2810,11 @@ pub async fn editor_ai_project_edit_opt(
         }
 
         let contracts_block = crate::orchestrator::format_axiom_contracts_prompt(&proj_dir, file_path);
-        if !contracts_block.is_empty() && is_data_or_backend_file {
+        if !contracts_block.is_empty() {
+            let cap = if is_data_or_backend_file { aux_budget_chars / 2 } else { (aux_budget_chars / 3).min(1200) };
             append_within_budget(
                 &mut session_aux,
-                &truncate_chars(&contracts_block, aux_budget_chars / 2),
+                &truncate_chars(&contracts_block, cap),
                 aux_budget_chars,
             );
         }
@@ -2277,7 +2840,19 @@ pub async fn editor_ai_project_edit_opt(
             .collect();
         let other_files_str = if other_files.is_empty() { "None".to_string() } else { other_files.join(", ") };
 
-        let planning_system_prompt = "You are a Project Planner Agent. Inspect the provided file preview, contracts, and dependencies, then write a concise, concrete edit directive specifying the exact classes, CSS variables, types, API fields, or blocks to change to fulfill the user request.";
+        let mut planning_system_prompt = "You are a Project Planner Agent. Inspect the provided file preview, contracts, and dependencies, then write a concise, concrete edit directive specifying the exact classes, CSS variables, types, API fields, or blocks to change to fulfill the user request.".to_string();
+        if prompt_or_file_touches_ui_styling(&prompt, file_path, &current_content) {
+            planning_system_prompt.push_str("\n\n");
+            planning_system_prompt.push_str(crate::orchestrator::UI_NESTED_COLOR_CONTRAST_RULEPACK);
+        }
+        let (_, schema_roles) = crate::sanitizer::get_project_role_meta(&proj_dir);
+        if !schema_roles.is_empty() && prompt_or_file_touches_roles(&prompt, file_path) {
+            planning_system_prompt.push_str(&format!(
+                "\n\n{}\nDETECTED SCHEMA ROLES: [{}]",
+                crate::orchestrator::METACOGNITIVE_ROLE_UI_AUDIT_RULEPACK,
+                schema_roles.join(", ")
+            ));
+        }
         let planning_user_prompt = format!(
             "Target File: {}\nOther affected files: {}\n{}Current File Preview (first 100 lines):\n```\n{}\n```\n\nUser Request: {}\n\nCreate a clear, file-grounded instruction of what needs to be changed in this file.",
             file_path, other_files_str, session_aux, preview_lines, prompt
@@ -2286,7 +2861,7 @@ pub async fn editor_ai_project_edit_opt(
         let plan_req = serde_json::json!({
             "model": model,
             "messages": [
-                { "role": "system", "content": planning_system_prompt },
+                { "role": "system", "content": &planning_system_prompt },
                 { "role": "user", "content": planning_user_prompt }
             ],
             "stream": false,
@@ -2319,6 +2894,17 @@ pub async fn editor_ai_project_edit_opt(
         if !rulepacks.is_empty() {
             coder_system_prompt.push_str(&rulepacks);
         }
+        if prompt_or_file_touches_ui_styling(&prompt, file_path, &current_content) {
+            coder_system_prompt.push_str("\n\n");
+            coder_system_prompt.push_str(crate::orchestrator::UI_NESTED_COLOR_CONTRAST_RULEPACK);
+        }
+        if !schema_roles.is_empty() && prompt_or_file_touches_roles(&prompt, file_path) {
+            coder_system_prompt.push_str(&format!(
+                "\n\n{}\nDETECTED SCHEMA ROLES: [{}]",
+                crate::orchestrator::METACOGNITIVE_ROLE_UI_AUDIT_RULEPACK,
+                schema_roles.join(", ")
+            ));
+        }
         let coder_aux_note = if session_aux.is_empty() {
             String::new()
         } else {
@@ -2347,12 +2933,52 @@ pub async fn editor_ai_project_edit_opt(
             if let Ok(data) = coder_res.json::<Value>().await {
                 if let Some(msg_content) = data.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_str()) {
                     let cleaned = extract_code_content(msg_content);
-                    let processed = post_process_edited_file(
+                    let processed_raw = post_process_edited_file(
                         &proj_dir,
                         file_path,
                         &cleaned,
                         !file_path.ends_with("schema.prisma"),
                     );
+                    let imp_chk = reconcile_and_validate_local_imports_against_maps(&proj_dir, file_path, &processed_raw);
+                    let mut processed = imp_chk.rewritten;
+                    if let Some(hint) = imp_chk.broken_hint {
+                        debug_log_to_file(format!(
+                            "[AI Project Edit Contract Guard] Retrying '{}' due to broken import:\n{}",
+                            file_path, hint
+                        ));
+                        let retry_req = serde_json::json!({
+                            "model": model,
+                            "messages": [
+                                { "role": "system", "content": coder_system_prompt },
+                                { "role": "user", "content": format!("{}\n\nCONTRACT FIX REQUIRED:\n{}\nReturn the complete corrected file.", coder_user_prompt, hint) }
+                            ],
+                            "stream": false,
+                            "options": build_ollama_options(&model, 0.15, Some(4096))
+                        });
+                        if let Ok(r_res) = post_ollama_chat_with_retry(&client, &retry_req).await {
+                            if let Ok(r_data) = r_res.json::<Value>().await {
+                                if let Some(r_msg) = r_data.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_str()) {
+                                    let r_cleaned = extract_code_content(r_msg);
+                                    let r_proc = post_process_edited_file(
+                                        &proj_dir,
+                                        file_path,
+                                        &r_cleaned,
+                                        !file_path.ends_with("schema.prisma"),
+                                    );
+                                    let r_chk = reconcile_and_validate_local_imports_against_maps(&proj_dir, file_path, &r_proc);
+                                    if r_chk.broken_hint.is_none() {
+                                        processed = r_chk.rewritten;
+                                    } else {
+                                        debug_log_to_file(format!(
+                                            "[AI Project Edit Contract Guard] Skipping broken candidate for '{}': {:?}",
+                                            file_path, r_chk.broken_hint
+                                        ));
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if strip_axiom_inspector_script(&processed).trim() != current_content.trim() {
                         modified_files_map.insert(file_path.clone(), processed);
                     } else {
@@ -2381,5 +3007,75 @@ pub async fn editor_ai_project_edit_opt(
         modified_files: Some(modified_files_map),
         error: None,
     })
+}
+
+#[cfg(test)]
+mod editor_ai_contract_tests {
+    use super::*;
+
+    #[test]
+    fn test_fresh_maps_and_contract_import_cascade() {
+        let base = std::env::temp_dir().join(format!("axiom-editor-contracts-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(base.join("src/hooks")).unwrap();
+        fs::create_dir_all(base.join("src/components")).unwrap();
+        fs::write(
+            base.join("package.json"),
+            r#"{"name":"community","dependencies":{"next":"14.2.0","next-auth":"4.24.0"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            base.join("src/hooks/useUserTier.ts"),
+            "export const useUserTier = () => ({ tier: 'Starter' });\nexport default useUserTier;\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("src/hooks/useUser.ts"),
+            "export const useUser = () => ({ data: null });\nexport default useUser;\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("src/hooks/useExtraHelper.ts"),
+            "export const useExtraHelper = () => true;\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("src/components/Navbar.tsx"),
+            "import { useUserTier } from '@/hooks/useUserTier';\nexport default function Navbar() { return null; }\n",
+        )
+        .unwrap();
+
+        ensure_fresh_project_maps(&base, "test_proj", "src/components/Navbar.tsx");
+        assert!(base.join("axiom-map.json").is_file(), "axiom-map.json must be created");
+        let meta_raw = fs::read_to_string(base.join(".axiom/metadata.json")).expect("metadata.json must be synced");
+        assert!(
+            meta_raw.contains("\"src/components/Navbar.tsx\"") && meta_raw.contains("\"src/hooks/useUserTier.ts\""),
+            "metadata.json must stay in sync with axiom-map.json:\n{}",
+            meta_raw
+        );
+
+        // 1. Valid import -> no broken hint, no rewrite
+        let valid = "import { useUserTier } from '@/hooks/useUserTier';\nexport default function Navbar() { return <nav>{useUserTier().tier}</nav>; }\n";
+        let chk_valid = reconcile_and_validate_local_imports_against_maps(&base, "src/components/Navbar.tsx", valid);
+        assert!(chk_valid.broken_hint.is_none(), "Valid import must pass: {:?}", chk_valid.broken_hint);
+        assert!(chk_valid.auto_redirected.is_empty());
+
+        // 2. Relocated export -> deterministic auto-redirect without LLM call
+        let relocated = "import { useUserTier, useExtraHelper } from '@/hooks/useUserTier';\nexport default function Navbar() { return null; }\n";
+        let chk_redir = reconcile_and_validate_local_imports_against_maps(&base, "src/components/Navbar.tsx", relocated);
+        assert!(chk_redir.broken_hint.is_none(), "Relocated export must resolve via auto-redirect");
+        assert_eq!(chk_redir.auto_redirected.len(), 1);
+        assert!(chk_redir.rewritten.contains("import { useUserTier } from '@/hooks/useUserTier';"));
+        assert!(chk_redir.rewritten.contains("import { useExtraHelper } from '@/hooks/useExtraHelper';"));
+
+        // 3. Hallucinated `useAuthStatus` from `@/hooks/useUserTier` -> compact Contract Hint with NextAuth + useUser
+        let hallucinated = "import { useUserTier, useAuthStatus } from '@/hooks/useUserTier';\nexport default function Navbar() { const a = useAuthStatus(); return null; }\n";
+        let chk_bad = reconcile_and_validate_local_imports_against_maps(&base, "src/components/Navbar.tsx", hallucinated);
+        let hint = chk_bad.broken_hint.expect("Hallucinated export must produce compact contract hint");
+        assert!(hint.contains("BROKEN IMPORT: 'useAuthStatus'"), "Hint:\n{}", hint);
+        assert!(hint.contains("REAL EXPORTS OF src/hooks/useUserTier.ts: [useUserTier]"), "Hint:\n{}", hint);
+        assert!(hint.contains("'next-auth/react' exports:[useSession, signIn, signOut]"), "Hint:\n{}", hint);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }
 

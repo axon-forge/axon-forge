@@ -23,6 +23,7 @@ pub mod brand_logo;
 pub mod compliance;
 pub mod cache_template;
 pub mod updater;
+pub mod diagnostics;
 
 pub use ollama::*;
 pub use project::*;
@@ -370,6 +371,8 @@ pub fn run() {
             get_error_katastar,
             katastar::record_katastar_runtime_error,
             katastar::get_model_progress_telemetry,
+            diagnostics::project_run_general_diagnostics,
+            diagnostics::project_apply_diagnostic_recovery,
             policy_registry::get_policy_registry,
             katastar::export_mini_llm_training_dataset,
             task_start_generation,

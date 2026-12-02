@@ -1750,4 +1750,539 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_ensure_deterministic_prisma_seed_topological_and_idempotent() {
+        let tmp = std::env::temp_dir().join(format!("axiom_seed_tpl_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("prisma")).unwrap();
+        let schema = r#"
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+enum AppointmentStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+}
+model Appointment {
+  id String @id @default(cuid())
+  doctor Doctor @relation(fields: [doctorId], references: [id])
+  doctorId String
+  status AppointmentStatus @default(SCHEDULED)
+  startTime DateTime
+  endTime DateTime
+}
+model Doctor {
+  id String @id @default(cuid())
+  user User @relation(fields: [userId], references: [id])
+  userId String @unique
+  specialty String?
+  appointments Appointment[]
+}
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  name String?
+  hashedPassword String?
+  doctor Doctor?
+}
+model Session {
+  id String @id @default(cuid())
+  sessionToken String @unique
+}
+"#;
+        std::fs::write(tmp.join("prisma/schema.prisma"), schema).unwrap();
+        assert!(ensure_deterministic_prisma_seed(&tmp));
+        let seed_js = std::fs::read_to_string(tmp.join("prisma/seed.cjs")).unwrap();
+        let pos_user = seed_js.find("seeded['User']").unwrap();
+        let pos_doc = seed_js.find("seeded['Doctor']").unwrap();
+        let pos_appt = seed_js.find("seeded['Appointment']").unwrap();
+        assert!(
+            pos_user < pos_doc && pos_doc < pos_appt,
+            "Seed order must be User -> Doctor -> Appointment:\n{}",
+            seed_js
+        );
+        assert!(
+            !seed_js.contains("prisma.session.create"),
+            "NextAuth Session table must not be seeded"
+        );
+        assert!(seed_js.contains("SCHEDULED"), "Enum values from schema must be used");
+        assert!(seed_js.contains("findMany({ take: 6 })"), "Seed must be idempotent");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SeedFieldMeta {
+    name: String,
+    ty: String,
+    optional: bool,
+    list: bool,
+    is_id: bool,
+    has_default: bool,
+    is_unique: bool,
+    is_updated_at: bool,
+    is_enum: bool,
+    is_relation: bool,
+}
+
+#[derive(Debug, Clone)]
+struct SeedModelMeta {
+    name: String,
+    fields: Vec<SeedFieldMeta>,
+    fk_targets: std::collections::BTreeMap<String, (String, String)>,
+}
+
+fn prisma_delegate_name(model_name: &str) -> String {
+    let mut chars = model_name.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_lowercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+/// Generates a schema-driven, FK-topologically-ordered, idempotent `prisma/seed.cjs`
+/// (zero extra dependencies — executes directly with `node prisma/seed.cjs`).
+/// Never overwrites an existing non-empty `prisma/seed.cjs`.
+pub fn ensure_deterministic_prisma_seed(proj_dir: &std::path::Path) -> bool {
+    let schema_path = [
+        proj_dir.join("prisma/schema.prisma"),
+        proj_dir.join("schema.prisma"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file());
+    let Some(schema_path) = schema_path else {
+        return false;
+    };
+    let seed_path = proj_dir.join("prisma/seed.cjs");
+    if seed_path.is_file()
+        && std::fs::metadata(&seed_path)
+            .map(|m| m.len() > 80)
+            .unwrap_or(false)
+    {
+        return true;
+    }
+    let Ok(src) = std::fs::read_to_string(&schema_path) else {
+        return false;
+    };
+
+    let ir = parse_prisma_schema(&src);
+    if ir.models.is_empty() {
+        return false;
+    }
+    let enum_map: std::collections::HashMap<String, Vec<String>> = ir
+        .enums
+        .iter()
+        .map(|e| (e.name.clone(), e.values.clone()))
+        .collect();
+    let model_names: std::collections::HashSet<String> =
+        ir.models.iter().map(|m| m.name.clone()).collect();
+
+    let re_rel = regex::Regex::new(
+        r"@relation\s*\([^)]*fields\s*:\s*\[\s*([A-Za-z_][A-Za-z0-9_]*)\s*\][^)]*references\s*:\s*\[\s*([A-Za-z_][A-Za-z0-9_]*)\s*\]",
+    )
+    .ok();
+
+    let mut models: Vec<SeedModelMeta> = Vec::new();
+    let mut cur_model: Option<SeedModelMeta> = None;
+
+    for raw_line in src.lines() {
+        let t = raw_line.trim();
+        if cur_model.is_none() {
+            let parts: Vec<&str> = t.split_whitespace().collect();
+            if parts.len() >= 2 && parts[0] == "model" && t.contains('{') && !t.ends_with('}') {
+                cur_model = Some(SeedModelMeta {
+                    name: parts[1].trim_end_matches('{').to_string(),
+                    fields: Vec::new(),
+                    fk_targets: std::collections::BTreeMap::new(),
+                });
+            }
+            continue;
+        }
+        if t.starts_with('}') {
+            if let Some(m) = cur_model.take() {
+                models.push(m);
+            }
+            continue;
+        }
+        if t.is_empty() || t.starts_with("//") || t.starts_with("@@") {
+            continue;
+        }
+        if let Some(ref mut m) = cur_model {
+            let parts: Vec<&str> = t.split_whitespace().collect();
+            if parts.len() < 2 {
+                continue;
+            }
+            let fname = parts[0].to_string();
+            let raw_ty = parts[1];
+            let list = raw_ty.contains("[]");
+            let optional = raw_ty.contains('?');
+            let ty = raw_ty.replace("[]", "").replace('?', "");
+            let is_relation = model_names.contains(&ty);
+            let is_enum = enum_map.contains_key(&ty);
+
+            if is_relation {
+                if let Some(ref re) = re_rel {
+                    if let Some(cap) = re.captures(t) {
+                        let fk_field = cap[1].to_string();
+                        let ref_field = cap[2].to_string();
+                        m.fk_targets.insert(fk_field, (ty.clone(), ref_field));
+                    }
+                }
+            }
+
+            m.fields.push(SeedFieldMeta {
+                name: fname,
+                ty,
+                optional,
+                list,
+                is_id: t.contains("@id"),
+                has_default: t.contains("@default("),
+                is_unique: t.contains("@unique"),
+                is_updated_at: t.contains("@updatedAt"),
+                is_enum,
+                is_relation,
+            });
+        }
+    }
+
+    const SKIP_MODELS: &[&str] = &["Account", "Session", "VerificationToken"];
+    models.retain(|m| !SKIP_MODELS.contains(&m.name.as_str()));
+    if models.is_empty() {
+        return false;
+    }
+
+    // Topological sort: parent models referenced by FKs come first
+    let mut ordered: Vec<SeedModelMeta> = Vec::with_capacity(models.len());
+    let mut placed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut remaining = models;
+    for _ in 0..=remaining.len() {
+        if remaining.is_empty() {
+            break;
+        }
+        let mut next_rem = Vec::new();
+        let mut progressed = false;
+        for m in remaining {
+            let deps_ready = m.fk_targets.values().all(|(parent, _)| {
+                parent == &m.name || placed.contains(parent) || SKIP_MODELS.contains(&parent.as_str())
+            });
+            if deps_ready {
+                placed.insert(m.name.clone());
+                ordered.push(m);
+                progressed = true;
+            } else {
+                next_rem.push(m);
+            }
+        }
+        remaining = next_rem;
+        if !progressed && !remaining.is_empty() {
+            let first = remaining.remove(0);
+            placed.insert(first.name.clone());
+            ordered.push(first);
+        }
+    }
+
+    let mut js = String::from(
+        "// Auto-generated schema-driven idempotent database seed (zero extra dependencies).\n\
+const { PrismaClient } = require('@prisma/client');\n\
+const prisma = new PrismaClient();\n\n\
+async function main() {\n\
+  const seeded = {};\n\n",
+    );
+
+    for m in &ordered {
+        let delegate = prisma_delegate_name(&m.name);
+        if delegate.is_empty() {
+            continue;
+        }
+        let has_unique_fk = m
+            .fields
+            .iter()
+            .any(|f| f.is_unique && m.fk_targets.contains_key(&f.name));
+        let target_count = if has_unique_fk { 4 } else { 5 };
+
+        js.push_str(&format!(
+            "  // Seed model: {mname}\n\
+  try {{\n\
+    const existing = await prisma.{del}.findMany({{ take: 6 }});\n\
+    if (existing.length > 0) {{\n\
+      seeded['{mname}'] = existing;\n\
+    }} else {{\n\
+      const created = [];\n\
+      for (let i = 0; i < {cnt}; i++) {{\n",
+            mname = m.name,
+            del = delegate,
+            cnt = target_count
+        ));
+
+        let mut fk_guards = String::new();
+        let mut field_assignments: Vec<String> = Vec::new();
+
+        for f in &m.fields {
+            if f.is_relation || f.list || f.is_updated_at {
+                continue;
+            }
+            if f.is_id && f.has_default {
+                continue;
+            }
+            if f.name == "createdAt" && f.has_default {
+                continue;
+            }
+            if let Some((parent_model, ref_field)) = m.fk_targets.get(&f.name) {
+                if parent_model == &m.name {
+                    if !f.optional {
+                        fk_guards.push_str("        continue;\n");
+                    }
+                    continue;
+                }
+                let p_var = format!("p_{}", f.name);
+                if f.is_unique {
+                    fk_guards.push_str(&format!(
+                        "        const {pv} = (seeded['{pm}'] || [])[i];\n\
+        if (!{pv}) break;\n",
+                        pv = p_var,
+                        pm = parent_model
+                    ));
+                } else if !f.optional {
+                    fk_guards.push_str(&format!(
+                        "        const {pv}_list = seeded['{pm}'] || [];\n\
+        if ({pv}_list.length === 0) break;\n\
+        const {pv} = {pv}_list[i % {pv}_list.length];\n",
+                        pv = p_var,
+                        pm = parent_model
+                    ));
+                } else {
+                    fk_guards.push_str(&format!(
+                        "        const {pv}_list = seeded['{pm}'] || [];\n\
+        const {pv} = {pv}_list.length > 0 ? {pv}_list[i % {pv}_list.length] : null;\n",
+                        pv = p_var,
+                        pm = parent_model
+                    ));
+                }
+                if f.optional {
+                    field_assignments.push(format!(
+                        "          ...({pv} ? {{ {fname}: {pv}.{rfield} }} : {{}})",
+                        pv = p_var,
+                        fname = f.name,
+                        rfield = ref_field
+                    ));
+                } else {
+                    field_assignments.push(format!(
+                        "          {fname}: {pv}.{rfield}",
+                        fname = f.name,
+                        pv = p_var,
+                        rfield = ref_field
+                    ));
+                }
+                continue;
+            }
+
+            let fl = f.name.to_lowercase();
+            let useful_optional = matches!(
+                fl.as_str(),
+                "name"
+                    | "title"
+                    | "email"
+                    | "description"
+                    | "details"
+                    | "notes"
+                    | "status"
+                    | "specialty"
+                    | "phone"
+                    | "role"
+            );
+            if f.optional && !useful_optional {
+                continue;
+            }
+            if f.has_default && !f.is_enum && !useful_optional && fl != "email" {
+                continue;
+            }
+
+            let expr = if f.is_enum {
+                let vals = enum_map.get(&f.ty).cloned().unwrap_or_default();
+                if vals.is_empty() {
+                    continue;
+                }
+                let arr_lit = vals
+                    .iter()
+                    .map(|v| format!("'{}'", v))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("[{}][i % {}]", arr_lit, vals.len())
+            } else {
+                match f.ty.as_str() {
+                    "String" => {
+                        if f.is_id {
+                            format!("`seed-{}-${{i + 1}}`", delegate)
+                        } else if fl.contains("email") {
+                            format!("`{}.${{i + 1}}@demo.local`", delegate)
+                        } else if fl.contains("password") {
+                            "'$2a$10$demoSeedHashPlaceholder000000000000000000000000000000'".to_string()
+                        } else if fl.contains("phone") {
+                            "`+1-555-010${i + 1}`".to_string()
+                        } else if fl.contains("slug")
+                            || fl.contains("code")
+                            || fl.contains("sku")
+                            || fl.contains("number")
+                            || f.is_unique
+                        {
+                            format!("`{}-${{i + 1}}`", delegate)
+                        } else if fl == "name" {
+                            format!("`{} ${{i + 1}}`", m.name)
+                        } else if fl == "title" {
+                            format!("`{} Record #${{i + 1}}`", m.name)
+                        } else {
+                            format!("`{} {} #${{i + 1}}`", m.name, f.name)
+                        }
+                    }
+                    "Int" | "BigInt" => {
+                        if f.is_id {
+                            "i + 1".to_string()
+                        } else if fl.contains("price") || fl.contains("amount") || fl.contains("rate") {
+                            "(i + 1) * 75".to_string()
+                        } else {
+                            "(i + 1) * 10".to_string()
+                        }
+                    }
+                    "Float" | "Decimal" => "Number(((i + 1) * 42.5).toFixed(2))".to_string(),
+                    "Boolean" => "(i % 2 === 0)".to_string(),
+                    "DateTime" => {
+                        if fl.contains("end") || fl.contains("checkout") || fl.contains("due") {
+                            "new Date(Date.now() + (i - 1) * 86400000 + 3600000)".to_string()
+                        } else {
+                            "new Date(Date.now() + (i - 1) * 86400000)".to_string()
+                        }
+                    }
+                    "Json" => "{ seeded: true }".to_string(),
+                    _ => continue,
+                }
+            };
+            field_assignments.push(format!("          {}: {}", f.name, expr));
+        }
+
+        js.push_str(&fk_guards);
+        js.push_str(&format!(
+            "        try {{\n\
+          const row = await prisma.{del}.create({{\n\
+            data: {{\n\
+{fields}\n\
+            }},\n\
+          }});\n\
+          created.push(row);\n\
+        }} catch (_err) {{}}\n\
+      }}\n\
+      seeded['{mname}'] = created;\n\
+    }}\n\
+  }} catch (_modelErr) {{}}\n\n",
+            del = delegate,
+            fields = field_assignments.join(",\n"),
+            mname = m.name
+        ));
+    }
+
+    js.push_str(
+        "}\n\n\
+main()\n\
+  .catch((e) => { console.error('[Seed Warning]', e?.message || e); })\n\
+  .finally(async () => { await prisma.$disconnect(); });\n",
+    );
+
+    if let Some(parent) = seed_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&seed_path, js).is_ok()
+}
+
+/// Executes `node prisma/seed.cjs` if present (synchronous, idempotent, non-fatal).
+pub fn run_prisma_seed_if_present(proj_dir: &std::path::Path) -> Result<String, String> {
+    let seed_path = proj_dir.join("prisma/seed.cjs");
+    if !seed_path.is_file() {
+        return Ok(String::new());
+    }
+    let mut cmd = std::process::Command::new("node");
+    cmd.arg(&seed_path).current_dir(proj_dir);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    match cmd.output() {
+        Ok(out) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).to_string()),
+        Ok(out) => Err(String::from_utf8_lossy(&out.stderr).to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Returns true only when `.env.local` or `.env` configures `DATABASE_URL` against a local database
+/// (`localhost`, `127.0.0.1`, or `file:` SQLite). Never true for cloud/remote DBs.
+pub fn is_local_database_url(proj_dir: &std::path::Path) -> bool {
+    for env_name in [".env.local", ".env"] {
+        let p = proj_dir.join(env_name);
+        if let Ok(content) = std::fs::read_to_string(p) {
+            for line in content.lines() {
+                let t = line.trim();
+                if t.starts_with('#') || !t.contains("DATABASE_URL") {
+                    continue;
+                }
+                if let Some((_, val)) = t.split_once('=') {
+                    let v = val.trim().trim_matches('"').trim_matches('\'').to_lowercase();
+                    if v.contains("localhost") || v.contains("127.0.0.1") || v.starts_with("file:") {
+                        return true;
+                    }
+                    if !v.is_empty() {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns true when `prisma db push` output indicates an un-pushable existing local schema/data conflict
+/// that requires `--force-reset`.
+pub fn prisma_push_needs_force_reset(output_text: &str) -> bool {
+    let low = output_text.to_lowercase();
+    low.contains("force-reset")
+        || low.contains("cannot be executed")
+        || low.contains("existing null values")
+}
+
+/// Builds `(program, args)` for `prisma db push` (preferring local `node_modules/prisma/build/index.js`).
+pub fn prisma_push_command_spec(
+    proj_dir: &std::path::Path,
+    force_reset: bool,
+    skip_generate: bool,
+) -> (String, Vec<String>) {
+    let local_prisma_js = proj_dir.join("node_modules").join("prisma").join("build").join("index.js");
+    let mut tail_args: Vec<String> = vec!["db".into(), "push".into()];
+    if force_reset {
+        tail_args.push("--force-reset".into());
+    }
+    tail_args.push("--accept-data-loss".into());
+    if skip_generate {
+        tail_args.push("--skip-generate".into());
+    }
+    if local_prisma_js.exists() {
+        let mut args = vec![local_prisma_js.to_string_lossy().to_string()];
+        args.extend(tail_args);
+        ("node".to_string(), args)
+    } else {
+        #[cfg(target_os = "windows")]
+        {
+            let mut args = vec!["/C".into(), "npx".into(), "-y".into(), "prisma@5.22.0".into()];
+            args.extend(tail_args);
+            ("cmd".to_string(), args)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut args = vec!["-y".into(), "prisma@5.22.0".into()];
+            args.extend(tail_args);
+            ("npx".to_string(), args)
+        }
+    }
 }

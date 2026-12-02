@@ -1,0 +1,49 @@
+{
+  "manifestId": "web_community_pulse",
+  "platform": "web",
+  "projectType": "nextjs",
+  "resolvedStack": "Next.js 14 + TypeScript + Tailwind CSS + Prisma + NextAuth + Recharts",
+  "name": "CommunityPulse Resident Portal",
+  "description": "CommunityPulse is a web application designed for housing communities, providing residents with personalized dashboards to monitor community finances, communicate with neighbors, propose repairs, and report issues directly to the manager. The platform enhances transparency and engagement through real-time notifications and an interactive user experience.",
+  "metadata": {
+    "name": "CommunityPulse Resident Portal",
+    "description": "CommunityPulse housing community portal for resident accounts, financial transparency, issue reporting, maintenance projects, contractors, shared inventory, and democratic voting."
+  },
+  "softwareSpecs": {
+    "services": [],
+    "customPackages": [],
+    "dataViews": [],
+    "customInstructions": "1. Korisnički nalozi i uloge\n1. Registracija i prijava stanara.\n2. Personalizovani dashboard za svakog korisnika.\n3. Tri tipa korisničkih naloga:\n   - User (Stanar): stanar koji koristi platformu i učestvuje u radu zajednice.\n   - Admin: izabrani stanar koji upravlja platformom.\n   - Upravnik: profesionalno odgovorno lice za upravljanje stambenom zajednicom.\n4. Različiti dashboard-i i privilegije u zavisnosti od korisničke uloge.\n5. Poseban profil Upravnika.\n6. Mogućnost ocenjivanja rada Upravnika.\n2. Finansijska transparentnost\n7. Pregled trenutnog stanja novca na računu stambene zajednice.\n8. Transparentan pregled svih prihoda i rashoda.\n9. Evidencija svih računa i troškova stambene zajednice.\n10. Praćenje mesečnih uplata stanara.\n11. Evidencija stanara koji nisu izmirili mesečne obaveze.\n12. Praćenje troškova popravki i održavanja.\n13. Mogućnost komentarisanja finansijskih transakcija od strane stanara.\n14. Izveštaji o finansijskom poslovanju zajednice.\n15. Analitika troškova i aktivnosti zajednice.\n3. Prijava problema i komunikacija\n16. Kreiranje javnih prijava problema Upravniku.\n17. Kreiranje anonimnih prijava.\n18. Kreiranje privatnih upita Upravniku.\n19. Predlaganje popravki i unapređenja zajedničkih prostorija.\n20. Slanje zahteva za organizovanje sastanaka stanara.\n21. Dodavanje fotografija uz prijave problema.\n22. Praćenje statusa prijavljenih problema.\n23. Kategorisanje prijava (hitne popravke, čistoća, sigurnost itd.).\n24. Direktna komunikacija sa Upravnikom, bez posredovanja njegovih zamenika.\n25. Forum za diskusiju između stanara.\n26. Mogućnost komentarisanja predloga, problema i rešenja.\n4. Projekti i održavanje zgrade\n27. Sekcija za projekte stambene zajednice.\n28. Kreiranje predloga projekata (npr. popravka lifta, sređivanje dvorišta).\n29. Definisanje planiranih troškova za svaki projekat.\n30. Praćenje realizacije projekata.\n31. Evidencija angažovanih izvođača i firmi.\n32. Sistem odlučivanja o tome ko će biti angažovan za realizaciju projekata.\n33. Evidencija troškova realizovanih projekata.\n34. Evidencija zajedničkog inventara.\n35. Praćenje potreba za zamenom i nabavkom zajedničkog inventara.\n5. Glasanje i demokratsko odlučivanje\n36. Sistem glasanja stanara o važnim pitanjima.\n37. Glasanje o odobravanju budžeta.\n38. Glasanje o predloženim projektima i popravkama.\n39. Glasanje o promenama pravilnika zajednice.\n40. Sistem izbora i glasanja za Upravnika.\n41. Mogućnost kandidovanja stanara za određene pozicije."
+  },
+  "files": [
+    { "path": "package.json", "description": "Next.js 14, React 18, TypeScript, Tailwind CSS, Prisma 5, NextAuth v4, Zod, Recharts, lucide-react.", "language": "json" },
+    { "path": "prisma/schema.prisma", "description": "Prisma schema with User (Role: RESIDENT/ADMIN/MANAGER), CommunityAccount, FinancialTransaction, Issue, Comment, Notification, Project, Contractor, InventoryItem, Vote, ManagerRating.", "language": "prisma" },
+    { "path": "src/lib/prisma.ts", "description": "Singleton PrismaClient export.", "language": "typescript" },
+    { "path": "src/types/index.ts", "description": "Shared TypeScript interfaces and enums for housing community entities.", "language": "typescript" },
+    { "path": "src/app/globals.css", "description": "Global CSS with Tailwind directives and clean accessible styling.", "language": "css" },
+    { "path": "src/app/layout.tsx", "description": "Root layout wrapped in SessionProvider, Navbar, main, and Footer.", "language": "typescript" },
+    { "path": "src/app/page.tsx", "description": "Landing page for CommunityPulse Resident Portal.", "language": "typescript" },
+    { "path": "src/app/dashboard/page.tsx", "description": "Personalized dashboard displaying community financial summary, KPIs, Recharts charts, and resident activity.", "language": "typescript" },
+    { "path": "src/app/dashboard/financialOverview/page.tsx", "description": "Financial overview showing community balance, income/expenses, monthly dues, unpaid residents tracker, and transaction comments.", "language": "typescript" },
+    { "path": "src/app/dashboard/issueTracking/page.tsx", "description": "Issue tracking page for public, anonymous, and private reports to the manager with categories and status tracking.", "language": "typescript" },
+    { "path": "src/app/dashboard/projectManagement/page.tsx", "description": "Project management page for building repairs, budgets, hired contractors, and shared building inventory.", "language": "typescript" },
+    { "path": "src/app/dashboard/votingSystem/page.tsx", "description": "Democratic voting system for budgets, projects, community rules, manager elections, and candidate nominations.", "language": "typescript" },
+    { "path": "src/app/dashboard/socialFeed/page.tsx", "description": "Resident discussion forum, meeting requests, and proposals with comments.", "language": "typescript" },
+    { "path": "src/app/dashboard/notificationSystem/page.tsx", "description": "Real-time notifications center and direct manager communication.", "language": "typescript" },
+    { "path": "src/app/dashboard/userManagement/page.tsx", "description": "User roles directory (Resident, Admin, Manager), special Manager profile, and manager performance ratings.", "language": "typescript" },
+    { "path": "src/app/login/page.tsx", "description": "Login page using NextAuth credentials provider.", "language": "typescript" },
+    { "path": "src/app/register/page.tsx", "description": "Registration page posting to /api/register then signing in.", "language": "typescript" },
+    { "path": "src/app/api/auth/[...nextauth]/route.ts", "description": "NextAuth v4 authentication handler.", "language": "typescript" },
+    { "path": "src/app/api/register/route.ts", "description": "Registration API creating hashed user in Prisma.", "language": "typescript" },
+    { "path": "src/app/api/issues/route.ts", "description": "GET and POST API route for Issue reports.", "language": "typescript" },
+    { "path": "src/app/api/projects/route.ts", "description": "GET and POST API route for community building projects.", "language": "typescript" },
+    { "path": "src/app/api/votes/route.ts", "description": "GET and POST API route for democratic votes and ballots.", "language": "typescript" },
+    { "path": "src/app/api/comments/route.ts", "description": "GET and POST API route for comments on transactions, issues, and proposals.", "language": "typescript" },
+    { "path": "src/app/api/notifications/route.ts", "description": "GET and POST API route for resident notifications.", "language": "typescript" },
+    { "path": "src/hooks/useIssues.ts", "description": "Client hook fetching /api/issues with safe array fallback.", "language": "typescript" },
+    { "path": "src/hooks/useProjects.ts", "description": "Client hook fetching /api/projects with safe array fallback.", "language": "typescript" },
+    { "path": "src/hooks/useVotes.ts", "description": "Client hook fetching /api/votes with safe array fallback.", "language": "typescript" },
+    { "path": "src/components/Navbar.tsx", "description": "Responsive navigation bar.", "language": "typescript" },
+    { "path": "src/components/Footer.tsx", "description": "Compact horizontal footer.", "language": "typescript" }
+  ]
+}

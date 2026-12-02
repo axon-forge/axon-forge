@@ -357,7 +357,7 @@ pub fn derive_deterministic_brief(name: &str, description: &str, extra_prompt: O
     } else if has_any_token(
         &tokens,
         &[
-            "cad", "3d", "mesh", "architect", "architecture", "design", "canvas", "studio",
+            "cad", "3d", "mesh", "architect", "architecture", "design", "canvas",
             "render", "vector", "illustrator", "creative",
         ],
     ) {
@@ -399,6 +399,7 @@ pub fn derive_deterministic_brief(name: &str, description: &str, extra_prompt: O
         &[
             "analytics", "telemetry", "metric", "metrics", "data", "bi", "chart", "charts",
             "inspection", "inspector", "monitor", "monitoring", "site", "field",
+            "lab", "laboratory", "cryo", "sensor", "sensors", "calibration",
         ],
     ) {
         ("analytics", "grid", "#3B82F6", "#6366F1", "#38BDF8", "#0A1122")
@@ -410,6 +411,10 @@ pub fn derive_deterministic_brief(name: &str, description: &str, extra_prompt: O
         ],
     ) {
         ("developer", "hexagon", "#6366F1", "#06B6D4", "#818CF8", "#0B1020")
+    } else if has_any_token(&tokens, &["studio"]) {
+        // Low-priority fallback so generic app suffixes ("Telemetry Studio", "Data Studio")
+        // never override domain-specific keywords above.
+        ("creative", "prism", "#F97316", "#6366F1", "#FBBF24", "#12101B")
     } else {
         ("general", "spark", "#6366F1", "#10B981", "#38BDF8", "#0B1120")
     };
@@ -1788,6 +1793,20 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         let cad = derive_deterministic_brief("ForgeCAD", "3D parametric modeling studio", None);
         assert_eq!(cad.industry, "creative");
         assert_eq!(cad.motif, "prism");
+
+        // Generic suffix "Studio" must NOT override domain keywords like "Telemetry" / "Lab"
+        let cryo = derive_deterministic_brief(
+            "CryoLab Telemetry Studio",
+            "Cryogenic sensor calibration and telemetry desktop workbench.",
+            None,
+        );
+        assert_eq!(cryo.industry, "analytics");
+        assert_eq!(cryo.motif, "grid");
+
+        // Pure creative studio without another domain still falls back to creative/prism
+        let studio = derive_deterministic_brief("PixelCraft Studio", "Creative authoring suite", None);
+        assert_eq!(studio.industry, "creative");
+        assert_eq!(studio.motif, "prism");
 
         // Long titles wrap cleanly into 2 lines inside OG image and never use clipped font-size="72"
         let vars = render_logo_variants(&freight);

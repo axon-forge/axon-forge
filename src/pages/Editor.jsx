@@ -9,6 +9,7 @@ import { useParams, useNavigate, useLocation } from 'react-router-dom';
 
 import Editor, { DiffEditor, loader } from '@monaco-editor/react';
 import CopilotWidget from '../components/CopilotWidget';
+import GeneralTestsModal from '../components/GeneralTestsModal';
 
 // Configure Monaco to load locally from public/vs folder to prevent any CDN network errors or offline crashes
 loader.config({
@@ -23,7 +24,7 @@ import {
   File, Folder, FolderOpen, Send, Loader2, Check, X,
   RotateCcw, RotateCw, Sparkles, Code2, AlertCircle, Eye, Monitor,
   FunctionSquare, Search, Info, Terminal, Settings,
-  MousePointer, Crosshair, Play, Smartphone, Copy
+  MousePointer, Crosshair, Play, Smartphone, Copy, Activity
 } from 'lucide-react';
 
 // ==================== HELPERS ====================
@@ -619,6 +620,7 @@ export default function EditorPage() {
   const [cdpPort, setCdpPort] = useState(null);
   const [cdpConnected, setCdpConnected] = useState(false);
   const [showTerminal, setShowTerminal] = useState(false);
+  const [showGeneralTests, setShowGeneralTests] = useState(false);
   const [compileError, setCompileError] = useState(null);
   const [healingInProgress, setHealingInProgress] = useState(false);
   const [healStatus, setHealStatus] = useState('');
@@ -699,8 +701,53 @@ export default function EditorPage() {
   // Preview Route Tracking & Runtime Error Bridge
   const [currentPreviewRoute, setCurrentPreviewRoute] = useState('/');
   const lastPreviewRouteRef = useRef('/');
+  const pendingRestoreRouteRef = useRef(null);
   const [previewRuntimeError, setPreviewRuntimeError] = useState(null);
   const [aiExternalPrompt, setAiExternalPrompt] = useState(null);
+
+  const restartServerAndRestoreRoute = useCallback(async () => {
+    const targetRoute = lastPreviewRouteRef.current || currentPreviewRoute || '/';
+    pendingRestoreRouteRef.current = targetRoute;
+    if (!serverRunning) {
+      return;
+    }
+    setIsServerStopping(true);
+    setIframeLoading(true);
+    setCompileError(null);
+    setPreviewRuntimeError(null);
+    setStatusMsg(`Restarting dev server & returning to ${targetRoute}...`);
+    try {
+      await window.electronAPI.server.stop(projectId);
+      setServerRunning(false);
+      setCdpPort(null);
+      setCdpConnected(false);
+    } catch (e) {
+      console.warn('Error stopping server before Apply restart:', e);
+    } finally {
+      setIsServerStopping(false);
+    }
+    await new Promise(resolve => setTimeout(resolve, 350));
+    setIsServerStarting(true);
+    try {
+      const res = await window.electronAPI.server.start({
+        projectId,
+        platform: project?.manifest?.platform || project?.platform || (isMobileExpo ? 'mobile' : 'web'),
+        techStack: project?.manifest?.techStack?.framework || (isMobileExpo ? 'expo' : 'nextjs'),
+      });
+      if (res && res.success) {
+        if (res.cdpPort) {
+          setCdpPort(res.cdpPort);
+        }
+      } else {
+        setIsServerStarting(false);
+        setIframeLoading(false);
+      }
+    } catch (e) {
+      console.warn('Error starting server after Apply:', e);
+      setIsServerStarting(false);
+      setIframeLoading(false);
+    }
+  }, [currentPreviewRoute, serverRunning, projectId, project, isMobileExpo]);
 
   // Helper to resolve route path to actual project file (strict priority: pages over API routes)
   const resolveRouteToFile = useCallback((routePath) => {
@@ -909,8 +956,25 @@ export default function EditorPage() {
           if (detectedUrl.includes('0.0.0.0')) {
             detectedUrl = detectedUrl.replace('0.0.0.0', 'localhost');
           }
-          console.log('[Editor] Auto-detected local server URL from logs:', detectedUrl);
-          setPreviewUrl(detectedUrl);
+          const baseOrigin = detectedUrl.replace(/\/$/, '');
+          const restoreRoute = pendingRestoreRouteRef.current;
+          const finalUrl = restoreRoute && restoreRoute !== '/'
+            ? `${baseOrigin}${restoreRoute.startsWith('/') ? restoreRoute : '/' + restoreRoute}`
+            : baseOrigin;
+          if (restoreRoute) {
+            pendingRestoreRouteRef.current = null;
+            setCurrentPreviewRoute(restoreRoute);
+            lastPreviewRouteRef.current = restoreRoute;
+          }
+          console.log('[Editor] Auto-detected local server URL from logs:', finalUrl);
+          setPreviewUrl(finalUrl);
+          if (webviewRef.current && restoreRoute) {
+            setTimeout(() => {
+              if (webviewRef.current) {
+                webviewRef.current.src = finalUrl;
+              }
+            }, 250);
+          }
         }
 
         const routeMatch = text.match(/(?:Compiling|GET|POST)\s+(\/[a-zA-Z0-9_\-\/]+)/i);
@@ -2016,14 +2080,9 @@ export default function EditorPage() {
     // 3. Unmount the DiffEditor immediately
     setPendingContent(null);
 
-    // 4. Refresh preview iframe when styling config changed so HMR/Tailwind/Theme reloads cleanly
-    const targetLower = targetPath.toLowerCase();
-    if (showPreview && serverRunning && webviewRef.current && (targetLower.endsWith('tailwind.config.js') || targetLower.endsWith('globals.css') || targetLower.endsWith('theme.ts'))) {
-      setTimeout(() => {
-        if (webviewRef.current) {
-          webviewRef.current.src = webviewRef.current.src;
-        }
-      }, 400);
+    // 4. Restart preview dev server cleanly and return user to the exact page they were viewing
+    if (serverRunning) {
+      await restartServerAndRestoreRoute();
     }
 
     // 5. Git commit
@@ -2031,7 +2090,7 @@ export default function EditorPage() {
     setStatusMsg(`AI changes applied & committed (${targetPath})`);
     setTimeout(() => setStatusMsg(''), 3000);
     return true;
-  }, [activeTab, showPreview, activePreviewFile, serverRunning, projectId, setOpenTabs]);
+  }, [activeTab, showPreview, activePreviewFile, serverRunning, projectId, setOpenTabs, restartServerAndRestoreRoute]);
 
   // Apply a single file's changes in project-level AI view
   const handleApplyProjectFile = useCallback(async (filePath, newContent) => {
@@ -2066,18 +2125,13 @@ export default function EditorPage() {
       setPendingContent(null);
     }
 
-    const lower = filePath.toLowerCase();
-    if (showPreview && serverRunning && webviewRef.current && (lower.endsWith('tailwind.config.js') || lower.endsWith('globals.css') || lower.endsWith('theme.ts'))) {
-      setTimeout(() => {
-        if (webviewRef.current) {
-          webviewRef.current.src = webviewRef.current.src;
-        }
-      }, 400);
+    if (serverRunning) {
+      await restartServerAndRestoreRoute();
     }
 
     setStatusMsg(`Applied changes to ${filePath}`);
     setTimeout(() => setStatusMsg(''), 3000);
-  }, [activeTabPath, showPreview, serverRunning, projectId, setOpenTabs]);
+  }, [activeTabPath, serverRunning, projectId, setOpenTabs, restartServerAndRestoreRoute]);
 
   // Discard a single file's changes in project-level AI view
   const handleDiscardProjectFile = useCallback((filePath) => {
@@ -2141,22 +2195,14 @@ export default function EditorPage() {
     setPendingProjectChanges(null);
     setPendingContent(null);
 
-    // 5. Refresh preview iframe when styling config changed
-    const hasStyleConfigChange = written.some(p => {
-      const l = p.toLowerCase();
-      return l.endsWith('tailwind.config.js') || l.endsWith('globals.css') || l.endsWith('theme.ts');
-    });
-    if (showPreview && serverRunning && webviewRef.current && hasStyleConfigChange) {
-      setTimeout(() => {
-        if (webviewRef.current) {
-          webviewRef.current.src = webviewRef.current.src;
-        }
-      }, 400);
+    // 5. Restart preview dev server cleanly and return user to the exact page they were viewing
+    if (serverRunning) {
+      await restartServerAndRestoreRoute();
     }
 
     setStatusMsg(`Successfully applied changes to all files`);
     setTimeout(() => setStatusMsg(''), 3000);
-  }, [showPreview, serverRunning, projectId, setOpenTabs]);
+  }, [serverRunning, projectId, setOpenTabs, restartServerAndRestoreRoute]);
 
   // Discard all changes in project-level AI view
   const handleDiscardAllProjectChanges = useCallback(() => {
@@ -2383,6 +2429,15 @@ export default function EditorPage() {
           title="Toggle Terminal"
         >
           <Terminal className="w-4 h-4" />
+        </button>
+
+        <button
+          onClick={() => setShowGeneralTests(true)}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/25 transition-colors"
+          title="Run General Tests & Bug-Loop Diagnostics"
+        >
+          <Activity className="w-3.5 h-3.5" />
+          General Tests
         </button>
 
         <div className="ml-auto flex items-center gap-2">
@@ -3172,6 +3227,30 @@ export default function EditorPage() {
         onApplyStagedFile={handleCopilotApplyFile}
         onApplyAllStagedFiles={handleCopilotApplyAll}
         onOpenFile={handleCopilotOpenFile}
+      />
+
+      <GeneralTestsModal
+        isOpen={showGeneralTests}
+        onClose={() => setShowGeneralTests(false)}
+        projectId={projectId}
+        recentLogs={serverLogs.slice(-40).map(l => l.text)}
+        onRecoveryComplete={async (fixedPaths) => {
+          if (Array.isArray(fixedPaths) && fixedPaths.length > 0) {
+            for (const fp of fixedPaths) {
+              try {
+                const readRes = await window.electronAPI.project.readFile(projectId, fp);
+                if (readRes && readRes.content !== undefined) {
+                  setOpenTabs(tabs => tabs.map(t => (
+                    t.path === fp ? { ...t, content: readRes.content, isDirty: false } : t
+                  )));
+                }
+              } catch {}
+            }
+          }
+          if (serverRunning) {
+            await restartServerAndRestoreRoute();
+          }
+        }}
       />
     </div>
   );

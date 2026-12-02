@@ -70,6 +70,21 @@ function StepIndicator({ currentStep, steps }) {
 
 function WelcomeStep({ onNext }) {
   const { t } = useI18n();
+  const [licenseAccepted, setLicenseAccepted] = useState(() => {
+    try {
+      return localStorage.getItem('axon_forge_license_accepted_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleLicenseAccepted = (checked) => {
+    setLicenseAccepted(checked);
+    try {
+      localStorage.setItem('axon_forge_license_accepted_v1', checked ? 'true' : 'false');
+    } catch {}
+  };
+
   return (
     <div className="text-center space-y-6">
       <div className="w-20 h-20 mx-auto rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-xl shadow-indigo-500/20">
@@ -110,7 +125,47 @@ function WelcomeStep({ onNext }) {
         </div>
       </div>
 
-      <button onClick={onNext} className="btn-primary px-8">
+      <div className="max-w-lg mx-auto text-left bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
+            Open-Source License &amp; Acceptance Policy (MIT)
+          </span>
+          <span className="text-[11px] text-slate-500">AS-IS Distribution</span>
+        </div>
+        <div className="max-h-32 overflow-y-auto text-[11px] leading-relaxed text-slate-400 font-mono bg-slate-950/70 border border-slate-800/80 rounded-lg p-3 space-y-2">
+          <p className="text-slate-300 font-semibold">Axon Forge — Copyright (c) 2026 Axon Forge Contributors (MIT License)</p>
+          <p>
+            Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+            documentation files, to deal in the Software without restriction, including the rights to use, copy, modify,
+            merge, publish, distribute, sublicense, and/or sell copies of the Software, subject to the MIT copyright notice.
+          </p>
+          <p>
+            Third Party Content: Bundles open-source libraries under their respective MIT, Apache-2.0, BSD, and ISC licenses.
+          </p>
+          <p>
+            THIS SOFTWARE IS DISTRIBUTED &quot;AS-IS&quot; WITHOUT ANY WARRANTIES, CONDITIONS AND REPRESENTATIONS WHETHER
+            EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION THE IMPLIED WARRANTIES AND CONDITIONS OF MERCHANTABILITY,
+            FITNESS FOR A PARTICULAR PURPOSE, DURABILITY, OR NON-INFRINGEMENT.
+          </p>
+        </div>
+        <label className="flex items-start gap-2.5 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={licenseAccepted}
+            onChange={(e) => toggleLicenseAccepted(e.target.checked)}
+            className="mt-0.5 w-4 h-4 rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-indigo-500"
+          />
+          <span className="text-xs text-slate-300">
+            I accept the Axon Forge Open-Source License (MIT) &amp; AS-IS disclaimer
+          </span>
+        </label>
+      </div>
+
+      <button
+        onClick={onNext}
+        disabled={!licenseAccepted}
+        className={`btn-primary px-8 ${!licenseAccepted ? 'opacity-50 cursor-not-allowed' : ''}`}
+      >
         Get Started
         <ChevronRight className="w-5 h-5" />
       </button>

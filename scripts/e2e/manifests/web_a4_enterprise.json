@@ -1,0 +1,136 @@
+{
+  "manifestId": "web_a4_enterprise",
+  "platform": "web",
+  "projectType": "nextjs",
+  "complexityTier": "enterprise",
+  "resolvedStack": "Next.js 14 + TypeScript + Tailwind CSS + Prisma + NextAuth + Recharts",
+  "name": "StayPulse Hospitality & Revenue OS",
+  "description": "StayPulse Hospitality & Revenue OS is an enterprise multi-property hotel, resort, and vacation rental operations & revenue optimization platform featuring live occupancy telemetry, dynamic pricing rules, interactive room-by-day reservation timelines, housekeeping & maintenance dispatch, guest CRM, itemized invoicing, OTA channel sync hub, automated guest messaging triggers, staff shift scheduling, and role-based NextAuth access on PostgreSQL + Prisma.",
+  "metadata": {
+    "name": "StayPulse Hospitality & Revenue OS",
+    "complexityTier": "enterprise",
+    "description": "Enterprise multi-property hospitality operations, reservation timeline, housekeeping board, dynamic pricing, billing, and OTA channel sync platform."
+  },
+  "features": [
+    "Multi-property operational overview dashboard with live occupancy, ADR, RevPAR, and total revenue KPIs",
+    "30-day interactive stacked occupancy & arrivals/departures Recharts chart with timeframe filters (7D / 30D / 90D)",
+    "Revenue forecasting & dynamic pricing breakdown chart by booking channel (Direct, Booking.com, Airbnb, Expedia)",
+    "Interactive room-by-day reservation timeline / calendar schedule with color-coded stay bars",
+    "Full reservation CRUD workflow (create new reservation with property/room/guest selection, edit status, check-in, check-out, cancel)",
+    "Multi-filter reservations table (search by guest/confirmation code, status tabs, date range filter, sorting)",
+    "Room & unit inventory management (room categories, nightly base rate, floor, occupancy status, cleaning state)",
+    "Housekeeping & room readiness board (Dirty / In Progress / Inspected / Ready status transitions & staff assignment)",
+    "Maintenance work order tracker (priority badges, affected room, assigned technician, resolution log)",
+    "Guest CRM directory with stay history, VIP tags, lifetime spend, and preferences",
+    "Guest check-in / check-out arrival queue widget with one-click check-in action",
+    "Dynamic pricing rules engine (seasonal multipliers, weekend surcharges, high-demand auto-adjust rules)",
+    "Promo codes & seasonal discount campaign manager",
+    "Invoices & guest billing ledger (paid, pending, overdue status pills, itemized totals, payment recording)",
+    "Channel manager & OTA sync hub (connection status cards, sync logs, webhook configuration UI)",
+    "Automated guest messaging & operational rule triggers (pre-arrival reminder, post-checkout review, low-occupancy alert)",
+    "Staff directory & shift scheduling table with department filters (Front Desk, Housekeeping, Maintenance, Revenue)",
+    "Property portfolio switcher & multi-property settings",
+    "Guest review & satisfaction score tracker (Cleanliness, Service, Facilities breakdown bars)",
+    "Real-time urgent operational alerts feed (overbookings, overdue checkouts, urgent maintenance)",
+    "Exportable financial & occupancy summary reports view (CSV download + printable summary)",
+    "Role-based authentication (Register, Login, NextAuth session with Admin / Manager / Staff roles)",
+    "Workspace shell (src/app/dashboard/layout.tsx) with categorized left sidebar navigation and sticky top command bar",
+    "Account & subscription tier management page (plan tiers, workspace quotas, profile preferences)",
+    "Public marketing landing page with hospitality KPI bar, workflow steps, feature grid, pricing preview, and FAQ accordion",
+    "Interactive pricing tiers page with monthly/annual toggle",
+    "PostgreSQL Prisma relational schema linking Property, Room, Guest, Reservation, HousekeepingTask, PricingRule, Invoice, and User",
+    "Full REST API routes (/api/properties, /api/rooms, /api/guests, /api/reservations, /api/housekeeping, /api/pricing-rules, /api/invoices, /api/register)"
+  ],
+  "softwareSpecs": {
+    "services": [
+      "Stripe Billing",
+      "OTA Channel Sync"
+    ],
+    "customPackages": [
+      "recharts",
+      "lucide-react",
+      "date-fns"
+    ],
+    "dataViews": [
+      {
+        "entityName": "Reservation",
+        "viewType": "timeline",
+        "description": "Multi-day guest stays across rooms with check-in/check-out status and channel attribution",
+        "columns": [
+          { "name": "confirmationCode", "type": "string" },
+          { "name": "status", "type": "enum" },
+          { "name": "checkIn", "type": "date" },
+          { "name": "checkOut", "type": "date" },
+          { "name": "totalAmount", "type": "number" },
+          { "name": "channel", "type": "string" }
+        ]
+      },
+      {
+        "entityName": "Room",
+        "viewType": "grid",
+        "description": "Property room inventory with base rate, floor, occupancy state, and cleaning status",
+        "columns": [
+          { "name": "number", "type": "string" },
+          { "name": "category", "type": "string" },
+          { "name": "nightlyRate", "type": "number" },
+          { "name": "housekeepingState", "type": "enum" }
+        ]
+      },
+      {
+        "entityName": "Guest",
+        "viewType": "table",
+        "description": "Guest CRM profiles with VIP tier, total stays, and lifetime revenue",
+        "columns": [
+          { "name": "fullName", "type": "string" },
+          { "name": "email", "type": "string" },
+          { "name": "vipTier", "type": "string" },
+          { "name": "lifetimeSpend", "type": "number" }
+        ]
+      },
+      {
+        "entityName": "HousekeepingTask",
+        "viewType": "board",
+        "description": "Room readiness and maintenance dispatch tasks",
+        "columns": [
+          { "name": "title", "type": "string" },
+          { "name": "status", "type": "enum" },
+          { "name": "priority", "type": "enum" }
+        ]
+      },
+      {
+        "entityName": "Invoice",
+        "viewType": "table",
+        "description": "Guest and group billing invoices with payment status",
+        "columns": [
+          { "name": "invoiceNumber", "type": "string" },
+          { "name": "amount", "type": "number" },
+          { "name": "status", "type": "enum" },
+          { "name": "dueDate", "type": "date" }
+        ]
+      }
+    ],
+    "customInstructions": "Ensure every major operational workflow (reservations, rooms, housekeeping, guests, pricing rules, invoices, OTA channels, staff shifts) has cohesive workspace navigation, rich interactive UI widgets (Recharts visualizations, filterable tables, modal/drawer forms, timeline schedule), and PostgreSQL Prisma API persistence."
+  },
+  "files": [
+    { "path": "package.json", "description": "Next.js 14, React 18, TypeScript, Tailwind CSS, Prisma 5, NextAuth v4, Zod, Recharts, date-fns, lucide-react.", "language": "json" },
+    { "path": "prisma/schema.prisma", "description": "PostgreSQL Prisma schema with User, Property, Room, Guest, Reservation, HousekeepingTask, PricingRule, and Invoice models + domain enums.", "language": "prisma" },
+    { "path": "src/lib/prisma.ts", "description": "Singleton PrismaClient export.", "language": "typescript" },
+    { "path": "src/types/index.ts", "description": "Shared TypeScript interfaces and enums for Property, Room, Guest, Reservation, HousekeepingTask, PricingRule, and Invoice.", "language": "typescript" },
+    { "path": "src/app/globals.css", "description": "Tailwind CSS base styles and design tokens for hospitality revenue OS.", "language": "css" },
+    { "path": "src/app/layout.tsx", "description": "Root layout with SessionProvider, Navbar, main, and Footer.", "language": "typescript" },
+    { "path": "src/app/page.tsx", "description": "Public landing page with hospitality KPI trust bar, workflow steps, feature showcase, pricing preview, and interactive FAQ accordion.", "language": "typescript" },
+    { "path": "src/app/dashboard/layout.tsx", "description": "Categorized hospitality workspace shell with left sidebar navigation and sticky top command bar.", "language": "typescript" },
+    { "path": "src/app/dashboard/page.tsx", "description": "Multi-property revenue & occupancy overview dashboard with KPI strip, Recharts occupancy & channel revenue charts, arrival queue, and urgent operational alerts.", "language": "typescript" },
+    { "path": "src/app/reservations/page.tsx", "description": "Interactive reservation timeline, multi-filter booking table, and reservation creation/edit workflow.", "language": "typescript" },
+    { "path": "src/app/rooms/page.tsx", "description": "Room & unit inventory manager with category/status filters, rate controls, and creation form.", "language": "typescript" },
+    { "path": "src/app/housekeeping/page.tsx", "description": "Housekeeping readiness board and maintenance work order dispatch tracker.", "language": "typescript" },
+    { "path": "src/app/guests/page.tsx", "description": "Guest CRM directory with VIP tags, stay history, and guest profile drawer.", "language": "typescript" },
+    { "path": "src/app/invoices/page.tsx", "description": "Guest billing ledger and invoice management with payment recording and CSV report export.", "language": "typescript" },
+    { "path": "src/app/login/page.tsx", "description": "NextAuth credentials sign-in page.", "language": "typescript" },
+    { "path": "src/app/register/page.tsx", "description": "Registration page posting to /api/register then signing in.", "language": "typescript" },
+    { "path": "src/app/account/page.tsx", "description": "Account profile, role settings, and subscription quota controls.", "language": "typescript" },
+    { "path": "src/app/api/register/route.ts", "description": "Registration API creating hashed user in Prisma.", "language": "typescript" },
+    { "path": "src/app/api/reservations/route.ts", "description": "GET and POST API route for Reservation records with Zod validation.", "language": "typescript" },
+    { "path": "src/app/api/rooms/route.ts", "description": "GET and POST API route for Room inventory records.", "language": "typescript" }
+  ]
+}

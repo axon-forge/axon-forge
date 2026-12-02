@@ -1401,7 +1401,12 @@ pub fn run_hygiene_pass_on_project(proj_dir: &std::path::Path) {
                             next = crate::sanitizer::sanitize_stripe_client_init(&next);
                             next = crate::sanitizer::sanitize_tsx_ux_glitches(&next, &rel);
                             next = crate::sanitizer::reconcile_server_prisma_enum_usage(proj_dir, &rel, &next);
+                            next = crate::sanitizer::reconcile_server_prisma_includes(proj_dir, &rel, &next);
+                            next = crate::sanitizer::reconcile_server_prisma_create_fks(proj_dir, &rel, &next);
+                            next = crate::sanitizer::reconcile_prisma_nonunique_upsert(proj_dir, &rel, &next);
+                            next = crate::sanitizer::reconcile_server_prisma_api_collection_delegate(proj_dir, &rel, &next);
                             next = crate::sanitizer::reconcile_client_prisma_enum_mocks(proj_dir, &rel, &next);
+                            next = crate::sanitizer::reconcile_client_prisma_jsx_rendering(proj_dir, &rel, &next);
                             next = ensure_server_prisma_import_if_used(proj_dir, &rel, &next);
                             if crate::sanitizer::is_app_router_route_file(&rel) {
                                 next = crate::sanitizer::sanitize_app_router_route_exports(&next, &rel);
@@ -2462,7 +2467,7 @@ pub fn extract_unimported_jsx_components(
         }
     }
 
-    let Ok(tag_re) = regex::Regex::new(r"<([A-Z][A-Za-z0-9_]*)(?:\s|/>|>)") else {
+    let Ok(tag_re) = regex::Regex::new(r"<([A-Z][A-Za-z0-9_]*)(?:\s|/>|>|$)") else {
         return missing;
     };
 
@@ -3175,6 +3180,189 @@ fn reconcile_ui_barrel_hook_imports(
     res
 }
 
+fn resolve_local_alias_module_file(proj_dir: &std::path::Path, spec: &str) -> Option<std::path::PathBuf> {
+    let rest = spec.strip_prefix("@/").or_else(|| spec.strip_prefix("~/"))?;
+    if rest.is_empty() {
+        return None;
+    }
+    for root in [proj_dir.join("src"), proj_dir.to_path_buf()] {
+        for ext in ["ts", "tsx", "js", "jsx"] {
+            let direct = root.join(format!("{}.{}", rest, ext));
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let idx_file = root.join(rest).join(format!("index.{}", ext));
+            if idx_file.is_file() {
+                return Some(idx_file);
+            }
+        }
+    }
+    None
+}
+
+/// Redirects named specifiers imported from a local `@/`/`~/` module that does NOT actually
+/// export them (causing `TS2614: Module "..." has no exported member 'X'`) into `@/types` (when
+/// exported by `src/types/index.ts`) or the unique local module that exports them.
+fn reconcile_misplaced_local_named_imports(
+    proj_dir: &std::path::Path,
+    abs_file: &std::path::Path,
+    content: &str,
+) -> String {
+    let types_index_src = [proj_dir.join("src/types/index.ts"), proj_dir.join("types/index.ts")]
+        .into_iter()
+        .find(|p| p.is_file())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+
+    let raw_lines: Vec<&str> = content.lines().collect();
+    let mut out_lines: Vec<String> = Vec::with_capacity(raw_lines.len());
+    let mut moved_imports: Vec<(String, String, bool)> = Vec::new();
+    let mut changed = false;
+    let mut idx = 0usize;
+
+    while idx < raw_lines.len() {
+        let trim = raw_lines[idx].trim();
+        let is_imp = (trim.starts_with("import ") || trim.starts_with("import{"))
+            && !trim.starts_with("import '")
+            && !trim.starts_with("import \"");
+        if !is_imp {
+            out_lines.push(raw_lines[idx].to_string());
+            idx += 1;
+            continue;
+        }
+        let mut end_idx = idx;
+        let mut stmt = raw_lines[idx].to_string();
+        while !stmt.contains(" from ")
+            && !stmt.contains("from'")
+            && !stmt.contains("from\"")
+            && !stmt.trim_end().ends_with(';')
+            && end_idx + 1 < raw_lines.len()
+            && end_idx - idx < 40
+        {
+            end_idx += 1;
+            stmt.push('\n');
+            stmt.push_str(raw_lines[end_idx]);
+        }
+        let flat = stmt.replace('\n', " ");
+        let flat_trim = flat.trim();
+        let spec_opt = crate::sanitizer::extract_import_specifier(flat_trim);
+        let is_eligible_alias = spec_opt.as_deref().map_or(false, |s| {
+            (s.starts_with("@/") || s.starts_with("~/"))
+                && !matches!(s, "@/types" | "@/types/index" | "~/types" | "~/types/index")
+        });
+        if !is_eligible_alias {
+            for k in idx..=end_idx {
+                out_lines.push(raw_lines[k].to_string());
+            }
+            idx = end_idx + 1;
+            continue;
+        }
+
+        let spec = spec_opt.unwrap_or_default();
+        let mod_src_opt = resolve_local_alias_module_file(proj_dir, &spec)
+            .filter(|p| p != abs_file)
+            .and_then(|p| std::fs::read_to_string(p).ok());
+        let Some(mod_src) = mod_src_opt else {
+            for k in idx..=end_idx {
+                out_lines.push(raw_lines[k].to_string());
+            }
+            idx = end_idx + 1;
+            continue;
+        };
+        if mod_src.contains("export *") {
+            for k in idx..=end_idx {
+                out_lines.push(raw_lines[k].to_string());
+            }
+            idx = end_idx + 1;
+            continue;
+        }
+
+        let is_type_stmt = flat_trim.starts_with("import type ") || flat_trim.starts_with("import type{");
+        if let (Some(ob), Some(cb)) = (flat_trim.find('{'), flat_trim.find('}')) {
+            if ob < cb {
+                let raw_prefix = flat_trim[..ob].trim();
+                let before_brace = if is_type_stmt {
+                    raw_prefix.trim_start_matches("import type").trim().trim_end_matches(',').trim()
+                } else {
+                    raw_prefix.trim_start_matches("import").trim().trim_end_matches(',').trim()
+                };
+                let inner = &flat_trim[ob + 1..cb];
+                let mut kept = Vec::new();
+                let mut stmt_changed = false;
+
+                for raw_item in inner.split(',') {
+                    let item = raw_item.trim();
+                    if item.is_empty() {
+                        continue;
+                    }
+                    let no_type = item.strip_prefix("type ").map(str::trim).unwrap_or(item);
+                    let orig_sym = no_type.split(" as ").next().unwrap_or(no_type).trim();
+                    if !orig_sym.is_empty() && !crate::sanitizer::has_named_export_symbol(&mod_src, orig_sym) {
+                        let moved_item = if is_type_stmt && !item.starts_with("type ") {
+                            format!("type {}", item)
+                        } else {
+                            item.to_string()
+                        };
+                        if !types_index_src.is_empty()
+                            && crate::sanitizer::has_named_export_symbol(&types_index_src, orig_sym)
+                        {
+                            moved_imports.push(("@/types".to_string(), moved_item, false));
+                            stmt_changed = true;
+                            continue;
+                        }
+                        if let Some((other_spec, is_def)) = find_unique_local_module_for_symbol(proj_dir, abs_file, orig_sym) {
+                            if other_spec != spec {
+                                let final_item = if is_def && moved_item.contains(" as ") {
+                                    orig_sym.to_string()
+                                } else {
+                                    moved_item
+                                };
+                                moved_imports.push((other_spec, final_item, is_def));
+                                stmt_changed = true;
+                                continue;
+                            }
+                        }
+                    }
+                    kept.push(item.to_string());
+                }
+
+                if stmt_changed {
+                    changed = true;
+                    let quote = if flat_trim.contains(&format!("\"{}\"", spec)) { '"' } else { '\'' };
+                    let semi = if flat_trim.ends_with(';') { ";" } else { "" };
+                    let kw = if is_type_stmt { "import type" } else { "import" };
+                    if !kept.is_empty() && !before_brace.is_empty() {
+                        out_lines.push(format!("{} {}, {{ {} }} from {}{}{}{}", kw, before_brace, kept.join(", "), quote, spec, quote, semi));
+                    } else if !kept.is_empty() {
+                        out_lines.push(format!("{} {{ {} }} from {}{}{}{}", kw, kept.join(", "), quote, spec, quote, semi));
+                    } else if !before_brace.is_empty() {
+                        out_lines.push(format!("{} {} from {}{}{}{}", kw, before_brace, quote, spec, quote, semi));
+                    }
+                    idx = end_idx + 1;
+                    continue;
+                }
+            }
+        }
+
+        for k in idx..=end_idx {
+            out_lines.push(raw_lines[k].to_string());
+        }
+        idx = end_idx + 1;
+    }
+
+    if !changed && moved_imports.is_empty() {
+        return content.to_string();
+    }
+    let mut res = out_lines.join("\n");
+    if content.ends_with('\n') && !res.is_empty() && !res.ends_with('\n') {
+        res.push('\n');
+    }
+    for (target_spec, item, is_def) in moved_imports {
+        res = merge_or_insert_import_statement(&res, &target_spec, &item, is_def);
+    }
+    res
+}
+
 fn collect_prisma_schema_symbol_names(proj_dir: &std::path::Path) -> (std::collections::HashSet<String>, std::collections::HashSet<String>) {
     let mut models = std::collections::HashSet::new();
     let mut enums = std::collections::HashSet::new();
@@ -3314,6 +3502,10 @@ pub fn auto_import_missing_symbols_in_content(
     if lower.contains("/api/") && (lower.ends_with("route.ts") || lower.ends_with("route.js")) {
         let mut srv_content = crate::sanitizer::ensure_next_server_imports(orig_content, &lower);
         srv_content = crate::sanitizer::reconcile_server_prisma_enum_usage(proj_dir, rel_path, &srv_content);
+        srv_content = crate::sanitizer::reconcile_server_prisma_includes(proj_dir, rel_path, &srv_content);
+        srv_content = crate::sanitizer::reconcile_server_prisma_create_fks(proj_dir, rel_path, &srv_content);
+        srv_content = crate::sanitizer::reconcile_prisma_nonunique_upsert(proj_dir, rel_path, &srv_content);
+        srv_content = crate::sanitizer::reconcile_server_prisma_api_collection_delegate(proj_dir, rel_path, &srv_content);
         let (prisma_models, prisma_enums) = collect_prisma_schema_symbol_names(proj_dir);
         if !prisma_models.is_empty() || !prisma_enums.is_empty() || !types_index_src.is_empty() {
             let known_srv = collect_declared_or_imported_idents(&srv_content);
@@ -3360,10 +3552,12 @@ pub fn auto_import_missing_symbols_in_content(
 
     let is_expo_proj = crate::templates_expo::is_expo_project_dir(proj_dir);
     let mut content = if is_expo_proj {
-        reconcile_hook_generic_array_args(proj_dir, orig_content)
+        let c = reconcile_misplaced_local_named_imports(proj_dir, abs_file, orig_content);
+        reconcile_hook_generic_array_args(proj_dir, &c)
     } else {
         let c = reconcile_external_icon_imports_in_content(proj_dir, orig_content);
         let c = reconcile_ui_barrel_hook_imports(proj_dir, abs_file, &c);
+        let c = reconcile_misplaced_local_named_imports(proj_dir, abs_file, &c);
         reconcile_hook_generic_array_args(proj_dir, &c)
     };
 
@@ -3406,6 +3600,17 @@ pub fn auto_import_missing_symbols_in_content(
                 || find_unique_local_module_for_symbol(proj_dir, abs_file, &tc).is_some())
         {
             missing_syms.push(tc);
+        }
+    }
+    // Also detect Prisma enums referenced in value position (e.g. `Role.ADMIN`, `Status.PENDING`)
+    for enum_name in &prisma_enums {
+        if !known.contains(enum_name)
+            && !missing_syms.iter().any(|m| m == enum_name)
+            && regex::Regex::new(&format!(r"\b{}\s*\.", regex::escape(enum_name)))
+                .map(|re| re.is_match(&content))
+                .unwrap_or(false)
+        {
+            missing_syms.push(enum_name.clone());
         }
     }
 
@@ -3451,7 +3656,23 @@ pub fn auto_import_missing_symbols_in_content(
             }
             continue;
         }
-        if let Some((local_spec, is_def)) = find_unique_local_module_for_symbol(proj_dir, abs_file, &sym) {
+        // When a symbol is exported by a third-party package ALREADY imported in this file
+        // (e.g. `Tooltip`/`Legend` from `'recharts'`), prefer that active library over a generic `@/components/ui` stub.
+        let local_match = find_unique_local_module_for_symbol(proj_dir, abs_file, &sym);
+        let local_is_generic_ui_barrel = local_match
+            .as_ref()
+            .map(|(spec, _)| spec == "@/components/ui" || spec == "@/components/ui/index")
+            .unwrap_or(false);
+        let active_lib_match = if local_is_generic_ui_barrel {
+            find_installed_dts_package_for_symbol(proj_dir, &existing_specs, &sym)
+                .filter(|pkg| existing_specs.iter().any(|s| s == pkg))
+        } else {
+            None
+        };
+
+        if let Some(pkg_spec) = active_lib_match {
+            content = merge_or_insert_import_statement(&content, &pkg_spec, &sym, false);
+        } else if let Some((local_spec, is_def)) = local_match {
             content = merge_or_insert_import_statement(&content, &local_spec, &sym, is_def);
         } else if !types_index_src.is_empty()
             && !lower.ends_with("types/index.ts")
@@ -4312,7 +4533,7 @@ pub async fn semantic_analyze_build_error(
     Some(diag)
 }
 
-fn run_tsc_check(proj_dir: &std::path::Path, local_tsc_js: &std::path::Path, enriched_path: &str) -> Result<(bool, String, Vec<TscDiagnostic>), String> {
+pub(crate) fn run_tsc_check(proj_dir: &std::path::Path, local_tsc_js: &std::path::Path, enriched_path: &str) -> Result<(bool, String, Vec<TscDiagnostic>), String> {
     let mut cmd = std::process::Command::new("node");
     cmd.arg(local_tsc_js)
         .arg("--noEmit")
@@ -4570,6 +4791,45 @@ async fn regenerate_broken_file_from_scratch(
     }
     std::fs::write(&full_path, &processed).ok()?;
     Some(processed)
+}
+
+fn load_deterministic_files_set(proj_dir: &std::path::Path) -> std::collections::HashSet<String> {
+    let mut set = std::collections::HashSet::new();
+    let path = proj_dir.join(".axiom").join("deterministic_files.json");
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(arr) = serde_json::from_str::<Vec<String>>(&raw) {
+            for item in arr {
+                let norm = item
+                    .trim()
+                    .replace('\\', "/")
+                    .trim_start_matches("./")
+                    .to_lowercase();
+                if !norm.is_empty() {
+                    set.insert(norm);
+                }
+            }
+        }
+    }
+    set
+}
+
+pub(crate) fn tier2_ai_write_allowed(
+    path_str: &str,
+    expected_paths: &[String],
+    direct_priority_paths: &[String],
+    deterministic_files: &std::collections::HashSet<String>,
+) -> bool {
+    let norm = |s: &str| s.trim().replace('\\', "/").trim_start_matches("./").to_lowercase();
+    let p_norm = norm(path_str);
+    if !expected_paths.iter().any(|e| norm(e) == p_norm) {
+        return false;
+    }
+    if deterministic_files.contains(&p_norm)
+        && !direct_priority_paths.iter().any(|d| norm(d) == p_norm)
+    {
+        return false;
+    }
+    true
 }
 
 pub async fn perform_self_healing_loop(
@@ -5706,7 +5966,20 @@ pub async fn perform_self_healing_loop(
             let mut carried_over: Vec<PendingBuildFix> = Vec::new();
             for pf in pending_fixes.drain(..) {
                 let pf_lower = pf.path.to_lowercase().replace('\\', "/");
-                let still_failing = build_lower.contains(&pf_lower);
+                let pf_alias = pf_lower
+                    .strip_prefix("src/")
+                    .map(|s| {
+                        let no_ext = s
+                            .strip_suffix(".tsx")
+                            .or_else(|| s.strip_suffix(".ts"))
+                            .or_else(|| s.strip_suffix(".jsx"))
+                            .or_else(|| s.strip_suffix(".js"))
+                            .unwrap_or(s);
+                        format!("@/{}", no_ext)
+                    })
+                    .unwrap_or_default();
+                let still_failing = build_lower.contains(&pf_lower)
+                    || (!pf_alias.is_empty() && build_lower.contains(&pf_alias));
                 if still_failing {
                     crate::katastar::finalize_katastar_outcome(
                         &pf.entry_id,
@@ -5840,6 +6113,9 @@ pub async fn perform_self_healing_loop(
                 }
             }
         }
+
+        let direct_priority_paths = tier2_priority_paths.clone();
+        let deterministic_files = load_deterministic_files_set(proj_dir);
 
         for p in secondary_extracted_paths.into_iter().chain(trace_paths.into_iter()) {
             if !tier2_priority_paths.contains(&p) {
@@ -6134,6 +6410,13 @@ pub async fn perform_self_healing_loop(
                             if !crate::healer::is_valid_file_path(&path_str) || !crate::healer::looks_like_code_payload(&content_str) {
                                 continue;
                             }
+                            if !tier2_ai_write_allowed(&path_str, &expected_paths, &direct_priority_paths, &deterministic_files) {
+                                debug_log_to_file(format!(
+                                    "[Self-Healing] Blocked Tier 2 unrequested/protected file overwrite for '{}'.",
+                                    path_str
+                                ));
+                                continue;
+                            }
                             let full_path = proj_dir.join(&path_str);
                             if !full_path.starts_with(proj_dir) {
                                 continue;
@@ -6186,6 +6469,11 @@ pub async fn perform_self_healing_loop(
     }
 
     for pf in pending_fixes.drain(..) {
+        restore_pending_file_snapshot(proj_dir, &pf.path, &pf.before);
+        debug_log_to_file(format!(
+            "[Self-Healing] Restored unverified Tier 2 {} edit on '{}' after next build loop ended without passing.",
+            pf.source, pf.path
+        ));
         crate::katastar::finalize_katastar_outcome(
             &pf.entry_id,
             false,
@@ -6511,47 +6799,304 @@ pub async fn setup_local_postgres(_proj_dir: &std::path::Path, db_name: &str) ->
         }
     }
     
-    let pg_log = pg_data_dir.join("postgres.log");
-    let pg_ctl_exe = pg_bin.join("pg_ctl.exe");
-    let mut start_cmd = std::process::Command::new(pg_ctl_exe);
-    start_cmd.arg("start")
-        .arg("-D").arg(&pg_data_dir)
-        .arg("-l").arg(&pg_log)
-        .arg("-o").arg("-p 54321 -h 127.0.0.1 -N 20 -B 1024 -c work_mem=1MB -c maintenance_work_mem=8MB -c shared_buffers=16MB")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-        
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        start_cmd.creation_flags(0x08000000);
-    }
-    
-    let _ = start_cmd.status();
-    
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    
-    let psql_exe = pg_bin.join("psql.exe");
-    let mut db_cmd = std::process::Command::new(psql_exe);
-    db_cmd.arg("-h").arg("127.0.0.1")
-        .arg("-p").arg("54321")
-        .arg("-U").arg("postgres")
-        .arg("-d").arg("postgres")
-        .arg("-c").arg(format!("CREATE DATABASE {};", db_name))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-        
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        db_cmd.creation_flags(0x08000000);
-    }
-    
-    let _ = db_cmd.status();
-    
+    start_embedded_postgres_and_wait(&pg_bin, &pg_data_dir, 54321).await?;
+
+    ensure_postgres_database_exists_multi_tier(54321, db_name);
+
     Ok(format!("postgresql://postgres@localhost:54321/{}?schema=public", db_name))
+}
+
+fn is_any_postgres_process_running() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("tasklist");
+        cmd.args(["/FI", "IMAGENAME eq postgres.exe", "/NH"])
+            .creation_flags(0x08000000);
+        if let Ok(out) = cmd.output() {
+            let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            return text.contains("postgres.exe");
+        }
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("pgrep")
+            .arg("-x")
+            .arg("postgres")
+            .status()
+            .map_or(false, |s| s.success())
+    }
+}
+
+fn cleanup_stale_postmaster_pid_if_dead(pg_data_dir: &std::path::Path, port: u16) {
+    let pid_file = pg_data_dir.join("postmaster.pid");
+    if !pid_file.is_file() || is_postgres_listening_on_port(port) {
+        return;
+    }
+    if !is_any_postgres_process_running() {
+        debug_log_to_file(format!(
+            "[Postgres Recovery] Removing stale postmaster.pid at {:?} (no active postgres process on port {}).",
+            pid_file, port
+        ));
+        let _ = std::fs::remove_file(&pid_file);
+    }
+}
+
+async fn is_postgres_accepting_connections(pg_bin: &std::path::Path, port: u16) -> bool {
+    if !is_postgres_listening_on_port(port) {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    let pg_isready = pg_bin.join("pg_isready.exe");
+    #[cfg(not(target_os = "windows"))]
+    let pg_isready = pg_bin.join("pg_isready");
+
+    if !pg_isready.is_file() {
+        return true;
+    }
+
+    let mut cmd = tokio::process::Command::new(&pg_isready);
+    cmd.args(["-h", "127.0.0.1", "-p", &port.to_string(), "-U", "postgres", "-q"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.status().await.map_or(false, |s| s.success())
+}
+
+async fn start_embedded_postgres_and_wait(
+    pg_bin: &std::path::Path,
+    pg_data_dir: &std::path::Path,
+    port: u16,
+) -> Result<(), String> {
+    if is_postgres_accepting_connections(pg_bin, port).await {
+        return Ok(());
+    }
+
+    // If port is already open (e.g. mid crash-recovery), wait briefly before invoking pg_ctl start
+    if !is_postgres_listening_on_port(port) {
+        cleanup_stale_postmaster_pid_if_dead(pg_data_dir, port);
+
+        // Place postgres.log OUTSIDE pg_data_dir (parent `postgres/` dir) so PostgreSQL crash recovery
+        // on Windows never hits `could not open file "./postgres.log": sharing violation` while fsyncing data/.
+        let legacy_inner_log = pg_data_dir.join("postgres.log");
+        if legacy_inner_log.is_file() {
+            let _ = std::fs::remove_file(&legacy_inner_log);
+        }
+        let pg_log = pg_data_dir
+            .parent()
+            .unwrap_or(pg_data_dir)
+            .join("postgres.log");
+        #[cfg(target_os = "windows")]
+        let pg_ctl_exe = pg_bin.join("pg_ctl.exe");
+        #[cfg(not(target_os = "windows"))]
+        let pg_ctl_exe = pg_bin.join("pg_ctl");
+
+        if !pg_ctl_exe.is_file() {
+            return Err(format!("pg_ctl executable not found at {:?}", pg_ctl_exe));
+        }
+
+        // Non-blocking async pg_ctl start -w -t 60; `fsync=off` prevents 60s+ crash-recovery fsync storms
+        // across dozens of local dev databases on Windows while keeping startup under ~1 second.
+        let mut start_cmd = tokio::process::Command::new(&pg_ctl_exe);
+        start_cmd
+            .arg("start")
+            .arg("-w")
+            .arg("-t")
+            .arg("60")
+            .arg("-D")
+            .arg(pg_data_dir)
+            .arg("-l")
+            .arg(&pg_log)
+            .arg("-o")
+            .arg(format!(
+                "-p {} -h 127.0.0.1 -N 20 -B 1024 -c fsync=off -c synchronous_commit=off -c work_mem=1MB -c maintenance_work_mem=8MB -c shared_buffers=16MB",
+                port
+            ))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+
+        #[cfg(target_os = "windows")]
+        {
+            // CREATE_NO_WINDOW (0x08000000) | CREATE_NEW_PROCESS_GROUP (0x00000200)
+            // so embedded PostgreSQL stays alive across parent CLI/Tauri process lifecycles.
+            start_cmd.creation_flags(0x08000000 | 0x00000200);
+        }
+
+        let _ = start_cmd.status().await;
+    }
+
+    // Wait until pg_isready confirms PostgreSQL is truly accepting queries (past crash recovery)
+    for _ in 0..45 {
+        if is_postgres_accepting_connections(pg_bin, port).await {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+
+    Err(format!(
+        "Embedded PostgreSQL did not become ready on 127.0.0.1:{} (see {:?})",
+        port,
+        pg_data_dir.join("postgres.log")
+    ))
+}
+
+fn sanitize_pg_db_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string();
+    let base = if cleaned.is_empty() {
+        "axiom_app".to_string()
+    } else if cleaned.chars().next().map_or(false, |c| c.is_ascii_digit()) {
+        format!("db_{}", cleaned)
+    } else {
+        cleaned
+    };
+    base.chars().take(60).collect()
+}
+
+/// Inspects a project's `.env` / `.env.local` and `prisma/schema.prisma` to determine whether it
+/// targets Axiom Forge's local PostgreSQL instance (port 54321).
+/// Returns:
+/// - `Some((db_name, true))` when `.env`/`.env.local` explicitly configures `localhost:54321` or `127.0.0.1:54321`
+/// - `Some((db_name, false))` when `schema.prisma` uses `provider = "postgresql"` and no external `DATABASE_URL` is configured
+/// - `None` when the project uses SQLite or an external/remote PostgreSQL server (Neon, Supabase, etc.)
+pub fn extract_local_postgres_db_name_from_env(proj_dir: &std::path::Path) -> Option<(String, bool)> {
+    let mut configured_url: Option<String> = None;
+    for env_name in [".env.local", ".env"] {
+        let p = proj_dir.join(env_name);
+        let Ok(raw) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') || !trimmed.starts_with("DATABASE_URL") {
+                continue;
+            }
+            if let Some((_, rhs)) = trimmed.split_once('=') {
+                let val = rhs.trim().trim_matches('"').trim_matches('\'').trim();
+                if !val.is_empty() {
+                    configured_url = Some(val.to_string());
+                    break;
+                }
+            }
+        }
+        if configured_url.is_some() {
+            break;
+        }
+    }
+
+    if let Some(url) = configured_url {
+        let low = url.to_ascii_lowercase();
+        let is_local_54321 = (low.starts_with("postgresql://") || low.starts_with("postgres://"))
+            && (low.contains("@localhost:54321/") || low.contains("@127.0.0.1:54321/"));
+        if !is_local_54321 {
+            // Respect SQLite (`file:...`) or external cloud/custom Postgres hosts without touching them
+            return None;
+        }
+        let after_port = url
+            .split(":54321/")
+            .nth(1)
+            .unwrap_or("")
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let db_name = if after_port.is_empty() {
+            proj_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(sanitize_pg_db_name)
+                .unwrap_or_else(|| "axiom_app".to_string())
+        } else {
+            sanitize_pg_db_name(after_port)
+        };
+        return Some((db_name, true));
+    }
+
+    // No DATABASE_URL configured yet — check if Prisma schema requires PostgreSQL
+    let schema_src = [
+        proj_dir.join("prisma/schema.prisma"),
+        proj_dir.join("schema.prisma"),
+    ]
+    .into_iter()
+    .find_map(|p| std::fs::read_to_string(p).ok())?;
+
+    if schema_src.contains("provider = \"postgresql\"") || schema_src.contains("provider = 'postgresql'") {
+        let db_name = proj_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(sanitize_pg_db_name)
+            .unwrap_or_else(|| "axiom_app".to_string());
+        return Some((db_name, false));
+    }
+
+    None
+}
+
+/// Ensures Axiom Forge's local embedded PostgreSQL server (port 54321) is running and the project's
+/// database exists before `prisma db push` and `npm run dev`. Safe no-op for SQLite or cloud DBs.
+pub async fn ensure_local_postgres_running_for_project(
+    proj_dir: &std::path::Path,
+) -> Result<Option<String>, String> {
+    let Some((db_name, env_had_url)) = extract_local_postgres_db_name_from_env(proj_dir) else {
+        return Ok(None);
+    };
+
+    // Fast path: embedded PostgreSQL binaries & data cluster already exist locally
+    if let Some(local_data) = dirs::data_local_dir() {
+        let pg_root = local_data.join("axiom-forge").join("postgres");
+        let pg_bin = pg_root.join("pgsql").join("bin");
+        let pg_data_dir = pg_root.join("data");
+        if pg_bin.join("pg_ctl.exe").is_file() && pg_data_dir.join("PG_VERSION").is_file() {
+            let was_ready = is_postgres_accepting_connections(&pg_bin, 54321).await;
+            if !was_ready {
+                start_embedded_postgres_and_wait(&pg_bin, &pg_data_dir, 54321).await?;
+            }
+            ensure_postgres_database_exists_multi_tier(54321, &db_name);
+            if !env_had_url {
+                let db_url = format!("postgresql://postgres@localhost:54321/{}?schema=public", db_name);
+                update_env_database_url(proj_dir, &db_url);
+            }
+            let status_msg = if was_ready {
+                format!("Lokalna PostgreSQL baza je aktivna na portu 54321 (baza '{}').", db_name)
+            } else {
+                format!("Lokalna PostgreSQL baza je automatski pokrenuta na portu 54321 (baza '{}').", db_name)
+            };
+            return Ok(Some(status_msg));
+        }
+    }
+
+    if is_postgres_listening_on_port(54321) {
+        ensure_postgres_database_exists_multi_tier(54321, &db_name);
+        if !env_had_url {
+            let db_url = format!("postgresql://postgres@localhost:54321/{}?schema=public", db_name);
+            update_env_database_url(proj_dir, &db_url);
+        }
+        return Ok(Some(format!(
+            "Lokalna PostgreSQL baza je aktivna na portu 54321 (baza '{}').",
+            db_name
+        )));
+    }
+
+    // Fallback: download/initialize embedded PostgreSQL or start via Docker via setup_local_postgres
+    let db_url = setup_local_postgres(proj_dir, &db_name).await?;
+    if !env_had_url {
+        update_env_database_url(proj_dir, &db_url);
+    }
+    Ok(Some(format!(
+        "Lokalna PostgreSQL baza je inicijalizovana i pokrenuta na portu 54321 (baza '{}').",
+        db_name
+    )))
 }
 
 pub fn ensure_nextauth_env_vars(proj_dir: &std::path::Path) {
@@ -7090,5 +7635,196 @@ pub async fn run_generation_auto_test_suite_opt(
     ));
 
     warnings
+}
+
+#[cfg(test)]
+mod local_postgres_tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_local_postgres_db_name_from_env_handles_local_cloud_and_sqlite() {
+        let base = std::env::temp_dir().join(format!("axiom-local-pg-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // 1. Local 54321 Postgres in .env -> extracts exact DB name
+        let p_local = base.join("freightgrid");
+        std::fs::create_dir_all(&p_local).unwrap();
+        std::fs::write(
+            p_local.join(".env"),
+            "DATABASE_URL=\"postgresql://postgres@localhost:54321/freightgrid_fleet_logistics?schema=public\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            extract_local_postgres_db_name_from_env(&p_local),
+            Some(("freightgrid_fleet_logistics".to_string(), true))
+        );
+
+        // 2. External cloud Postgres (Neon) -> returns None (must NOT interfere)
+        let p_cloud = base.join("cloudapp");
+        std::fs::create_dir_all(&p_cloud).unwrap();
+        std::fs::write(
+            p_cloud.join(".env"),
+            "DATABASE_URL=\"postgresql://user:pass@ep-cool.neon.tech/neondb?sslmode=require\"\n",
+        )
+        .unwrap();
+        assert_eq!(extract_local_postgres_db_name_from_env(&p_cloud), None);
+
+        // 3. SQLite -> returns None
+        let p_sqlite = base.join("sqliteapp");
+        std::fs::create_dir_all(&p_sqlite).unwrap();
+        std::fs::write(p_sqlite.join(".env"), "DATABASE_URL=\"file:./dev.db\"\n").unwrap();
+        assert_eq!(extract_local_postgres_db_name_from_env(&p_sqlite), None);
+
+        // 4. Missing .env but postgresql schema -> falls back to sanitized dir name
+        let p_noenv = base.join("my-clinic-app");
+        std::fs::create_dir_all(p_noenv.join("prisma")).unwrap();
+        std::fs::write(
+            p_noenv.join("prisma/schema.prisma"),
+            "datasource db {\n  provider = \"postgresql\"\n  url = env(\"DATABASE_URL\")\n}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            extract_local_postgres_db_name_from_env(&p_noenv),
+            Some(("my_clinic_app".to_string(), false))
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_multiline_jsx_component_detected_and_auto_imported() {
+        let base = std::env::temp_dir().join(format!("axiom-multiline-jsx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src/app/dashboard")).unwrap();
+
+        std::fs::write(
+            base.join("src/app/dashboard/OperationsTable.tsx"),
+            "\"use client\";\nexport function OperationsTable(_props: any = {}) { return <table />; }\nexport default OperationsTable;\n",
+        )
+        .unwrap();
+
+        let page_path = base.join("src/app/dashboard/page.tsx");
+        let page_src = "\"use client\";\nexport default function DashboardPage() {\n  return (\n    <main>\n      <OperationsTable\n        searchQuery=\"\"\n      />\n    </main>\n  );\n}\n";
+        std::fs::write(&page_path, page_src).unwrap();
+
+        let known = collect_declared_or_imported_idents(page_src);
+        let detected = extract_unimported_jsx_components(page_src, &known, true, &[]);
+        assert!(
+            detected.contains(&"OperationsTable".to_string()),
+            "Multi-line <OperationsTable\\n must be detected: {:?}",
+            detected
+        );
+
+        let fixed = auto_import_missing_symbols_in_content(
+            &base,
+            &page_path,
+            "src/app/dashboard/page.tsx",
+            page_src,
+            &[],
+        )
+        .expect("Must auto-import colocated OperationsTable");
+        assert!(
+            fixed.contains("import") && fixed.contains("OperationsTable") && fixed.contains("@/app/dashboard/OperationsTable"),
+            "Must import OperationsTable from colocated module:\n{}",
+            fixed
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_reconcile_misplaced_local_named_imports_moves_enum_to_types() {
+        let base = std::env::temp_dir().join(format!("axiom-misplaced-imp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src/types")).unwrap();
+        std::fs::create_dir_all(base.join("src/hooks")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/appointments")).unwrap();
+
+        std::fs::write(
+            base.join("src/types/index.ts"),
+            "export const AppointmentStatus = { SCHEDULED: 'SCHEDULED', COMPLETED: 'COMPLETED' } as const;\nexport type AppointmentStatus = (typeof AppointmentStatus)[keyof typeof AppointmentStatus] | string;\nexport interface Appointment { id: string; status?: AppointmentStatus; [key: string]: any; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("src/hooks/useAppointments.ts"),
+            "\"use client\";\nimport type { Appointment } from '@/types';\nexport type { Appointment };\nconst useAppointments = () => ({ data: [] as Appointment[] });\nexport { useAppointments };\nexport default useAppointments;\n",
+        )
+        .unwrap();
+
+        let page_path = base.join("src/app/appointments/page.tsx");
+        let page_src = r#""use client";
+import { Appointment } from '@/types';
+import useAppointments, { AppointmentStatus } from "@/hooks/useAppointments";
+
+export default function AppointmentsPage() {
+  const { data } = useAppointments();
+  return <div>{Object.values(AppointmentStatus).length + data.length}</div>;
+}
+"#;
+        std::fs::write(&page_path, page_src).unwrap();
+
+        let fixed = auto_import_missing_symbols_in_content(
+            &base,
+            &page_path,
+            "src/app/appointments/page.tsx",
+            page_src,
+            &[],
+        )
+        .expect("Must redirect misplaced AppointmentStatus from @/hooks/useAppointments to @/types");
+
+        assert!(
+            fixed.contains("import useAppointments from \"@/hooks/useAppointments\";"),
+            "Default import useAppointments must remain clean:\n{}",
+            fixed
+        );
+        assert!(
+            !fixed.contains("{ AppointmentStatus } from \"@/hooks/useAppointments\""),
+            "AppointmentStatus must be stripped from @/hooks/useAppointments:\n{}",
+            fixed
+        );
+        assert!(
+            fixed.contains("AppointmentStatus") && fixed.contains("from '@/types'"),
+            "AppointmentStatus must merge into @/types import:\n{}",
+            fixed
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_tier2_ai_write_allowed_blocks_unrequested_and_protected_deterministic_files() {
+        let mut det = std::collections::HashSet::new();
+        det.insert("src/lib/prisma.ts".to_string());
+        det.insert("tsconfig.json".to_string());
+
+        let expected = vec!["src/app/api/votes/route.ts".to_string()];
+        let direct_priority = vec!["src/app/api/votes/route.ts".to_string()];
+
+        assert!(
+            !tier2_ai_write_allowed("src/lib/prisma.ts", &expected, &direct_priority, &det),
+            "Must block hallucinated overwrite of deterministic src/lib/prisma.ts outside expected_paths"
+        );
+        assert!(
+            tier2_ai_write_allowed("src/app/api/votes/route.ts", &expected, &direct_priority, &det),
+            "Must allow edit of explicitly targeted API route"
+        );
+
+        // Even if secondary/context resolution put a deterministic file in expected_paths,
+        // without a direct error header in direct_priority_paths it stays protected.
+        let expected_with_det = vec![
+            "src/app/api/votes/route.ts".to_string(),
+            "src/lib/prisma.ts".to_string(),
+        ];
+        assert!(
+            !tier2_ai_write_allowed("src/lib/prisma.ts", &expected_with_det, &direct_priority, &det),
+            "Must protect deterministic infra file unless it has a direct build error"
+        );
+
+        let direct_with_det = vec!["src/lib/prisma.ts".to_string()];
+        assert!(
+            tier2_ai_write_allowed("src/lib/prisma.ts", &expected_with_det, &direct_with_det, &det),
+            "May edit deterministic file ONLY when it is a direct compiler/bundler error target"
+        );
+    }
 }
 

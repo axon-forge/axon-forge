@@ -591,7 +591,192 @@ pub fn get_context_files_for_with_desc(file_path: &str, file_desc: &str, proj_di
         }
     }
 
+    // 5. Component-First Props Contract Injection: when generating a page or layout, expose the
+    // exact import paths, exported Props interfaces, and export forms of existing child components
+    // under `src/components/**` so parent pages compose them cleanly without TS2322/TS2739 prop drift.
+    let is_page_or_nested_layout = path_lower.ends_with("/page.tsx")
+        || path_lower.ends_with("/page.jsx")
+        || (path_lower.ends_with("/layout.tsx") && path_lower != "src/app/layout.tsx" && path_lower != "app/layout.tsx");
+    if is_page_or_nested_layout {
+        let mut comp_files: Vec<(usize, String, String)> = Vec::new();
+        let page_parent_seg = path_lower
+            .trim_end_matches("/page.tsx")
+            .trim_end_matches("/page.jsx")
+            .trim_end_matches("/layout.tsx")
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_string();
+
+        fn collect_child_components(
+            dir: &std::path::Path,
+            root: &std::path::Path,
+            page_parent_seg: &str,
+            desc_low: &str,
+            out: &mut Vec<(usize, String, String)>,
+        ) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    collect_child_components(&p, root, page_parent_seg, desc_low, out);
+                } else if p.is_file() {
+                    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    if ext != "tsx" && ext != "jsx" {
+                        continue;
+                    }
+                    let Ok(rel) = p.strip_prefix(root) else { continue };
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    let rel_low = rel_str.to_lowercase();
+                    // Skip only the root barrel `src/components/index.tsx`, NEVER folder-components like `src/components/AppointmentList/index.tsx`!
+                    if rel_low == "src/components/index.tsx"
+                        || rel_low == "src/components/index.jsx"
+                        || rel_low == "components/index.tsx"
+                        || rel_low == "components/index.jsx"
+                    {
+                        continue;
+                    }
+                    let raw_stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                    let effective_name = if raw_stem.eq_ignore_ascii_case("index") {
+                        p.parent()
+                            .and_then(|par| par.file_name())
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Component")
+                    } else {
+                        raw_stem
+                    };
+                    let stem_low = effective_name.to_lowercase();
+                    if matches!(
+                        stem_low.as_str(),
+                        "navbar" | "footer" | "providers" | "brandlogo"
+                    ) || stem_low.starts_with("compliance")
+                        || stem_low.starts_with("agegate")
+                        || stem_low.starts_with("cookieconsent")
+                    {
+                        continue;
+                    }
+                    let Ok(content) = std::fs::read_to_string(&p) else { continue };
+                    let sig = extract_component_props_contract(&content, effective_name);
+                    if sig.is_empty() {
+                        continue;
+                    }
+                    let stripped_ext = rel_str
+                        .strip_prefix("src/")
+                        .unwrap_or(&rel_str)
+                        .trim_end_matches(".tsx")
+                        .trim_end_matches(".jsx");
+                    let import_path = if let Some(folder_only) = stripped_ext.strip_suffix("/index") {
+                        format!("@/{}", folder_only)
+                    } else {
+                        format!("@/{}", stripped_ext)
+                    };
+                    let mut score = 1usize;
+                    if !page_parent_seg.is_empty() && rel_low.contains(&format!("/{}/", page_parent_seg)) {
+                        score += 3;
+                    }
+                    if !stem_low.is_empty() && desc_low.contains(&stem_low) {
+                        score += 4;
+                    }
+                    if rel_low.contains("/ui/") {
+                        score = 0; // Keep domain widgets ahead of low-level ui atoms
+                    }
+                    out.push((score, import_path, sig));
+                }
+            }
+        }
+
+        for base_comp in ["src/components", "components"] {
+            let cdir = proj_dir.join(base_comp);
+            if cdir.is_dir() {
+                collect_child_components(&cdir, proj_dir, &page_parent_seg, &desc_low, &mut comp_files);
+            }
+        }
+
+        comp_files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut comp_chars = 0usize;
+        let mut comp_blocks = Vec::new();
+        for (_, import_path, sig) in comp_files.into_iter().take(10) {
+            if comp_chars >= 3200 {
+                break;
+            }
+            let entry = format!("// Import from '{}':\n{}", import_path, sig);
+            comp_chars += entry.len();
+            comp_blocks.push(entry);
+        }
+        if !comp_blocks.is_empty() {
+            context.push_str(&format!(
+                "\nReference: Available Child Components (Compose these directly into this page using their EXACT import paths and prop contracts!):\n```typescript\n{}\n```\n",
+                comp_blocks.join("\n\n")
+            ));
+        }
+    }
+
     context
+}
+
+/// Extracts a compact TypeScript contract (exported `Props` interface/type + component export signatures)
+/// from a child React component so parent pages import and invoke it with 100% accurate prop names.
+pub fn extract_component_props_contract(content: &str, fallback_name: &str) -> String {
+    let mut lines_out: Vec<String> = Vec::new();
+    let src_lines: Vec<&str> = content.lines().collect();
+    let mut i = 0usize;
+    while i < src_lines.len() {
+        let trimmed = src_lines[i].trim();
+        let is_props_decl = (trimmed.starts_with("export interface ")
+            || trimmed.starts_with("interface ")
+            || trimmed.starts_with("export type ")
+            || trimmed.starts_with("type "))
+            && trimmed.contains("Props");
+        if is_props_decl {
+            let mut block = Vec::new();
+            let mut brace_depth: i32 = 0;
+            let mut seen_brace = false;
+            while i < src_lines.len() && block.len() < 16 {
+                let l = src_lines[i];
+                block.push(l.trim_end());
+                for ch in l.chars() {
+                    if ch == '{' {
+                        brace_depth += 1;
+                        seen_brace = true;
+                    } else if ch == '}' {
+                        brace_depth -= 1;
+                    }
+                }
+                i += 1;
+                if (seen_brace && brace_depth <= 0) || (!seen_brace && l.trim_end().ends_with(';')) {
+                    break;
+                }
+            }
+            lines_out.push(block.join("\n"));
+            continue;
+        }
+        if trimmed.starts_with("export default ")
+            || trimmed.starts_with("export function ")
+            || (trimmed.starts_with("export const ") && (trimmed.contains("= (") || trimmed.contains(": React.FC") || trimmed.contains(": FC")))
+            || (trimmed.starts_with("const ")
+                && trimmed
+                    .strip_prefix("const ")
+                    .and_then(|s| s.chars().next())
+                    .map_or(false, |c| c.is_ascii_uppercase())
+                && (trimmed.contains("= (") || trimmed.contains(": React.FC") || trimmed.contains(": FC")))
+            || (trimmed.starts_with("function ")
+                && trimmed
+                    .strip_prefix("function ")
+                    .and_then(|s| s.chars().next())
+                    .map_or(false, |c| c.is_ascii_uppercase()))
+            || trimmed.starts_with("export {")
+        {
+            let sig: String = trimmed.chars().take(160).collect();
+            lines_out.push(sig);
+        }
+        i += 1;
+    }
+
+    if lines_out.is_empty() {
+        return format!("export default function {}(): JSX.Element;", fallback_name);
+    }
+    let joined = lines_out.join("\n");
+    joined.chars().take(420).collect()
 }
 
 fn strip_ts_js_comments_preserving_strings(src: &str) -> String {
@@ -933,6 +1118,30 @@ pub async fn validate_file_with_project_context(
         return Ok(());
     }
 
+    // 5e2. Multi-Role Dashboard Overview awareness when Prisma `enum Role` has 2+ variants
+    if !path_lower.contains("/api/")
+        && (path_lower.ends_with("/dashboard/page.tsx")
+            || path_lower.ends_with("/dashboard/page.jsx")
+            || path_lower == "dashboard/page.tsx"
+            || path_lower == "dashboard/page.jsx")
+    {
+        let trimmed = content.trim();
+        let (slug, roles) = crate::sanitizer::get_project_role_meta(proj_dir);
+        if roles.len() >= 2 {
+            let roles_mentioned = roles.iter().filter(|r| trimmed.contains(r.as_str())).count();
+            let has_role_wiring = trimmed.contains("useState")
+                && trimmed.contains("useEffect")
+                && trimmed.contains("axiom-role-change");
+            if roles_mentioned < 2 || !has_role_wiring {
+                let roles_csv = roles.join(", ");
+                return Err(format!(
+                    "Dashboard overview `{}` must implement reactive multi-role perspective switching for Prisma roles `[{}]`. Store `activeRole` in `useState`, load/listen for `'axiom-role-change'` / `localStorage` `'axiom_active_role_{}'` inside `useEffect` (never read `localStorage` synchronously during render), render interactive role switcher tabs, and show distinct role-scoped KPIs/panels for EACH role (`{}`).",
+                    file_path, roles_csv, slug, roles_csv
+                ));
+            }
+        }
+    }
+
     let is_expo_proj = crate::templates_expo::is_expo_project_dir(proj_dir)
         || path_lower.starts_with("app/(tabs)/")
         || path_lower == "app/_layout.tsx"
@@ -1001,6 +1210,338 @@ pub async fn validate_file_with_project_context(
         }
     }
 
+    // 5h. Top-level domain list pages must fetch live API/hook data when a backing API route or hook exists on disk,
+    // instead of remaining stuck on static `useState(INITIAL_MOCK_...)` arrays across reloads.
+    if let Some(slug) = regex::Regex::new(r"^(?:src/)?app/([a-z0-9_-]+)/page\.(?:tsx|jsx)$")
+        .ok()
+        .and_then(|re| re.captures(path_lower.trim_start_matches("./")))
+        .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
+    {
+        if !matches!(
+            slug.as_str(),
+            "dashboard"
+                | "about"
+                | "pricing"
+                | "account"
+                | "settings"
+                | "blog"
+                | "login"
+                | "register"
+                | "legal"
+                | "contact"
+                | "terms"
+                | "privacy"
+                | "admin"
+                | "profile"
+                | "checkout"
+        ) {
+            let has_live_api = [
+                format!("src/app/api/{}/route.ts", slug),
+                format!("src/app/api/{}/route.js", slug),
+                format!("app/api/{}/route.ts", slug),
+                format!("app/api/{}/route.js", slug),
+            ]
+            .iter()
+            .any(|p| proj_dir.join(p).is_file());
+
+            let slug_norm = slug.replace(['-', '_'], "");
+            let singular = if slug_norm.ends_with("ies") && slug_norm.len() > 3 {
+                format!("{}y", &slug_norm[..slug_norm.len() - 3])
+            } else if (slug_norm.ends_with("ses")
+                || slug_norm.ends_with("xes")
+                || slug_norm.ends_with("zes")
+                || slug_norm.ends_with("ches")
+                || slug_norm.ends_with("shes"))
+                && slug_norm.len() > 3
+            {
+                slug_norm[..slug_norm.len() - 2].to_string()
+            } else if slug_norm.ends_with('s') && slug_norm.len() > 1 {
+                slug_norm[..slug_norm.len() - 1].to_string()
+            } else {
+                slug_norm.clone()
+            };
+            let target_hooks = [format!("use{}", slug_norm), format!("use{}", singular)];
+            let has_matching_hook = ["src/hooks", "hooks"].iter().any(|dir_rel| {
+                let d = proj_dir.join(dir_rel);
+                std::fs::read_dir(&d)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|entry| {
+                        let p = entry.path();
+                        p.is_file()
+                            && p.file_stem()
+                                .and_then(|s| s.to_str())
+                                .map(|stem| target_hooks.contains(&stem.to_ascii_lowercase()))
+                                .unwrap_or(false)
+                    })
+            });
+
+            if has_live_api || has_matching_hook {
+                let code_only = strip_ts_js_comments_preserving_strings(content);
+                let has_local_state = regex::Regex::new(r"\buseState\s*(?:<[^>]*>)?\s*\(")
+                    .map(|re| re.is_match(&code_only))
+                    .unwrap_or(false);
+                const STD_HOOKS: &[&str] = &[
+                    "useState",
+                    "useEffect",
+                    "useMemo",
+                    "useCallback",
+                    "useRef",
+                    "useContext",
+                    "useReducer",
+                    "useId",
+                    "useTransition",
+                    "useDeferredValue",
+                    "useRouter",
+                    "usePathname",
+                    "useSearchParams",
+                    "useParams",
+                    "useSession",
+                    "useUserTier",
+                    "useForm",
+                    "useFieldArray",
+                    "useWatch",
+                    "useController",
+                    "useTheme",
+                    "useQuery",
+                    "useMutation",
+                ];
+                let calls_domain_hook = regex::Regex::new(r"\b(use[A-Z][A-Za-z0-9]*)\s*(?:<[^>]*>)?\s*\(")
+                    .map(|re| {
+                        re.captures_iter(&code_only).any(|cap| {
+                            cap.get(1)
+                                .map(|m| !STD_HOOKS.contains(&m.as_str()))
+                                .unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+                let has_live_fetch = code_only.contains("fetch(")
+                    || code_only.contains("axios.")
+                    || code_only.contains("prisma.")
+                    || calls_domain_hook;
+
+                let has_mock_array = regex::Regex::new(
+                    r"(?:\bINITIAL_[A-Z0-9_]+\b|\bMOCK_[A-Z0-9_]+\b|\bmock[A-Z][A-Za-z0-9]*\b|\binitial[A-Z][A-Za-z0-9]*\b|\buseState\s*(?:<[^>]*>)?\s*\(\s*\[)",
+                )
+                .map(|re| re.is_match(&code_only))
+                .unwrap_or(false);
+
+                let imports_domain_component = regex::Regex::new(r#"from\s+['"](@/components/[^'"]+)['"]"#)
+                    .map(|re| {
+                        re.captures_iter(&code_only).any(|cap| {
+                            cap.get(1)
+                                .map(|m| !m.as_str().starts_with("@/components/ui/"))
+                                .unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+
+                if has_local_state && !has_live_fetch && (has_mock_array || !imports_domain_component) {
+                    return Err(format!(
+                        "Domain list page `{}` uses local `useState(...)` without fetching live data even though `/api/{}` or a matching `@/hooks/use*` hook exists. Never hardcode `INITIAL_*`/`MOCK_*` arrays on entity list pages — call the project's `@/hooks/use*` hook or `fetch('/api/{}')` so created records appear immediately and persist after page reload.",
+                        file_path, slug, slug
+                    ));
+                }
+            }
+        }
+    }
+
+    // Extended 5h: Entity list/table/grid/card components (`DoctorList.tsx`, `AppointmentTable.tsx`, etc.)
+    // must NOT hardcode static mock arrays in `useState` when `/api/<slug>` exists on disk unless they
+    // either fetch live data OR receive records via parent props.
+    if let Some(raw_ent) = regex::Regex::new(
+        r"^(?:src/)?components/(?:[a-z0-9_-]+/)?([a-z0-9_-]+?)(?:list|table|grid|cards?)\.(?:tsx|jsx)$",
+    )
+    .ok()
+    .and_then(|re| re.captures(path_lower.trim_start_matches("./")))
+    .and_then(|caps| caps.get(1).map(|m| m.as_str().trim_end_matches(['-', '_']).to_string()))
+    {
+        let is_ui_primitive =
+            path_lower.contains("/ui/") || path_lower.starts_with("components/ui/");
+        let is_generic_widget = matches!(
+            raw_ent.as_str(),
+            "" | "operations"
+                | "urgent"
+                | "alert"
+                | "alerts"
+                | "kpi"
+                | "metric"
+                | "metrics"
+                | "stat"
+                | "stats"
+                | "activity"
+                | "recent"
+                | "pricing"
+                | "feature"
+                | "features"
+                | "testimonial"
+                | "testimonials"
+                | "faq"
+                | "faqs"
+                | "summary"
+                | "overview"
+        );
+        if !is_ui_primitive && !is_generic_widget {
+            let ent_norm = raw_ent.replace(['-', '_'], "");
+            let mut candidates = vec![
+                ent_norm.clone(),
+                format!("{}s", ent_norm),
+                format!("{}es", ent_norm),
+            ];
+            if ent_norm.ends_with('y') && ent_norm.len() > 1 {
+                candidates.push(format!("{}ies", &ent_norm[..ent_norm.len() - 1]));
+            }
+            let matched_slug = ["src/app/api", "app/api"].iter().find_map(|api_rel| {
+                std::fs::read_dir(proj_dir.join(api_rel))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find_map(|entry| {
+                        let ep = entry.path();
+                        if !ep.is_dir()
+                            || (!ep.join("route.ts").is_file() && !ep.join("route.js").is_file())
+                        {
+                            return None;
+                        }
+                        let folder = ep.file_name()?.to_str()?.to_string();
+                        let norm = folder.to_ascii_lowercase().replace(['-', '_'], "");
+                        if candidates.contains(&norm) {
+                            Some(folder)
+                        } else {
+                            None
+                        }
+                    })
+            });
+            if let Some(matched_slug) = matched_slug {
+                let code_only = strip_ts_js_comments_preserving_strings(content);
+                let has_mock_array = regex::Regex::new(
+                    r"(?:\bINITIAL_[A-Z0-9_]+\b|\bMOCK_[A-Z0-9_]+\b|\bmock[A-Z][A-Za-z0-9]*\b|\binitial[A-Z][A-Za-z0-9]*\b|\buseState\s*(?:<[^>]*>)?\s*\(\s*\[\s*\{)",
+                )
+                .map(|re| re.is_match(&code_only))
+                .unwrap_or(false);
+                const STD_HOOKS: &[&str] = &[
+                    "useState",
+                    "useEffect",
+                    "useMemo",
+                    "useCallback",
+                    "useRef",
+                    "useContext",
+                    "useReducer",
+                    "useId",
+                    "useTransition",
+                    "useDeferredValue",
+                    "useRouter",
+                    "usePathname",
+                    "useSearchParams",
+                    "useParams",
+                    "useSession",
+                    "useUserTier",
+                    "useForm",
+                    "useFieldArray",
+                    "useWatch",
+                    "useController",
+                    "useTheme",
+                    "useQuery",
+                    "useMutation",
+                ];
+                let calls_domain_hook =
+                    regex::Regex::new(r"\b(use[A-Z][A-Za-z0-9]*)\s*(?:<[^>]*>)?\s*\(")
+                        .map(|re| {
+                            re.captures_iter(&code_only).any(|cap| {
+                                cap.get(1)
+                                    .map(|m| !STD_HOOKS.contains(&m.as_str()))
+                                    .unwrap_or(false)
+                            })
+                        })
+                        .unwrap_or(false);
+                let has_live_fetch = code_only.contains("fetch(")
+                    || code_only.contains("axios.")
+                    || code_only.contains("prisma.")
+                    || calls_domain_hook;
+                let matched_norm = matched_slug.to_ascii_lowercase().replace(['-', '_'], "");
+                let code_no_imports: String = code_only
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("import "))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let props_pattern = format!(
+                    r"(?:\(\s*\{{[^}}]*\b(?:data|items|rows|records|list|{ent_norm}|{matched_norm})\b|\bprops\??\.|=\s*props\b)",
+                    ent_norm = regex::escape(&ent_norm),
+                    matched_norm = regex::escape(&matched_norm)
+                );
+                let accepts_array_props = regex::Regex::new(&props_pattern)
+                    .map(|re| re.is_match(&code_no_imports))
+                    .unwrap_or(false);
+                if has_mock_array && !has_live_fetch && !accepts_array_props {
+                    return Err(format!(
+                        "Entity list component `{}` hardcodes static mock data inside `useState(...)` without fetching live records from `/api/{}` or receiving them via props. Fetch live records via `fetch('/api/{}')` in `useEffect` (or a `@/hooks/use*` hook) so real PostgreSQL records render.",
+                        file_path, matched_slug, matched_slug
+                    ));
+                }
+            }
+        }
+    }
+
+    // Prevent duplicate `<Navbar />` / `<Footer />` in sub-pages when RootLayout (`layout.tsx`) already renders them
+    if regex::Regex::new(r"^(?:src/)?app/.+/page\.(?:tsx|jsx)$")
+        .map(|re| re.is_match(path_lower.trim_start_matches("./")))
+        .unwrap_or(false)
+    {
+        let layout_src_opt = [
+            "src/app/layout.tsx",
+            "src/app/layout.jsx",
+            "app/layout.tsx",
+            "app/layout.jsx",
+        ]
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(proj_dir.join(p)).ok())
+        .next();
+        let has_global_navbar = layout_src_opt
+            .as_deref()
+            .map_or(false, |s| s.contains("<Navbar"))
+            || [
+                "src/components/Navbar.tsx",
+                "src/components/Navbar.jsx",
+                "components/Navbar.tsx",
+                "components/Navbar.jsx",
+            ]
+            .iter()
+            .any(|p| proj_dir.join(p).is_file());
+        let has_global_footer = layout_src_opt
+            .as_deref()
+            .map_or(false, |s| s.contains("<Footer"))
+            || [
+                "src/components/Footer.tsx",
+                "src/components/Footer.jsx",
+                "components/Footer.tsx",
+                "components/Footer.jsx",
+            ]
+            .iter()
+            .any(|p| proj_dir.join(p).is_file());
+        let code_only = strip_ts_js_comments_preserving_strings(content);
+        let dup_navbar = has_global_navbar && code_only.contains("<Navbar");
+        let dup_footer = has_global_footer && code_only.contains("<Footer");
+        if dup_navbar || dup_footer {
+            return Err(format!(
+                "Page `{}` renders `<Navbar />` or `<Footer />`, but RootLayout (`layout.tsx`) ALREADY renders the global Navbar and Footer. Remove duplicate `<Navbar />` and `<Footer />` from this page.",
+                file_path
+            ));
+        }
+    }
+
+    // Reject uninstalled `'swr'` import unless `'swr'` is present in package.json
+    if content.contains("from 'swr'") || content.contains("from \"swr\"") {
+        if let Ok(pkg_src) = std::fs::read_to_string(proj_dir.join("package.json")) {
+            if !pkg_src.contains("\"swr\"") {
+                return Err(
+                    "Package `'swr'` is NOT installed in `package.json`. Use native `fetch('/api/...')` inside React `useState`/`useEffect` instead of `useSWR`."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
     // Login page contract: NextAuth v4 `signIn(..., { redirect: false })` does not throw on invalid credentials;
     // it returns `{ ok, error }`, so the page must inspect the result and redirect to `/dashboard` on success.
     if (path_lower.ends_with("/login/page.tsx") || path_lower.ends_with("/login/page.jsx"))
@@ -1036,6 +1577,78 @@ pub async fn validate_file_with_project_context(
             "Custom data hook defines an async GET fetcher inside `useCallback` but NEVER invokes it inside `useEffect`. Always add `useEffect(() => { fetchFn(); }, [fetchFn]);` so live API data loads automatically on mount while keeping fallback mock state on error."
                 .to_string(),
         );
+    }
+
+    // 5j. Domain data hooks (`src/hooks/use<Model>.ts`) MUST call `fetch(...)` / `axios.` when a backing
+    // `/api/<slug>/route.{ts,js}` endpoint exists on disk — never emit `// Replace with actual API call` stubs.
+    if (path_lower.contains("/hooks/use") || path_lower.starts_with("hooks/use"))
+        && !path_lower.contains("/api/")
+        && (path_lower.ends_with(".ts")
+            || path_lower.ends_with(".tsx")
+            || path_lower.ends_with(".js")
+            || path_lower.ends_with(".jsx"))
+    {
+        let stem = std::path::Path::new(&path_lower)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        const NON_API_HOOKS: &[&str] = &[
+            "useusertier",
+            "usetoast",
+            "usetheme",
+            "usedebounce",
+            "usemediaquery",
+            "uselocalstorage",
+            "useauth",
+            "usesession",
+            "useuser",
+            "usemodal",
+            "usepagination",
+            "usefilter",
+        ];
+        if !NON_API_HOOKS.contains(&stem) {
+            if let Some(base) = stem.strip_prefix("use").filter(|b| !b.is_empty()) {
+                let mut candidates = vec![
+                    base.to_string(),
+                    format!("{}s", base),
+                    format!("{}es", base),
+                ];
+                if base.ends_with('y') && base.len() > 1 {
+                    candidates.push(format!("{}ies", &base[..base.len() - 1]));
+                }
+                let matched_slug = ["src/app/api", "app/api"].iter().find_map(|api_rel| {
+                    let api_dir = proj_dir.join(api_rel);
+                    std::fs::read_dir(&api_dir)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .find_map(|entry| {
+                            let ep = entry.path();
+                            if !ep.is_dir()
+                                || (!ep.join("route.ts").is_file() && !ep.join("route.js").is_file())
+                            {
+                                return None;
+                            }
+                            let folder = ep.file_name()?.to_str()?.to_string();
+                            let norm = folder.to_ascii_lowercase().replace(['-', '_'], "");
+                            if candidates.contains(&norm) {
+                                Some(folder)
+                            } else {
+                                None
+                            }
+                        })
+                });
+                if let Some(matched_slug) = matched_slug {
+                    let code_only = strip_ts_js_comments_preserving_strings(content);
+                    if !code_only.contains("fetch(") && !code_only.contains("axios.") {
+                        return Err(format!(
+                            "Custom data hook `{}` does NOT fetch live data from `/api/{}` (no `fetch(` or `axios.` call found). Never stub a data hook with `// Replace with actual API call` or local mock state only — fetch from `/api/{}` inside `useEffect`, and accept either `{{ fallbackData = [] }}` or an optional fallback array safely.",
+                            file_path, matched_slug, matched_slug
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     let is_api_route = (path_lower.contains("/api/") || path_lower.starts_with("api/"))
@@ -1695,6 +2308,391 @@ pub async fn validate_file_with_abstract_rules(
         }
     }
 
+    // 5d. Reject unimplemented JSX placeholder/TODO comments on UI routes & components so the LLM renders real JSX
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx")) && !is_route_handler {
+        if let Ok(re_empty_jsx_comment) = regex::Regex::new(
+            r"(?s)\b[A-Za-z_$][A-Za-z0-9_$]*\s*=\s*\{\s*/\*[^*]*\*+(?:[^/*][^*]*\*+)*/\s*\}",
+        ) {
+            if let Some(m) = re_empty_jsx_comment.find(trimmed) {
+                return Err(format!(
+                    "UI file `{}` contains an empty comment-only JSX attribute (`{}`), which causes TS17000 / SWC syntax errors. Replace it with a real JavaScript expression, state variable, or array/object value.",
+                    file_path,
+                    m.as_str().trim()
+                ));
+            }
+        }
+        if let Ok(re_jsx_stub) = regex::Regex::new(
+            r"(?i)\{/\*\s*(?:(?:TODO|FIXME|TBD)\b[^*]*|(?:Render|Insert|Add|Include|Implement|Place|Display|Show|Put)\s+[^*\n]{2,80}\bhere\b[^*]*|[A-Za-z0-9 _/\-]{2,60}\bhere\b\s*|Placeholder\s+for\b[^*]*|(?:[A-Za-z0-9_-]+\s+){0,3}(?:Form|Modal|Dialog|Drawer|Table|Chart|List|Card|Section|Panel|Body|Fields?)\s+(?:content|body|fields?|controls?|inputs?)\s*)\*/\}",
+        ) {
+            if let Some(m) = re_jsx_stub.find(trimmed) {
+                return Err(format!(
+                    "UI file `{}` contains an unimplemented JSX placeholder comment (`{}`). Replace every placeholder comment with real rendered JSX/components and live interactive state.",
+                    file_path,
+                    m.as_str().trim()
+                ));
+            }
+        }
+        if let Ok(re_line_stub) = regex::Regex::new(
+            r"(?im)//\s*(?:Modal|Drawer|Dialog|Form|Table|Chart)(?:\s*/\s*(?:Modal|Drawer|Dialog|Form))?\s+for\s+[^\n]{2,60}\s+goes\s+here\b",
+        ) {
+            if let Some(m) = re_line_stub.find(trimmed) {
+                return Err(format!(
+                    "UI file `{}` contains an unimplemented placeholder comment (`{}`). Implement real JSX state/components instead of leaving a placeholder comment.",
+                    file_path,
+                    m.as_str().trim()
+                ));
+            }
+        }
+        // Reject dead Edit/Delete buttons that lack both an `onClick`/`type="submit"` handler and a wrapping `<Link>/<a>`
+        let code_no_comments = strip_ts_js_comments_preserving_strings(trimmed);
+        if let Ok(re_dead_btn) = regex::Regex::new(r"(?is)<button\b([^>]*)>\s*(Edit|Delete)\s*</button>") {
+            for cap in re_dead_btn.captures_iter(&code_no_comments) {
+                let m = cap.get(0).unwrap();
+                let attrs_low = cap[1].to_ascii_lowercase();
+                if attrs_low.contains("onclick")
+                    || attrs_low.contains("type=\"submit\"")
+                    || attrs_low.contains("type='submit'")
+                {
+                    continue;
+                }
+                let win_start = m.start().saturating_sub(140);
+                let prefix = &code_no_comments[win_start..m.start()];
+                let in_link = prefix
+                    .rfind("<Link")
+                    .map_or(false, |pos| prefix[pos..].rfind("</Link>").is_none())
+                    || prefix
+                        .rfind("<a")
+                        .map_or(false, |pos| prefix[pos..].rfind("</a>").is_none());
+                if !in_link {
+                    let label = &cap[2];
+                    return Err(format!(
+                        "UI file `{}` renders a non-functional `<button>{}</button>` without an `onClick` handler or wrapping `<Link href={{...}}>`. Wire every `{}` control either to `<Link href={{`/<resource>/${{item.id}}/edit`}}>` or a working `onClick` handler calling `PATCH`/`PUT`/`DELETE /api/<resource>/${{item.id}}`.",
+                        file_path, label, label
+                    ));
+                }
+            }
+        }
+    }
+
+    // 5e. Recharts series components MUST be wrapped in a matching Recharts *Chart container + ResponsiveContainer
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+        && !is_route_handler
+        && (trimmed.contains("from 'recharts'") || trimmed.contains("from \"recharts\"") || trimmed.contains("<Recharts"))
+    {
+        if trimmed.contains("<Recharts") {
+            return Err(format!(
+                "Chart file `{}` uses non-existent JSX tag `<Recharts>`. Use real Recharts chart primitives (`<BarChart>`, `<LineChart>`, `<AreaChart>`, `<PieChart>`) inside `<ResponsiveContainer width=\"100%\" height=\"100%\">`.",
+                file_path
+            ));
+        }
+        if let Ok(re_series) = regex::Regex::new(r"<(?:Line|Bar|Area|Pie|Radar|Scatter)\b") {
+            let has_container = [
+                "<LineChart",
+                "<BarChart",
+                "<AreaChart",
+                "<PieChart",
+                "<ComposedChart",
+                "<RadarChart",
+                "<ScatterChart",
+            ]
+            .iter()
+            .any(|tag| trimmed.contains(tag));
+            if re_series.is_match(trimmed) && !has_container {
+                return Err(format!(
+                    "Chart file `{}` renders a Recharts series (`<Line>`/`<Bar>`/`<Area>`/`<Pie>`) without a Recharts chart container. Wrap it inside `<ResponsiveContainer width=\"100%\" height=\"100%\"><AreaChart|BarChart|LineChart data={{...}}>...</AreaChart></ResponsiveContainer>`.",
+                    file_path
+                ));
+            }
+            if has_container && !trimmed.contains("<ResponsiveContainer") {
+                return Err(format!(
+                    "Chart file `{}` renders a Recharts `*Chart` without `<ResponsiveContainer>`. Wrap every `*Chart` inside `<div className=\"h-72 w-full\"><ResponsiveContainer width=\"100%\" height=\"100%\">...</ResponsiveContainer></div>` so SSR and client layouts match without hydration mismatches or fixed-width overflow.",
+                    file_path
+                ));
+            }
+            if has_container && !re_series.is_match(trimmed) {
+                return Err(format!(
+                    "Chart file `{}` renders an empty Recharts `*Chart` container with no data series inside. Render at least one `<Bar>`, `<Line>`, `<Area>`, or `<Pie>` inside the `*Chart`.",
+                    file_path
+                ));
+            }
+        }
+    }
+
+    // 5e3. Tree-sitter AST syntax guard for TS/TSX/JS/JSX (catches missing `=` in JSX attributes, unclosed tags, etc. early)
+    if path_lower.ends_with(".ts")
+        || path_lower.ends_with(".tsx")
+        || path_lower.ends_with(".js")
+        || path_lower.ends_with(".jsx")
+    {
+        if let Some(tree) = crate::ast_engine::parse_source(file_path, trimmed) {
+            if tree.root_node().has_error() {
+                fn first_syntax_err_line(node: tree_sitter::Node) -> usize {
+                    if node.is_error() || node.is_missing() {
+                        return node.start_position().row + 1;
+                    }
+                    let mut c = node.walk();
+                    for ch in node.children(&mut c) {
+                        if ch.has_error() || ch.is_error() || ch.is_missing() {
+                            return first_syntax_err_line(ch);
+                        }
+                    }
+                    node.start_position().row + 1
+                }
+                let err_line = first_syntax_err_line(tree.root_node());
+                return Err(format!(
+                    "TypeScript/JSX syntax error in `{}` near line {}. Fix malformed JSX attributes (e.g. missing `=`), unclosed braces/tags, or invalid tokens.",
+                    file_path, err_line
+                ));
+            }
+        }
+    }
+
+    // 5f. Never mix React client hooks with direct `prisma.` database queries in UI files
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx")) && !is_route_handler {
+        let code_only = strip_ts_js_comments_preserving_strings(trimmed);
+        if code_only.contains("prisma.") {
+            let uses_client_hooks = regex::Regex::new(
+                r"\b(?:useState|useEffect|useQuery|useMutation|useRouter|usePathname|useSearchParams|useSession)\s*\(",
+            )
+            .map(|re| re.is_match(&code_only))
+            .unwrap_or(false);
+            if uses_client_hooks {
+                return Err(format!(
+                    "UI file `{}` calls React client hooks AND accesses `prisma.` directly. Client components/pages must NEVER call Prisma in the browser; fetch data from `/api/...` routes instead.",
+                    file_path
+                ));
+            }
+        }
+    }
+
+    // 5g. KPI / Metric / Stats / Summary components calling a domain data hook must compute real aggregates
+    // (`.length`, `.filter(...)`, `.reduce(...)`) instead of blindly mapping raw rows as `{ label, value, trend }`.
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx")) && !is_route_handler {
+        let stem = std::path::Path::new(&path_lower)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let is_kpi_component = stem.contains("kpi")
+            || stem.contains("metric")
+            || stem.contains("stat")
+            || stem.contains("summary")
+            || stem.contains("overview");
+        if is_kpi_component || path_lower.contains("/dashboard/") {
+            let code_only = strip_ts_js_comments_preserving_strings(trimmed);
+            if regex::Regex::new(r"(?is)return\s*\(?\s*<[^>]+>\s*(?:No data available|No metrics available)\s*</")
+                .map(|re| re.is_match(&code_only))
+                .unwrap_or(false)
+            {
+                return Err(format!(
+                    "Dashboard/KPI component `{}` returns a static 'No data available' placeholder when optional props are omitted. Provide computed/initial defaults or fetch live `/api/...` telemetry via `useEffect` so KPI cards and charts always render rich telemetry cleanly.",
+                    file_path
+                ));
+            }
+        }
+        if is_kpi_component {
+            let code_only = strip_ts_js_comments_preserving_strings(trimmed);
+            const STD_HOOKS: &[&str] = &[
+                "useState",
+                "useEffect",
+                "useMemo",
+                "useCallback",
+                "useRef",
+                "useContext",
+                "useReducer",
+                "useId",
+                "useTransition",
+                "useDeferredValue",
+                "useRouter",
+                "usePathname",
+                "useSearchParams",
+                "useParams",
+                "useSession",
+                "useUserTier",
+                "useForm",
+                "useFieldArray",
+                "useWatch",
+                "useController",
+                "useTheme",
+                "useQuery",
+                "useMutation",
+            ];
+            let calls_domain_hook = regex::Regex::new(r"\b(use[A-Z][A-Za-z0-9]*)\s*\(")
+                .map(|re| {
+                    re.captures_iter(&code_only).any(|cap| {
+                        cap.get(1)
+                            .map(|m| !STD_HOOKS.contains(&m.as_str()))
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            let maps_raw_kpi_fields = code_only.contains(".map(")
+                && code_only.contains(".label")
+                && (code_only.contains(".value") || code_only.contains(".trend"));
+            let computes_aggregate = code_only.contains(".length")
+                || code_only.contains(".filter(")
+                || code_only.contains(".reduce(");
+            if calls_domain_hook && maps_raw_kpi_fields && !computes_aggregate {
+                return Err(format!(
+                    "KPI/Metric component `{}` calls a domain data hook and maps raw rows directly reading `.label`/`.value`/`.trend` without computing aggregates. Database records do NOT have `.label`/`.value`/`.trend` — compute real aggregate KPI cards (`Total`, status counts, averages via `.length`, `.filter(...).length`, `.reduce(...)`) from the hook's `data` array.",
+                    file_path
+                ));
+            }
+        }
+    }
+
+    // 5k. Reject undeclared `queryFn: <ident>` callbacks in TanStack React Query `useQuery(...)` calls (`TS2304`)
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx") || path_lower.ends_with(".ts"))
+        && !is_route_handler
+        && trimmed.contains("queryFn")
+    {
+        let code_only = strip_ts_js_comments_preserving_strings(trimmed);
+        if let Ok(re_qf) = regex::Regex::new(r"\bqueryFn\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)\b") {
+            for cap in re_qf.captures_iter(&code_only) {
+                let Some(id_m) = cap.get(1) else { continue };
+                let ident = id_m.as_str();
+                if matches!(ident, "async" | "function" | "null" | "undefined" | "true" | "false") {
+                    continue;
+                }
+                let next_ch = code_only[id_m.end()..].chars().find(|c| !c.is_whitespace());
+                if matches!(next_ch, Some('(') | Some('.') | Some(':')) {
+                    continue;
+                }
+                if !crate::sanitizer::is_ident_declared_or_imported(&code_only, ident) {
+                    return Err(format!(
+                        "UI file `{}` passes undeclared `queryFn: {}` to `useQuery`. Either import/declare `{}` or use an inline callback `queryFn: async () => {{ const res = await fetch('/api/...'); return res.ok ? res.json() : []; }}`.",
+                        file_path, ident, ident
+                    ));
+                }
+            }
+        }
+    }
+
+    // 5i. Enforce React Rules of Hooks: no React hook call after an early conditional `return` in a component body
+    if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx")) && !is_route_handler {
+        if let Some(tree) = crate::ast_engine::parse_source(file_path, trimmed) {
+            const REACT_HOOKS: &[&str] = &[
+                "useState",
+                "useEffect",
+                "useLayoutEffect",
+                "useMemo",
+                "useCallback",
+                "useRef",
+                "useContext",
+                "useReducer",
+            ];
+            let subtree_has_jsx = |root: tree_sitter::Node| -> bool {
+                let mut stack = vec![root];
+                while let Some(n) = stack.pop() {
+                    if matches!(
+                        n.kind(),
+                        "jsx_element" | "jsx_self_closing_element" | "jsx_fragment"
+                    ) {
+                        return true;
+                    }
+                    let mut c = n.walk();
+                    for ch in n.named_children(&mut c) {
+                        stack.push(ch);
+                    }
+                }
+                false
+            };
+            let stmt_has_early_return = |stmt: tree_sitter::Node| -> bool {
+                if stmt.kind() != "if_statement" {
+                    return false;
+                }
+                let mut stack = vec![stmt];
+                while let Some(n) = stack.pop() {
+                    if n.kind() == "return_statement" {
+                        return true;
+                    }
+                    if matches!(
+                        n.kind(),
+                        "arrow_function" | "function_expression" | "function_declaration" | "method_definition"
+                    ) {
+                        continue;
+                    }
+                    let mut c = n.walk();
+                    for ch in n.named_children(&mut c) {
+                        stack.push(ch);
+                    }
+                }
+                false
+            };
+            let stmt_find_react_hook_call = |stmt: tree_sitter::Node| -> Option<String> {
+                let mut stack = vec![stmt];
+                while let Some(n) = stack.pop() {
+                    if n != stmt
+                        && matches!(
+                            n.kind(),
+                            "arrow_function"
+                                | "function_expression"
+                                | "function_declaration"
+                                | "method_definition"
+                        )
+                    {
+                        continue;
+                    }
+                    if n.kind() == "call_expression" {
+                        if let Some(callee) = n
+                            .child_by_field_name("function")
+                            .or_else(|| n.named_child(0))
+                        {
+                            let callee_name = if callee.kind() == "identifier" {
+                                trimmed.get(callee.start_byte()..callee.end_byte()).unwrap_or("")
+                            } else if callee.kind() == "member_expression" {
+                                callee
+                                    .child_by_field_name("property")
+                                    .and_then(|p| trimmed.get(p.start_byte()..p.end_byte()))
+                                    .unwrap_or("")
+                            } else {
+                                ""
+                            };
+                            if REACT_HOOKS.contains(&callee_name) {
+                                return Some(callee_name.to_string());
+                            }
+                        }
+                    }
+                    let mut c = n.walk();
+                    for ch in n.named_children(&mut c) {
+                        stack.push(ch);
+                    }
+                }
+                None
+            };
+
+            let mut fn_stack = vec![tree.root_node()];
+            while let Some(node) = fn_stack.pop() {
+                if matches!(
+                    node.kind(),
+                    "function_declaration" | "arrow_function" | "function_expression"
+                ) {
+                    if let Some(body) = node.child_by_field_name("body") {
+                        if body.kind() == "statement_block" && subtree_has_jsx(body) {
+                            let mut seen_early_return = false;
+                            let mut body_cursor = body.walk();
+                            for stmt in body.named_children(&mut body_cursor) {
+                                if stmt_has_early_return(stmt) {
+                                    seen_early_return = true;
+                                } else if seen_early_return {
+                                    if let Some(hook_name) = stmt_find_react_hook_call(stmt) {
+                                        return Err(format!(
+                                            "React component in `{}` calls hook `{}` AFTER a conditional early `return` statement, which violates the Rules of Hooks and causes a runtime crash ('Rendered fewer/more hooks than expected'). Move ALL React hooks (`useState`, `useEffect`, `useMemo`, `useCallback`, `useRef`) to the top of the component before any `if (...) return` statements.",
+                                            file_path, hook_name
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut c = node.walk();
+                for ch in node.named_children(&mut c) {
+                    fn_stack.push(ch);
+                }
+            }
+        }
+    }
+
     // 6. globals.css restriction & bare imports check
     let is_layout = path_lower.ends_with("layout.tsx") || path_lower.ends_with("layout.jsx") || path_lower.ends_with("_app.tsx") || path_lower.ends_with("_app.jsx");
     if !is_layout && (trimmed.contains("globals.css'") || trimmed.contains("globals.css\"")) {
@@ -1702,6 +2700,12 @@ pub async fn validate_file_with_abstract_rules(
     }
     if trimmed.contains("from 'react-icons'") || trimmed.contains("from \"react-icons\"") {
         return Err("Never import from bare 'react-icons'; use a family subpath like 'react-icons/hi'.".to_string());
+    }
+    if regex::Regex::new(r#"from\s+['"]react-icons/[a-z0-9]+/[^'"]+['"]"#)
+        .map(|re| re.is_match(trimmed))
+        .unwrap_or(false)
+    {
+        return Err("Never import deep per-icon subpaths from 'react-icons/<pack>/<Icon>'; import named icons from the pack root instead (e.g. `import { HiOutlinePlusCircle } from 'react-icons/hi2';`).".to_string());
     }
     if trimmed.contains("from 'src/") || trimmed.contains("from \"src/") {
         return Err("Never use bare 'src/...' module specifiers; always use '@/...' alias.".to_string());
@@ -2388,6 +3392,21 @@ pub const UI_DESIGN_FOUNDATION_RULEPACK: &str = r#"MOBILE-FIRST & RESPONSIVE UI 
 5. RESPONSIVE TABLE WRAPPER: Always wrap `<table>` elements inside `<div className="w-full overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">` so wide tables scroll horizontally on mobile devices without breaking page layout.
 6. SAFE DATE FORMATTING: Dates in JSON responses or state may be ISO strings or Date objects. NEVER call `.toLocaleDateString()` directly on a property (e.g. `item.startDate.toLocaleDateString()` throws a TypeError when `startDate` is a string!). Always wrap with `new Date(item.startDate).toLocaleDateString()`."#;
 
+pub const UI_NESTED_COLOR_CONTRAST_RULEPACK: &str = r#"SCOPED NESTED UI COLOR & SURFACE COMPATIBILITY RULES (ACTIVE ONLY WHEN STYLING/COLORING UI ELEMENTS):
+1. PARENT-CHILD SURFACE CONTRAST CHECK: Whenever UI elements are nested inside one another (for example a card, panel, modal, table, badge, or input nested inside a dark or light container, OR a soft tinted box nested inside another card), explicitly inspect the color pair between parent background, child background, and child foreground text/icons/borders.
+2. NEVER OVERLAP INCOMPATIBLE COLORS ON NESTED ELEMENTS: Never allow light or white text inherited from an outer dark container to render onto a light nested card, and never pair pale gray/muted text on a light/white surface or dark text on a dark surface.
+3. EXPLICIT CONTRAST PAIRING: Whenever a nested UI container declares its own background surface (or uses semantic surface tokens such as `bg-surface` / `bg-muted`), explicitly pair it with an opposing, high-contrast foreground text color (`text-foreground` / `text-muted-foreground` or dark ink on light surfaces, light ink on dark surfaces) cohesive with the application's theme (>= 4.5:1 readability), including nested headings, body paragraphs, borders, placeholders, and interactive inputs (`<input>`, `<select>`, `<textarea>`)."#;
+
+pub const METACOGNITIVE_ROLE_UI_AUDIT_RULEPACK: &str = r#"METACOGNITIVE ROLE-TO-UI AUDIT PROTOCOL (ACTIVE ONLY WHEN MULTIPLE USER ROLES EXIST OR ARE MODIFIED):
+Before finalizing navigation, dashboards, or role-gated UI components, execute this 4-step audit:
+1. ROLE INVENTORY: List every declared user role in the schema or specification (e.g. from Prisma `enum Role`).
+2. CURRENT UI SUMMARY PER ROLE: Review what views, navigation items, KPIs, tables, forms, and action buttons currently exist for each role.
+3. PER-ROLE CHANGE MATRIX (ADD / MODIFY / REMOVE-HIDE): Explicitly decide for EACH role:
+   - ADD: missing role-dedicated sections, moderation/approval queues, admin/management panels, or self-service actions belonging to that role.
+   - MODIFY: role-tailored metrics, labels, filters, and data visibility scopes fitting that role's responsibilities.
+   - REMOVE / HIDE: privileged admin/financial/destructive controls or irrelevant panels that must NOT appear when operating as another role.
+4. REACTIVE PERSPECTIVE SWITCHING: Synchronize the active role from `useSession()` and interactive Role Switcher events (`axiom-role-change` + persisted local role key inside `useEffect`), so switching roles visibly updates the rendered UI rather than displaying one identical static view."#;
+
 pub const METACOGNITIVE_UI_STATE_RULEPACK: &str = r#"METACOGNITIVE UI COMPONENT STATE & INTERACTION PROTOCOL (MANDATORY FOR ALL UI FILES):
 You are writing a React UI component. Before emitting the JSX markup, you MUST follow this strict 3-phase cognitive sequence:
 
@@ -2466,13 +3485,632 @@ pub const UI_PAGE_AND_DASHBOARD_RULEPACK: &str = r#"SCOPED PAGE & DASHBOARD PREV
 5. DIRECT HOOK IMPORTS:
    - Import custom hooks directly from their module file (e.g. `import { useCourse } from '@/hooks/useCourse';`), NOT from a barrel `'@/hooks'`."#;
 
-pub const UI_ANALYTICS_AND_CHARTS_RULEPACK: &str = r#"SCOPED ANALYTICS, KPI & DATA VISUALIZATION RULES:
-1. PRE-POPULATED CHART STATE (NEVER EMPTY):
-   - NEVER initialize chart state with empty `labels: []` or `datasets: []`!
-   - Always initialize `useState` with 6 realistic time-series labels (e.g. `['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun']`) and 1-2 complete datasets with realistic domain numbers and polished colors (`borderColor: '#4f46e5'`, `backgroundColor: 'rgba(79, 70, 229, 0.15)'`, `borderWidth: 2`, `tension: 0.35`, `fill: true`).
-2. EXECUTIVE ANALYTICS DASHBOARD STRUCTURE:
-   - Top Section: A 4-card KPI Summary Grid (`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6`) displaying key domain metrics (large bold value `text-3xl font-extrabold text-slate-900`, positive/negative trend badge `+18.4%` in `bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full text-xs font-semibold`, and a domain icon inside a soft tinted badge `w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center`).
-   - Main Visualization Section: Wrap charts inside a clean card (`bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6`) with a section title, subtitle, and interactive time-range filter pills (`7D`, `30D`, `6M`, `1Y`)."#;
+pub const UI_ANALYTICS_AND_CHARTS_RULEPACK: &str = r##"SCOPED ANALYTICS, KPI & DATA VISUALIZATION RULES:
+1. PRE-POPULATED INTERACTIVE CHART STATE (NEVER EMPTY):
+   - NEVER initialize chart state with empty arrays! Provide 6 to 12 realistic domain data points (time-series periods, categories, or status buckets) and interactive timeframe/segment filters (`7D`, `30D`, `90D`, `1Y`) plus breakdown controls that update KPI metrics and chart series together.
+   - Prefer `recharts` (`ResponsiveContainer`, `AreaChart`, `Area`, `BarChart`, `Bar`, `PieChart`, `Pie`, `Cell`, `XAxis`, `YAxis`, `CartesianGrid`, `Tooltip`, `Legend`) inside an explicit-height container (`<div className="h-72 w-full">`) with subtle low-contrast dashed gridlines matching the active light or dark surface palette, rounded bar tops (`radius={[6, 6, 0, 0]}`), and distinct accent colors from the project's visual archetype.
+   - HUMAN-READABLE CHART AXIS LABELS: NEVER render raw database CUIDs (`cmx0...`) on `XAxis` ticks! Always map X-axis keys to clean names/labels (e.g. `item.user?.name || item.name || item.title || ('Group #' + (i + 1))` or formatted short dates `'Nov 28'`).
+   - NEVER hide a chart behind `if (error) return <div>Error...</div>` or invent unverified `/api/...` sub-endpoints!
+2. HIGH-DENSITY EXECUTIVE ANALYTICS & BENTO VISUALIZATION STRUCTURE:
+   - CLEAN ADAPTIVE KPI CARDS (NO SOLID ACCENT BLOCKS BEHIND NUMBERS): Top KPI Strip MUST use `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4` inside themed surface cards matching the project's visual archetype (light or dark surface + crisp border + subtle shadow). NEVER apply solid saturated background fill classes onto KPI number `<p>`/`<h3>` elements! Render KPI values in crisp `tabular-nums` typography (`text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums`) alongside an archetype-tinted icon badge, compact percentage delta pill, and optional micro progress/comparison meter (`w-full h-1.5 rounded-full`).
+   - Rich Multi-Widget Density: Pair the primary visualization (`lg:col-span-2`) alongside a secondary breakdown widget (`lg:col-span-1` — e.g. distribution bars, priority/status counts, queue list, or live activity feed) matching the features in the specification."##;
+
+pub const UI_COMPONENT_COMPOSITION_RULEPACK: &str = r#"SCOPED COMPONENT-FIRST COMPOSITION & PROP SAFETY RULES:
+1. CHILD COMPONENT DESIGN (under `src/components/**`):
+   - Focus deeply on ONE rich, cohesive UI responsibility (e.g., an interactive chart widget, a sortable/filterable data table, a slide-over form drawer, or a custom domain workspace panel).
+   - Export an explicit `export interface <ComponentName>Props { ... }` where ALL non-essential props are OPTIONAL with realistic domain defaults so parent pages never break with missing-prop TS2739 errors.
+   - ALWAYS export BOTH a named export (`export function <ComponentName>`) AND a default export (`export default <ComponentName>`).
+2. PAGE COMPOSITION (for `page.tsx` files):
+   - NEVER cram an entire complex view into 3 plain text boxes and a bare `<ul>`, and NEVER restrict workspace dashboards to narrow `max-w-3xl` / `max-w-2xl` columns — ALWAYS use `w-full max-w-7xl mx-auto` or full container width!
+   - Compose the available child components shown in PROJECT CONTEXT (using their EXACT import paths and prop names) into a dense, cohesive multi-section layout (header + full-width KPI strip + primary visualization/canvas row + interactive table/workflow + real working creation modal or `<Link href="/<resource>/new">`).
+   - LAYOUT PROPORTIONS: NEVER nest a multi-card KPI/metrics component inside a narrow 1/3 column alongside charts; place the KPI summary strip in its own full-width row (`w-full`) above a 2-column visualization row (`grid-cols-1 lg:grid-cols-3 gap-6` where the primary chart spans `lg:col-span-2` and the secondary feed/breakdown spans `lg:col-span-1`).
+   - NEVER render empty placeholder modals (`{/* Form fields here */}`): either render real working `<input>`/`<select>` fields wired to `POST /api/...`, or make `+ New ...` a `<Link href="/<resource>/new">`!
+   - Wire shared filter state (search query, status tab, timeframe selector) cleanly from the page down into child components so the entire screen reacts cohesively."#;
+
+pub const UI_DATA_TABLE_AND_FORMS_RULEPACK: &str = r#"SCOPED INTERACTIVE DATA TABLE & RICH FORM WORKFLOW RULES:
+1. ACTIONABLE DATA TABLE:
+   - Include a toolbar above the table with: live search input, status/category filter tabs with item count badges (`All (12)`, `Active (7)`, etc.), sort selector or clickable sortable column headers, and a primary `+ New ...` CTA button.
+   - Render semantic status pills (color-coded badges), formatted currency/date/metric columns (`tabular-nums`), and an inline action column (e.g., View/Edit, quick status transition button, or Delete with optimistic update).
+   - Wrap the table in `overflow-x-auto` and include clean pagination or row-count summary in the table footer.
+2. RICH FORMS & DRAWERS:
+   - Open creation/editing forms in a dedicated modal or right-side slide-over drawer controlled by a clean boolean state (`isDrawerOpen`), with logical field groups, inline validation feedback, loading/disabled submit state, and immediate optimistic UI update alongside the API call."#;
+
+pub const UI_WORKSPACE_LAYOUT_RULEPACK: &str = r#"SCOPED NESTED WORKSPACE LAYOUT RULES (`src/app/dashboard/layout.tsx`):
+1. TRUE APP WORKSPACE SHELL (NO `<html>` / `<body>` TAGS!):
+   - NEVER render `<html>`, `<head>`, or `<body>` tags inside a nested layout (`src/app/dashboard/layout.tsx`) — only the root `src/app/layout.tsx` renders `<html>`/`<body>`!
+   - Render a clean full-height workspace shell (`<div className="min-h-screen flex ...">`) with a collapsible left Sidebar (grouped navigation sections with icons, active link highlight via `usePathname()`, and ONLY verified routes from VERIFIED APPLICATION ROUTES) plus a sticky top Command Bar (page context/search input, quick action link/button, notification indicator, and account link).
+   - Render `{children}` inside a full-width `<main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8">` container without redundant marketing footers.
+   - Export ONLY `export default function DashboardLayout({ children }: { children: React.ReactNode })` (standard Next.js App Router layout)."#;
+
+#[derive(Debug, Clone, Default)]
+pub struct FileSemanticProfile {
+    pub role: String,
+    pub capabilities: Vec<String>,
+    pub is_child_component: bool,
+    pub is_page: bool,
+    pub is_workspace_layout: bool,
+    pub needs_charts_or_kpi: bool,
+    pub needs_data_table: bool,
+    pub needs_complex_form: bool,
+    pub needs_nav_integrity: bool,
+    pub is_footer: bool,
+    pub is_ui_primitive: bool,
+    pub is_auth_screen: bool,
+}
+
+/// Resolves semantic role & UI capabilities for a file using explicit Architect metadata first,
+/// falling back cleanly to structural + description-level semantics (eliminating brittle filename-only rules).
+pub fn resolve_file_semantic_profile(
+    file_path: &str,
+    desc: &str,
+    explicit_role: Option<&str>,
+    explicit_caps: &[String],
+) -> FileSemanticProfile {
+    let path_lower = file_path.to_lowercase().replace('\\', "/");
+    let desc_low = desc.to_lowercase();
+    let role_low = explicit_role.unwrap_or("").trim().to_lowercase();
+    let caps_low: Vec<String> = explicit_caps
+        .iter()
+        .map(|c| c.trim().to_lowercase())
+        .filter(|c| !c.is_empty())
+        .collect();
+    let has_cap = |needle: &str| caps_low.iter().any(|c| c == needle || c.contains(needle));
+
+    let is_page = path_lower.ends_with("/page.tsx")
+        || path_lower.ends_with("/page.jsx")
+        || path_lower == "page.tsx"
+        || path_lower == "page.jsx";
+    let is_layout = path_lower.ends_with("/layout.tsx") || path_lower.ends_with("/layout.jsx");
+    let is_root_layout = path_lower == "src/app/layout.tsx"
+        || path_lower == "app/layout.tsx"
+        || path_lower == "src/app/layout.jsx"
+        || path_lower == "app/layout.jsx";
+    let is_workspace_layout = (is_layout && !is_root_layout)
+        || role_low == "workspace_shell"
+        || role_low == "workspace_layout";
+    let is_child_component = !is_page
+        && !is_layout
+        && (path_lower.contains("/components/") || path_lower.starts_with("components/"));
+    let is_ui_primitive = path_lower.contains("components/ui/") || role_low == "ui_primitive";
+    let is_auth_screen = path_lower.contains("/login")
+        || path_lower.contains("/register")
+        || path_lower.contains("/signup")
+        || role_low == "auth_screen";
+    let is_marketing_static = path_lower.contains("/about")
+        || path_lower.contains("/legal")
+        || path_lower.contains("/blog")
+        || role_low == "marketing_page";
+    let is_footer = path_lower.ends_with("footer.tsx")
+        || path_lower.ends_with("footer.jsx")
+        || role_low == "footer";
+    let needs_nav_integrity = is_workspace_layout
+        || path_lower.contains("navbar")
+        || path_lower.contains("sidebar")
+        || path_lower.contains("header")
+        || path_lower.contains("/nav")
+        || role_low == "navigation";
+
+    let is_dashboard_or_overview = role_low == "operational_overview"
+        || role_low == "analytics_view"
+        || role_low == "executive_overview"
+        || role_low == "control_plane"
+        || (is_page && path_lower.contains("/dashboard"))
+        || (is_child_component && path_lower.contains("/dashboard/"));
+
+    let needs_charts_or_kpi = !is_auth_screen
+        && !is_marketing_static
+        && !is_footer
+        && !is_ui_primitive
+        && (is_dashboard_or_overview
+            || has_cap("interactive_charts")
+            || has_cap("kpi_metrics")
+            || has_cap("data_viz")
+            || has_cap("analytics")
+            || desc_low.contains("chart")
+            || desc_low.contains("graph")
+            || desc_low.contains("kpi")
+            || desc_low.contains("analytics")
+            || desc_low.contains("telemetry")
+            || desc_low.contains("utilization")
+            || desc_low.contains("forecast")
+            || desc_low.contains("revenue")
+            || path_lower.contains("analytics")
+            || path_lower.contains("chart")
+            || path_lower.contains("metric"));
+
+    let needs_data_table = !is_auth_screen
+        && !is_marketing_static
+        && !is_footer
+        && !is_ui_primitive
+        && (role_low == "data_management_view"
+            || role_low == "operational_overview"
+            || has_cap("actionable_data_table")
+            || has_cap("filterable_table")
+            || has_cap("data_grid")
+            || desc_low.contains("table")
+            || desc_low.contains("grid")
+            || desc_low.contains("filter")
+            || desc_low.contains("management")
+            || desc_low.contains("directory")
+            || desc_low.contains("inventory")
+            || desc_low.contains("schedule")
+            || (is_page && !path_lower.ends_with("src/app/page.tsx") && !path_lower.ends_with("app/page.tsx") && !path_lower.contains("/pricing")));
+
+    let needs_complex_form = !is_auth_screen
+        && !is_marketing_static
+        && !is_footer
+        && !is_ui_primitive
+        && (role_low == "complex_form_workflow"
+            || has_cap("multi_step_form")
+            || has_cap("form_drawer")
+            || desc_low.contains("form")
+            || desc_low.contains("drawer")
+            || desc_low.contains("wizard")
+            || desc_low.contains("create")
+            || desc_low.contains("modal"));
+
+    let resolved_role = if !role_low.is_empty() {
+        role_low
+    } else if is_workspace_layout {
+        "workspace_shell".to_string()
+    } else if is_dashboard_or_overview {
+        "operational_overview".to_string()
+    } else if is_child_component {
+        "domain_component".to_string()
+    } else if is_page {
+        "domain_page".to_string()
+    } else {
+        "general_ui".to_string()
+    };
+
+    FileSemanticProfile {
+        role: resolved_role,
+        capabilities: caps_low,
+        is_child_component,
+        is_page,
+        is_workspace_layout,
+        needs_charts_or_kpi,
+        needs_data_table,
+        needs_complex_form,
+        needs_nav_integrity,
+        is_footer,
+        is_ui_primitive,
+        is_auth_screen,
+    }
+}
+
+/// Mikro-Faza 2: Elastic Manifest Budget & Feature Ledger (`feature_ledger.json`).
+/// Compiles user requirements (from `manifest.features`, `softwareSpecs`, or long A4 bulleted descriptions)
+/// into trackable Feature IDs (`F01`..`FN`) and scales the Architect's file & token budget organically
+/// without hardcoding domain templates or capping legitimate feature-rich specifications.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureLedgerItem {
+    pub id: String,
+    pub title: String,
+    pub source: String,
+    pub status: String,
+    pub mapped_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElasticManifestPlan {
+    pub complexity_tier: String,
+    pub target_min_files: usize,
+    pub target_max_files: usize,
+    pub manifest_num_predict: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureLedger {
+    pub project_name: String,
+    pub complexity_tier: String,
+    pub target_min_files: usize,
+    pub target_max_files: usize,
+    pub total_features: usize,
+    pub mapped_features: usize,
+    pub implemented_features: usize,
+    pub coverage_pct: f64,
+    pub items: Vec<FeatureLedgerItem>,
+}
+
+fn push_unique_ledger_feature(
+    items: &mut Vec<FeatureLedgerItem>,
+    seen: &mut std::collections::HashSet<String>,
+    raw_title: &str,
+    source: &str,
+) {
+    if items.len() >= 80 {
+        return;
+    }
+    let cleaned = raw_title
+        .trim()
+        .trim_start_matches(|c: char| matches!(c, '-' | '*' | '•' | '–' | '—'))
+        .trim();
+    // Strip leading numbering like "1. " or "12) "
+    let stripped = if let Some(pos) = cleaned.find(|c: char| c == '.' || c == ')') {
+        if pos > 0 && pos <= 3 && cleaned[..pos].chars().all(|c| c.is_ascii_digit()) {
+            cleaned[pos + 1..].trim()
+        } else {
+            cleaned
+        }
+    } else {
+        cleaned
+    };
+    if stripped.chars().count() < 6 {
+        return;
+    }
+    let title: String = if stripped.chars().count() > 140 {
+        format!("{}...", stripped.chars().take(137).collect::<String>())
+    } else {
+        stripped.to_string()
+    };
+    let key = title.to_lowercase();
+    if seen.insert(key) {
+        let id = format!("F{:02}", items.len() + 1);
+        items.push(FeatureLedgerItem {
+            id,
+            title,
+            source: source.to_string(),
+            status: "planned".to_string(),
+            mapped_files: Vec::new(),
+        });
+    }
+}
+
+pub fn compile_feature_ledger(
+    manifest: &Value,
+    project_name: &str,
+    project_description: &str,
+    base_manifest_num_predict: u32,
+    profile_tier: &str,
+) -> (FeatureLedger, ElasticManifestPlan) {
+    let mut items: Vec<FeatureLedgerItem> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // 1. Explicit manifest.features (array of strings or objects)
+    if let Some(arr) = manifest
+        .get("features")
+        .or_else(|| manifest.get("metadata").and_then(|m| m.get("features")))
+        .and_then(|v| v.as_array())
+    {
+        for entry in arr {
+            if let Some(s) = entry.as_str() {
+                push_unique_ledger_feature(&mut items, &mut seen, s, "manifest_feature");
+            } else if let Some(obj) = entry.as_object() {
+                let title = obj
+                    .get("title")
+                    .or_else(|| obj.get("name"))
+                    .or_else(|| obj.get("description"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                push_unique_ledger_feature(&mut items, &mut seen, title, "manifest_feature");
+            }
+        }
+    }
+
+    // 2. softwareSpecs.dataViews & services
+    let mut extra_spec_chars = 0usize;
+    if let Some(specs) = manifest.get("softwareSpecs") {
+        if let Some(views) = specs.get("dataViews").and_then(|v| v.as_array()) {
+            for view in views {
+                let entity = view.get("entityName").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let vtype = view.get("viewType").and_then(|v| v.as_str()).unwrap_or("view").trim();
+                let vdesc = view.get("description").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if !entity.is_empty() {
+                    let label = if vdesc.is_empty() {
+                        format!("{} ({})", entity, vtype)
+                    } else {
+                        format!("{} ({}): {}", entity, vtype, vdesc)
+                    };
+                    push_unique_ledger_feature(&mut items, &mut seen, &label, "data_view");
+                }
+            }
+        }
+        if let Some(services) = specs.get("services").and_then(|v| v.as_array()) {
+            for svc in services {
+                if let Some(s) = svc.as_str() {
+                    if !s.trim().is_empty() {
+                        push_unique_ledger_feature(
+                            &mut items,
+                            &mut seen,
+                            &format!("Integration: {}", s.trim()),
+                            "service",
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(ci) = specs.get("customInstructions").and_then(|v| v.as_str()) {
+            extra_spec_chars += ci.chars().count();
+            for line in ci.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                for part in trimmed.split(';') {
+                    push_unique_ledger_feature(&mut items, &mut seen, part, "custom_instruction");
+                }
+            }
+        }
+    }
+
+    // 3. Structured lines, bullets, or clauses from project_description (supports 2-page A4 specs!)
+    let desc_lines: Vec<&str> = project_description
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if desc_lines.len() >= 3 {
+        for line in desc_lines {
+            push_unique_ledger_feature(&mut items, &mut seen, line, "spec_line");
+        }
+    } else if !project_description.trim().is_empty() {
+        for clause in project_description.split(|c| c == ';' || c == '.' || c == '\n') {
+            let trimmed = clause.trim();
+            if trimmed.chars().count() >= 14 {
+                push_unique_ledger_feature(&mut items, &mut seen, trimmed, "spec_clause");
+            }
+        }
+    }
+
+    let total_features = items.len();
+    let total_spec_chars = project_description.chars().count() + extra_spec_chars;
+
+    let explicit_tier = manifest
+        .get("complexityTier")
+        .or_else(|| manifest.get("metadata").and_then(|m| m.get("complexityTier")))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase());
+
+    let complexity_tier = match explicit_tier.as_deref() {
+        Some("enterprise") | Some("enterprise_a4") | Some("a4") => "enterprise".to_string(),
+        Some("professional") | Some("pro") => "professional".to_string(),
+        Some("standard") | Some("basic") => "standard".to_string(),
+        _ => {
+            if total_features >= 22 || total_spec_chars >= 1800 {
+                "enterprise".to_string()
+            } else if total_features >= 9 || total_spec_chars >= 600 {
+                "professional".to_string()
+            } else {
+                "standard".to_string()
+            }
+        }
+    };
+
+    let (target_min_files, target_max_files, manifest_num_predict) = match complexity_tier.as_str() {
+        "enterprise" => {
+            let num_predict = if profile_tier == "high-end-gpu" {
+                base_manifest_num_predict.max(10240)
+            } else {
+                base_manifest_num_predict.max(8192)
+            };
+            (45usize, 90usize, num_predict)
+        }
+        "professional" => {
+            let num_predict = if profile_tier == "high-end-gpu" {
+                base_manifest_num_predict.max(8192)
+            } else {
+                base_manifest_num_predict.max(7168)
+            };
+            (30usize, 55usize, num_predict)
+        }
+        _ => (20usize, 38usize, base_manifest_num_predict),
+    };
+
+    let plan = ElasticManifestPlan {
+        complexity_tier: complexity_tier.clone(),
+        target_min_files,
+        target_max_files,
+        manifest_num_predict,
+    };
+
+    let ledger = FeatureLedger {
+        project_name: project_name.to_string(),
+        complexity_tier,
+        target_min_files,
+        target_max_files,
+        total_features,
+        mapped_features: 0,
+        implemented_features: 0,
+        coverage_pct: 0.0,
+        items,
+    };
+
+    (ledger, plan)
+}
+
+pub fn format_feature_ledger_for_expansion(ledger: &FeatureLedger) -> String {
+    if ledger.items.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "\nFEATURE LEDGER CONTRACT ({} requested capabilities — Complexity Tier: {}):\n",
+        ledger.total_features, ledger.complexity_tier
+    );
+    for item in ledger.items.iter().take(60) {
+        out.push_str(&format!("- [{}] {}\n", item.id, item.title));
+    }
+    out.push_str(
+        "TRACEABILITY RULE: For each domain file in your JSON array, optionally include `\"implementsFeatures\": [\"F01\", ...]` linking it to the Feature IDs above. Ensure EVERY Feature ID is backed by real pages, components, APIs, or Prisma models — never drop requested features due to artificial file limits.\n",
+    );
+    out
+}
+
+fn extract_feature_match_tokens(text: &str) -> std::collections::HashSet<String> {
+    const STOPWORDS: &[&str] = &[
+        "with", "from", "that", "this", "have", "will", "your", "into", "over", "each", "also",
+        "only", "when", "where", "should", "must", "need", "needs", "using", "based", "support",
+        "supports", "system", "platform", "application", "project", "feature", "features", "page",
+        "pages", "view", "views", "data", "user", "users", "management", "manage", "integration",
+    ];
+    text.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 4 && !STOPWORDS.contains(w))
+        .map(|w| w.to_string())
+        .collect()
+}
+
+pub fn reconcile_feature_ledger_with_files(
+    ledger: &mut FeatureLedger,
+    files: &[Value],
+    proj_dir: Option<&std::path::Path>,
+) {
+    let mut explicit_by_fid: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut file_index: Vec<(String, std::collections::HashSet<String>)> = Vec::new();
+
+    for f in files {
+        let Some(raw_path) = f.get("path").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let norm_path = raw_path.trim().replace('\\', "/").trim_start_matches("./").to_string();
+        if norm_path.is_empty() {
+            continue;
+        }
+        if let Some(fids) = f.get("implementsFeatures").and_then(|v| v.as_array()) {
+            for fid_val in fids {
+                if let Some(fid) = fid_val.as_str() {
+                    let key = fid.trim().to_uppercase();
+                    if !key.is_empty() {
+                        let entry = explicit_by_fid.entry(key).or_default();
+                        if !entry.contains(&norm_path) {
+                            entry.push(norm_path.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let desc = f.get("description").and_then(|v| v.as_str()).unwrap_or("");
+        let ui_elems = f
+            .get("uiElements")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        let combined = format!("{} {} {}", norm_path, desc, ui_elems);
+        file_index.push((norm_path, extract_feature_match_tokens(&combined)));
+    }
+
+    let mut mapped_count = 0usize;
+    let mut implemented_count = 0usize;
+
+    for item in &mut ledger.items {
+        let mut matched: Vec<String> = explicit_by_fid
+            .get(&item.id.to_uppercase())
+            .cloned()
+            .unwrap_or_default();
+
+        if matched.is_empty() {
+            let f_tokens = extract_feature_match_tokens(&item.title);
+            let min_overlap = if f_tokens.len() <= 2 { 1 } else { 2 };
+            if !f_tokens.is_empty() {
+                let mut scored: Vec<(usize, String)> = file_index
+                    .iter()
+                    .filter_map(|(path, fset)| {
+                        let overlap = f_tokens.intersection(fset).count();
+                        if overlap >= min_overlap {
+                            Some((overlap, path.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                for (_, p) in scored.into_iter().take(4) {
+                    if !matched.contains(&p) {
+                        matched.push(p);
+                    }
+                }
+            }
+        }
+
+        item.mapped_files = matched;
+        if !item.mapped_files.is_empty() {
+            mapped_count += 1;
+            let on_disk = proj_dir.map_or(false, |dir| {
+                item.mapped_files.iter().any(|rel| {
+                    let full = dir.join(rel);
+                    full.is_file()
+                        && std::fs::metadata(&full).map(|m| m.len() > 20).unwrap_or(false)
+                })
+            });
+            if on_disk {
+                item.status = "implemented".to_string();
+                implemented_count += 1;
+            } else {
+                item.status = "mapped".to_string();
+            }
+        } else {
+            item.status = "planned".to_string();
+        }
+    }
+
+    ledger.total_features = ledger.items.len();
+    ledger.mapped_features = mapped_count;
+    ledger.implemented_features = implemented_count;
+    ledger.coverage_pct = if ledger.total_features == 0 {
+        100.0
+    } else {
+        ((mapped_count as f64 / ledger.total_features as f64) * 1000.0).round() / 10.0
+    };
+}
+
+pub fn save_feature_ledger(proj_dir: &std::path::Path, ledger: &FeatureLedger) {
+    let axiom_dir = proj_dir.join(".axiom");
+    let _ = std::fs::create_dir_all(&axiom_dir);
+    if let Ok(json_str) = serde_json::to_string_pretty(ledger) {
+        let _ = std::fs::write(axiom_dir.join("feature_ledger.json"), json_str);
+    }
+}
+
+pub fn format_assigned_features_for_file(
+    ledger: &FeatureLedger,
+    file_path: &str,
+    file_spec: &Value,
+) -> String {
+    if ledger.items.is_empty() {
+        return String::new();
+    }
+    let norm_owned = file_path.trim().replace('\\', "/");
+    let norm = norm_owned.trim_start_matches("./");
+    let explicit_ids: std::collections::HashSet<String> = file_spec
+        .get("implementsFeatures")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_uppercase()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut assigned: Vec<String> = Vec::new();
+    for item in &ledger.items {
+        let is_assigned = explicit_ids.contains(&item.id.to_uppercase())
+            || item.mapped_files.iter().any(|p| p == norm);
+        if is_assigned {
+            assigned.push(format!("- [{}] {}", item.id, item.title));
+            if assigned.len() >= 8 {
+                break;
+            }
+        }
+    }
+
+    if assigned.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nAssigned Feature Requirements for THIS file (implement faithfully with real logic/UI):\n{}",
+            assigned.join("\n")
+        )
+    }
+}
 
 pub fn resolve_design_archetype_prompt(project_name: &str, project_description: &str, category: &str) -> String {
     let combined = format!("{} {} {}", project_name, project_description, category).to_lowercase();
@@ -2778,11 +4416,12 @@ Step 3 [Typed Relational Queries]:
        - Target ONLY models declared in ACTIVE DATABASE MODELS.
        - Under tsconfig `"strict": false`, `z.infer<typeof schema>` produces optional properties (`{ field?: T }`), so passing `validatedBody` directly into `prisma.<model>.create({ data: validatedBody })` causes `TS2322` errors.
        - ALWAYS construct an EXPLICIT typed `data: { requiredField: parsed.requiredField, ... }` object in `.create(...)` / `.update(...)` (explicitly checking required inputs or providing safe defaults / `new Date(...)` / `parsed.enumField as EnumName`).
-       - In GET handlers, call `prisma.<model>.findMany({ include: { ... } })` matching the exact relation names from the contract.
+       - If the target model has required foreign-key scalar fields (e.g. `propertyId`, `doctorId`, `roomId`, `guestId`), ALWAYS include them in `prisma.<model>.create({ data: { ... } })`, falling back to `(await prisma.<parent>.findFirst())?.id` when omitted from the request body.
+       - In GET handlers, call `prisma.<model>.findMany({ include: { ... } })` matching the exact relation names from the contract, including nested `{ user: { select: { id: true, name: true, email: true } } }` when a related entity (like `Doctor` or `Patient`) belongs to `User`, so frontend tables/charts receive real names instead of raw IDs.
 Step 4 [Local Resilience & Status Gate]:
-       - Always wrap Prisma queries in try/catch blocks.
-       - In GET catch (or if findMany returns [] in local preview), return a fallback array of 4-6 realistic domain mockup items with status 200 so the UI immediately renders with data.
-       - In POST/PUT catch, return a 201/200 fallback response with { id: 'mock-' + Date.now(), ...body } so UI creation flows always succeed in preview mode."#;
+       - Wrap Prisma queries in try/catch blocks.
+       - In GET handlers, return the real `prisma.<model>.findMany(...)` array (do NOT return hardcoded mock items instead of real database rows; only return fallback demo items inside `catch` if the database is unreachable).
+       - In POST/PUT handlers, ALWAYS persist to Prisma: if a required foreign key (`*Id`) is missing or does not match an existing parent row, resolve a valid default parent record (`await prisma.<parent>.findFirst()`) before `.create(...)`. In `catch`, log the error and return HTTP `400` or `500` with `{ error: err?.message || 'Database error' }` — NEVER silently return fake `201 { id: 'mock-...' }` responses!"#;
 
 pub const HOOK_CHAIN_OF_THOUGHT: &str = r#"CUSTOM REACT HOOK GENERATION CHAIN-OF-THOUGHT (Execute in strict sequence):
 Step 1 [Signature & Parameter Safety]:
@@ -2791,7 +4430,8 @@ Step 1 [Signature & Parameter Safety]:
 Step 2 [State Management]:
        - Declare state for data, loading, and error: `const [data, setData] = useState<T>(fallbackData);`, `const [isLoading, setIsLoading] = useState<boolean>(false);`, `const [error, setError] = useState<string | null>(null);`.
 Step 3 [Data Fetching & Resilience]:
-       - Define the async GET fetcher inside a memoized `useCallback` AND ALWAYS invoke it on mount inside `useEffect(() => { fetchData(); }, [fetchData]);` so live API data loads automatically when the page mounts (while keeping fallback mock data if the API fails).
+       - Define the async GET fetcher inside a memoized `useCallback` with empty/primitive dependencies (`[]` — NEVER put inline `fallbackData` default arrays/objects inside `useCallback` or `useEffect` dependency arrays, to avoid infinite fetch loops).
+       - Invoke it once on mount inside `useEffect(() => { fetchData(); }, [fetchData]);` and expose `refetch: fetchData` in the returned hook object `{ ..., isLoading, error, refetch: fetchData }`.
        - Wrap fetch in try/catch/finally: in finally, ALWAYS set `setIsLoading(false);`.
        - In catch, log error and maintain realistic fallback mock data so preview UI is never broken or trapped in endless loading.
 Step 4 [Dual Export Compatibility]:
@@ -2828,27 +4468,60 @@ Step 4 [Navigation & Default Export Only]:
        - Every <Link> MUST point to a verified route from VERIFIED APPLICATION ROUTES.
        - Next.js App Router route files (`page.tsx`, `layout.tsx`, `loading.tsx`, `error.tsx`, `not-found.tsx`, `template.tsx`, `default.tsx`, `global-error.tsx`) MUST use ONLY `export default ComponentName` (and reserved Next.js exports such as `metadata` / `dynamic`); NEVER emit named component, function, or const exports."#;
 
+pub fn is_ui_styling_file(file_path: &str) -> bool {
+    let p = file_path.trim().replace('\\', "/").to_lowercase();
+    let is_style_ext = p.ends_with(".tsx") || p.ends_with(".jsx") || p.ends_with(".css") || p.ends_with(".scss");
+    if !is_style_ext {
+        return false;
+    }
+    !(p.contains("/api/")
+        || p.starts_with("api/")
+        || p.ends_with("/route.ts")
+        || p.ends_with("/route.js")
+        || p.contains("/hooks/")
+        || p.starts_with("hooks/")
+        || p.contains("/models/")
+        || p.starts_with("models/")
+        || p.contains("/types/")
+        || p.starts_with("types/")
+        || p.contains("/lib/")
+        || p.starts_with("lib/")
+        || p.contains("/utils/")
+        || p.starts_with("utils/"))
+}
+
 pub fn get_scoped_ui_rules(file_path: &str) -> String {
+    let profile = resolve_file_semantic_profile(file_path, "", None, &[]);
+    get_scoped_ui_rules_semantic(file_path, &profile)
+}
+
+pub fn get_scoped_ui_rules_semantic(file_path: &str, profile: &FileSemanticProfile) -> String {
     let path_lower = file_path.to_lowercase().replace('\\', "/");
     let mut ui_rules = Vec::new();
 
     ui_rules.push(UI_DESIGN_FOUNDATION_RULEPACK);
+    if is_ui_styling_file(file_path) {
+        ui_rules.push(UI_NESTED_COLOR_CONTRAST_RULEPACK);
+    }
     ui_rules.push(METACOGNITIVE_UI_STATE_RULEPACK);
+
+    if profile.is_workspace_layout {
+        ui_rules.push(UI_WORKSPACE_LAYOUT_RULEPACK);
+    }
 
     if path_lower.contains("navbar") || path_lower.contains("header") || path_lower.contains("sidebar") || path_lower.contains("/nav") {
         ui_rules.push(UI_NAVBAR_RULEPACK);
     }
 
-    if path_lower.contains("footer") {
+    if profile.is_footer {
         ui_rules.push(UI_FOOTER_RULEPACK);
     }
 
-    if path_lower.contains("components/ui/") {
+    if profile.is_ui_primitive {
         ui_rules.push(UI_PRIMITIVES_RULEPACK);
     }
 
-    let is_page_or_domain_view = path_lower.ends_with("page.tsx")
-        || path_lower.ends_with("page.jsx")
+    let is_page_or_domain_view = profile.is_page
         || path_lower.contains("hooks/")
         || path_lower.contains("dashboard")
         || path_lower.contains("project")
@@ -2856,14 +4529,31 @@ pub fn get_scoped_ui_rules(file_path: &str) -> String {
         || path_lower.contains("integration")
         || path_lower.contains("team")
         || path_lower.contains("subscription")
-        || path_lower.contains("pricing");
+        || path_lower.contains("pricing")
+        || matches!(
+            profile.role.as_str(),
+            "operational_overview" | "analytics_view" | "data_management_view" | "interactive_canvas" | "consumer_storefront" | "control_plane"
+        );
 
-    if is_page_or_domain_view && !path_lower.contains("/login") && !path_lower.contains("/register") {
+    if is_page_or_domain_view && !profile.is_auth_screen {
         ui_rules.push(UI_PAGE_AND_DASHBOARD_RULEPACK);
     }
 
-    if path_lower.contains("analytics") || path_lower.contains("chart") || path_lower.contains("metric") {
+    if profile.needs_charts_or_kpi {
         ui_rules.push(UI_ANALYTICS_AND_CHARTS_RULEPACK);
+    }
+
+    if profile.needs_data_table || profile.needs_complex_form {
+        ui_rules.push(UI_DATA_TABLE_AND_FORMS_RULEPACK);
+    }
+
+    if (profile.is_child_component || profile.is_page)
+        && !profile.is_auth_screen
+        && !profile.is_footer
+        && !profile.is_ui_primitive
+        && !path_lower.contains("navbar")
+    {
+        ui_rules.push(UI_COMPONENT_COMPOSITION_RULEPACK);
     }
 
     ui_rules.join("\n\n")
@@ -2877,8 +4567,7 @@ pub fn get_stack_rulepacks(file_path: &str, file_content: &str, error_msg: Optio
     let mut rules = Vec::new();
 
     // 1. Mobile (React Native / Expo) - check first to avoid web DOM confusion
-    let is_react_native = path_lower.contains("react-native")
-        || path_lower.contains("expo")
+    let is_react_native = crate::sanitizer::path_targets_react_native(&path_lower)
         || content_lower.contains("from 'react-native'")
         || content_lower.contains("from \"react-native\"")
         || content_lower.contains("from 'expo")
@@ -2929,7 +4618,12 @@ pub fn get_stack_rulepacks(file_path: &str, file_content: &str, error_msg: Optio
             if path_lower.ends_with("page.tsx") || path_lower.ends_with("page.jsx") || path_lower.contains("dashboard") {
                 rules.push(UI_PAGE_AND_DASHBOARD_RULEPACK);
             }
-            if path_lower.contains("analytics") || path_lower.contains("chart") || path_lower.contains("metric") {
+            if path_lower.contains("dashboard")
+                || path_lower.contains("analytics")
+                || path_lower.contains("chart")
+                || path_lower.contains("metric")
+                || content_lower.contains("recharts")
+            {
                 rules.push(UI_ANALYTICS_AND_CHARTS_RULEPACK);
             }
         }
@@ -3971,7 +5665,7 @@ pub fn format_axiom_contracts_prompt(proj_dir: &std::path::Path, current_file_pa
     }
 
     let cur_norm = current_file_path.replace('\\', "/");
-    let direct_deps: std::collections::HashSet<String> = files
+    let mut direct_deps: std::collections::HashSet<String> = files
         .iter()
         .find(|entry| {
             entry
@@ -3989,6 +5683,23 @@ pub fn format_axiom_contracts_prompt(proj_dir: &std::path::Path, current_file_pa
                 .collect()
         })
         .unwrap_or_default();
+
+    if let Ok(map_raw) = std::fs::read_to_string(proj_dir.join("axiom-map.json")) {
+        if let Ok(map_val) = serde_json::from_str::<Value>(&map_raw) {
+            if let Some(files_obj) = map_val.get("files").and_then(|f| f.as_object()) {
+                for (p, info) in files_obj {
+                    if p.replace('\\', "/").eq_ignore_ascii_case(&cur_norm) {
+                        if let Some(deps) = info.get("dependencies").and_then(|d| d.as_array()) {
+                            for d in deps.iter().filter_map(|v| v.as_str()) {
+                                direct_deps.insert(d.replace('\\', "/").to_lowercase());
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     let mut ranked: Vec<((u8, String), String)> = Vec::new();
     for entry in files {
@@ -5019,11 +6730,37 @@ pub fn inject_software_specs_dependencies_into_metamanifest(metamanifest: &mut V
 pub fn get_expert_system_prompt(
     file_path: &str,
     project_type: &str,
+    overrides_desc: &str,
+    pkg_db_summary: &str,
+    context_ref: &str,
+    routes_ref: &str,
+    proj_dir: &std::path::Path,
+) -> String {
+    get_expert_system_prompt_with_semantics(
+        file_path,
+        project_type,
+        overrides_desc,
+        pkg_db_summary,
+        context_ref,
+        routes_ref,
+        proj_dir,
+        "",
+        None,
+        &[],
+    )
+}
+
+pub fn get_expert_system_prompt_with_semantics(
+    file_path: &str,
+    project_type: &str,
     _overrides_desc: &str,
     _pkg_db_summary: &str,
     context_ref: &str,
     routes_ref: &str,
     proj_dir: &std::path::Path,
+    file_desc: &str,
+    semantic_role: Option<&str>,
+    capabilities: &[String],
 ) -> String {
     let path_lower = file_path.to_lowercase().replace('\\', "/");
     let proj_type_lower = project_type.to_lowercase();
@@ -5436,7 +7173,14 @@ pub fn get_expert_system_prompt(
             );
         }
 
-        if path_lower.ends_with("layout.tsx") || path_lower.ends_with("layout.jsx") {
+        let is_root_app_layout = path_lower == "src/app/layout.tsx"
+            || path_lower == "src/app/layout.jsx"
+            || path_lower == "app/layout.tsx"
+            || path_lower == "app/layout.jsx"
+            || path_lower == "src/app/[locale]/layout.tsx"
+            || path_lower == "src/app/[locale]/layout.jsx";
+
+        if is_root_app_layout {
             prompt.push_str(
                 "ROOT LAYOUT ARCHITECTURE RULES:\n\
                  - DOM HIERARCHY: Outermost elements returned MUST be `<html lang=\"en\"><body className=\"min-h-screen flex flex-col bg-slate-50 text-slate-900 antialiased selection:bg-indigo-600 selection:text-white\">...</body></html>`.\n\
@@ -5450,40 +7194,45 @@ pub fn get_expert_system_prompt(
             prompt.push_str(
                 "ROOT LANDING PAGE DESIGN RULES:\n\
                  - This is the HOME/LANDING PAGE (`/`). It must NEVER redirect to `/dashboard`, never be a blank screen, and never be a bare login form.\n\
-                 - INDUSTRY DESIGN STAMP: Tailor layout tone, terminology, imagery/SVG preview card, and metrics specifically to the application's industry archetype above.\n\
-                 - 1. HERO SECTION: 2-column split with badge pill, bold H1 (`text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight`), compelling industry value proposition, CTA buttons linking to `/dashboard` and `/pricing` (or `/about`), and an interactive industry visual preview/SVG panel on the right.\n\
-                 - 2. KPI & TRUST BAR: 3-4 measurable industry outcomes/metrics.\n\
+                 - INDUSTRY DESIGN STAMP: Tailor layout tone, terminology, imagery/SVG preview card, and metrics specifically to the application's domain and user roles.\n\
+                 - 1. HERO SECTION: 2-column split with badge pill, bold H1 (`text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight`), compelling domain value proposition, CTA buttons linking to `/dashboard` and `/about` (or `/pricing` ONLY if this is a paid subscription/SaaS product), and an interactive domain visual preview/SVG panel on the right.\n\
+                 - 2. KPI & TRUST BAR: 3-4 measurable domain outcomes/metrics.\n\
                  - 3. HOW IT WORKS: Numbered 3-to-4 step operational flow tailored to this domain.\n\
                  - 4. CORE FEATURE SHOWCASE: Responsive grid (`grid-cols-1 md:grid-cols-3 gap-6`) with 4-6 realistic interactive domain items/cards.\n\
-                 - 5. PRICING PREVIEW + INTERACTIVE FAQ ACCORDION + BOTTOM CTA: Concise tier preview linking to `/pricing`, collapsible FAQ items with state toggle, and final CTA banner.\n\n"
+                 - 5. ROLE WORKFLOWS OR PLAN OVERVIEW + INTERACTIVE FAQ ACCORDION + BOTTOM CTA: Summarize user roles/capabilities (or pricing tiers only for commercial SaaS), collapsible FAQ items with state toggle, and final CTA banner.\n\n"
             );
         } else {
-            let export_compat_rule = if is_route_file {
-                "- DEFAULT EXPORT ONLY: Next.js App Router route files MUST export ONLY `export default ComponentName` (and reserved Next.js exports such as `metadata`); NEVER emit named component/function/const exports."
+            // Compact, deduplicated core boundary rules (icons, 'use client', and routing rules
+            // are declared once in the Chain-of-Thought header above — zero repetition, zero rule loss).
+            let export_rule = if is_route_file {
+                "- DEFAULT EXPORT ONLY: Next.js App Router pages/layouts MUST export ONLY a default React component (`export default function ...`) and NEVER arbitrary named exports.\n"
             } else {
-                "- DUAL EXPORT COMPATIBILITY: Export the component as both a named export (`export { ComponentName }`) and default export (`export default ComponentName`)."
+                "- DUAL EXPORT COMPATIBILITY: For reusable components, provide BOTH named export (`export function Comp`) and default export (`export default Comp`) so either import style works.\n"
             };
             prompt.push_str(&format!(
-                "CORE FRONTEND COMPONENT RULES:\n\
-                 - CLIENT-SIDE BOUNDARY: NEVER import `@prisma/client` or `/api/**/route` in React components or hooks. Fetch data from `/api/...` endpoints.\n\
-                 - STRICT TYPE DEFINITIONS & IMPORTS: Declare TypeScript interfaces cleanly inside the file. Import icons ONLY from valid subpaths (`'react-icons/hi'`, `'react-icons/fa'`, `'react-icons/fi'`, `'react-icons/io5'`, or `'lucide-react'`), NEVER from bare `'react-icons'`.\n\
-                 - NEXT.JS LINK RULE: Do NOT place `<a>` tags inside `<Link>`. Put `className` and `prefetch={{false}}` directly on `<Link>`.\n\
-                 - NO DEAD IMPORTS: Do not import external local modules unless they exist in the project; prefer clean self-contained components or verified `@/components/ui/*` primitives.\n\
-                 - NATIVE FORMS & MINIMAL DEPS: Build forms with native React useState + HTML <form>/<input> and validate with zod; avoid redundant external form/UI packages.\n\
-                 {}\n\
-                 - NO MANUAL AXIOM ATTRS: Never declare or use 'data-axiom-component' or 'data-axiom-file' props.\n\n",
-                export_compat_rule
+                "CORE FRONTEND BOUNDARY RULES:\n\
+                 - CLIENT-SIDE BOUNDARY: NEVER import `@prisma/client` or `/api/**/route` in React components or hooks; fetch via `/api/...` endpoints.\n\
+                 - NEXT.JS LINK & IMPORTS: Put `className` and `prefetch={{false}}` directly on `<Link>` (never wrap `<a>` inside `<Link>`). Never import non-existent local files.\n\
+                 - NATIVE FORMS & HYGIENE: Build forms with native React `useState` + HTML `<form>`/`<input>` + Zod. Never manually add `data-axiom-component` or `data-axiom-file` props.\n\
+                 {}\n",
+                export_rule
             ));
         }
 
-        // Inject surgical, role-specific UI rulepacks for this exact file
-        let scoped_ui = get_scoped_ui_rules(file_path);
+        // Inject surgical, semantically-resolved UI rulepacks for this exact file
+        let semantic_profile = resolve_file_semantic_profile(
+            file_path,
+            file_desc,
+            semantic_role,
+            capabilities,
+        );
+        let scoped_ui = get_scoped_ui_rules_semantic(file_path, &semantic_profile);
         if !scoped_ui.is_empty() {
             prompt.push_str(&scoped_ui);
             prompt.push_str("\n\n");
         }
 
-        if path_lower.contains("navbar") || path_lower.contains("sidebar") || path_lower.contains("footer") || path_lower.contains("header") || path_lower.contains("/nav") {
+        if semantic_profile.needs_nav_integrity || semantic_profile.is_footer {
             prompt.push_str(
                 "SCOPED NAVIGATION ROUTE INTEGRITY RULES:\n\
                  - ROUTE CONSISTENCY: Every `<Link>` and navigation item in this component MUST strictly point to a verified route from the VERIFIED APPLICATION ROUTES list below.\n\
@@ -5569,6 +7318,41 @@ pub fn get_expert_system_prompt(
             if !formatted.is_empty() {
                 prompt.push_str(&formatted);
                 prompt.push_str("\n");
+            }
+        }
+
+        let is_dashboard_overview_page = path_lower.ends_with("/dashboard/page.tsx")
+            || path_lower.ends_with("/dashboard/page.jsx")
+            || path_lower == "dashboard/page.tsx"
+            || path_lower == "dashboard/page.jsx";
+        let is_role_sensitive_ui = is_dashboard_overview_page
+            || path_lower.contains("/dashboard/layout.")
+            || path_lower == "dashboard/layout.tsx"
+            || path_lower == "dashboard/layout.jsx"
+            || path_lower.contains("/account/page.")
+            || path_lower.contains("navbar")
+            || path_lower.contains("sidebar")
+            || file_desc.to_lowercase().contains("role")
+            || file_desc.to_lowercase().contains("admin")
+            || file_desc.to_lowercase().contains("manager")
+            || file_desc.to_lowercase().contains("permission");
+        let (slug, schema_roles) = crate::sanitizer::get_project_role_meta(proj_dir);
+        if schema_roles.len() >= 2 && is_role_sensitive_ui {
+            prompt.push_str(METACOGNITIVE_ROLE_UI_AUDIT_RULEPACK);
+            prompt.push_str(&format!("\nDETECTED SCHEMA ROLES: [{}]\n\n", schema_roles.join(", ")));
+        }
+        if is_dashboard_overview_page {
+            if schema_roles.len() >= 2 {
+                let default_role = &schema_roles[0];
+                let roles_csv = schema_roles.join(", ");
+                prompt.push_str(&format!(
+                    "SCOPED MULTI-ROLE DASHBOARD ARCHITECTURE (DETECTED PRISMA ROLES: [{}]):\n\
+                     - This application defines multiple user roles (`{}`). Do NOT render one identical static view for every user!\n\
+                     - Resolve the active role from `useSession()` (`(session?.user as any)?.role`) with a live Role Switcher synchronized via `localStorage` (`axiom_active_role_{}`) and `'axiom-role-change'` window CustomEvent, defaulting to `'{}'`.\n\
+                     - Render an interactive Role Switcher bar (`{}`, etc.) at the top of the dashboard AND conditionally switch/tailor KPI cards, quick actions, and operational sections for EACH role (`{}`).\n\
+                     - Every Recharts chart (`BarChart`, `AreaChart`, `LineChart`, `PieChart`) MUST be wrapped in `<div className=\"h-72 w-full\"><ResponsiveContainer width=\"100%\" height=\"100%\">...</ResponsiveContainer></div>`.\n\n",
+                    roles_csv, roles_csv, slug, default_role, default_role, roles_csv
+                ));
             }
         }
 
@@ -6772,6 +8556,152 @@ export default function RootLayout({
     }
 }
 
+/// Metacognitive local-LLM decision procedure determining whether optional public SaaS/editorial
+/// service routes (`/pricing` and `/blog`) are genuinely necessary for this application archetype.
+/// Persists its decision and rationale to `.axiom/service_intent.json`.
+pub async fn decide_optional_service_pages_with_llm(
+    client: &reqwest::Client,
+    proj_dir: &Path,
+    name: &str,
+    project_description: &str,
+    project_type: &str,
+    files_to_generate: &[Value],
+    model_id: &str,
+) -> crate::sanitizer::ServicePageIntent {
+    if let Some(existing) = crate::sanitizer::read_service_page_intent(proj_dir) {
+        return existing;
+    }
+
+    let explicit_pricing = files_to_generate.iter().any(|f| {
+        f.get("path")
+            .and_then(|p| p.as_str())
+            .map(|p| {
+                let low = p.replace('\\', "/").to_lowercase();
+                low.contains("pricing/page.")
+            })
+            .unwrap_or(false)
+    });
+    let explicit_blog = files_to_generate.iter().any(|f| {
+        f.get("path")
+            .and_then(|p| p.as_str())
+            .map(|p| {
+                let low = p.replace('\\', "/").to_lowercase();
+                low.contains("blog/page.")
+            })
+            .unwrap_or(false)
+    });
+
+    let planned_routes: Vec<String> = files_to_generate
+        .iter()
+        .filter_map(|f| f.get("path").and_then(|p| p.as_str()))
+        .take(25)
+        .map(|s| s.to_string())
+        .collect();
+
+    let sys_prompt = "You are a Principal Software Product Strategist making a strict architectural decision before scaffolding UI pages.\n\n\
+METACOGNITIVE TAXONOMY FOR OPTIONAL PUBLIC SERVICE PAGES:\n\
+1. PRICING PAGE (`/pricing` + subscription tiers):\n\
+   - NECESSARY (`includePricing: true`) ONLY when the application is a commercial multi-tenant SaaS product, freemium tool, paid API platform, or public consumer service selling recurring plans, paid seats, or commercial tiers to external customers.\n\
+   - NOT NECESSARY (`includePricing: false`) for private/single-organization operational software, housing/resident community portals, HOA/building committees, internal company/clinic/school workflows, civic participation hubs, or single-tenant management portals where users belong to an organization rather than buying subscription plans.\n\
+2. BLOG PAGE (`/blog` + editorial articles):\n\
+   - NECESSARY (`includeBlog: true`) ONLY when the application is a public content/media/publishing platform, public storefront needing editorial storytelling, or public developer tool relying on public changelog/articles.\n\
+   - NOT NECESSARY (`includeBlog: false`) for closed member portals, internal admin/operational dashboards, or community/team workspaces where announcements belong inside an internal feed/notifications rather than a public SEO marketing blog.\n\n\
+PROCEDURE:\n\
+Evaluate the intersection between this product taxonomy and the target application's real audience and business model. Decide strictly whether `/pricing` and `/blog` are genuinely necessary.\n\
+Respond ONLY with a valid JSON object matching:\n\
+{\"includePricing\": boolean, \"pricingRationale\": \"one concise sentence\", \"includeBlog\": boolean, \"blogRationale\": \"one concise sentence\"}";
+
+    let user_prompt = format!(
+        "Application Name: {}\nProject Type: {}\nDescription: {}\nPlanned Routes/Files Sample:\n{}\n\nExplicit pricing page already planned: {}\nExplicit blog page already planned: {}",
+        name,
+        project_type,
+        project_description,
+        planned_routes.join(", "),
+        explicit_pricing,
+        explicit_blog
+    );
+
+    let req_body = serde_json::json!({
+        "model": model_id,
+        "format": "json",
+        "messages": [
+            { "role": "system", "content": sys_prompt },
+            { "role": "user", "content": user_prompt }
+        ],
+        "stream": false,
+        "options": build_ollama_options(model_id, 0.1, Some(512))
+    });
+
+    let mut intent = crate::sanitizer::ServicePageIntent {
+        include_pricing: explicit_pricing,
+        pricing_rationale: if explicit_pricing {
+            "Explicitly present in application manifest.".to_string()
+        } else {
+            "Fallback: no explicit pricing route in manifest.".to_string()
+        },
+        include_blog: explicit_blog,
+        blog_rationale: if explicit_blog {
+            "Explicitly present in application manifest.".to_string()
+        } else {
+            "Fallback: no explicit blog route in manifest.".to_string()
+        },
+        decided_by: "manifest_fallback".to_string(),
+    };
+
+    if let Ok(Ok(resp)) = tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        client.post("http://127.0.0.1:11434/api/chat").json(&req_body).send(),
+    )
+    .await
+    {
+        if resp.status().is_success() {
+            if let Ok(data) = resp.json::<Value>().await {
+                if let Some(raw) = data.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_str()) {
+                    let cleaned = extract_code_content(raw);
+                    let json_slice = if let (Some(s), Some(e)) = (cleaned.find('{'), cleaned.rfind('}')) {
+                        if e >= s { &cleaned[s..=e] } else { cleaned.as_str() }
+                    } else {
+                        cleaned.as_str()
+                    };
+                    if let Ok(val) = serde_json::from_str::<Value>(json_slice) {
+                        if let Some(ip) = val.get("includePricing").and_then(|v| v.as_bool()) {
+                            intent.include_pricing = ip || explicit_pricing;
+                        }
+                        if let Some(pr) = val.get("pricingRationale").and_then(|v| v.as_str()) {
+                            if !pr.trim().is_empty() {
+                                intent.pricing_rationale = pr.trim().to_string();
+                            }
+                        }
+                        if let Some(ib) = val.get("includeBlog").and_then(|v| v.as_bool()) {
+                            intent.include_blog = ib || explicit_blog;
+                        }
+                        if let Some(br) = val.get("blogRationale").and_then(|v| v.as_str()) {
+                            if !br.trim().is_empty() {
+                                intent.blog_rationale = br.trim().to_string();
+                            }
+                        }
+                        intent.decided_by = model_id.to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = fs::create_dir_all(proj_dir.join(".axiom"));
+    if let Ok(serialized) = serde_json::to_string_pretty(&intent) {
+        let _ = fs::write(proj_dir.join(".axiom/service_intent.json"), serialized);
+    }
+    debug_log_to_file(format!(
+        "[Orchestrator] Metacognitive Service Intent ({}): includePricing={} ({}), includeBlog={} ({})",
+        intent.decided_by,
+        intent.include_pricing,
+        intent.pricing_rationale,
+        intent.include_blog,
+        intent.blog_rationale
+    ));
+    intent
+}
+
 pub async fn run_orchestrator(
     window: tauri::Window,
     task_id: String,
@@ -7258,11 +9188,31 @@ pub async fn run_orchestrator_opt(
         .map(|s| format!("\n{}\n", s))
         .unwrap_or_default();
 
+    let manifest_runtime_cfg = get_ollama_runtime_config(&model_id);
+    let (mut feature_ledger, elastic_plan) = compile_feature_ledger(
+        &manifest,
+        name,
+        project_description,
+        manifest_runtime_cfg.manifest_num_predict,
+        &manifest_runtime_cfg.profile_tier,
+    );
+    save_feature_ledger(&proj_dir, &feature_ledger);
+    let feature_ledger_expansion_block = format_feature_ledger_for_expansion(&feature_ledger);
+    debug_log_to_file(format!(
+        "[Orchestrator] Elastic Manifest Plan: tier={}, features={}, targetFiles={}..{}, manifestNumPredict={}",
+        elastic_plan.complexity_tier,
+        feature_ledger.total_features,
+        elastic_plan.target_min_files,
+        elastic_plan.target_max_files,
+        elastic_plan.manifest_num_predict
+    ));
+
     let expansion_prompt = if crate::templates_expo::is_expo_project_type(&project_type) {
         format!(
             "You are a Senior Mobile Architect. We are generating a complete Expo SDK 52 React Native mobile application named '{}' using {}.\n\
              Project Idea & Core Domain Description: \"{}\"\n\
              Version Overrides:\n\
+             {}\n\
              {}\n\
              {}\n\
              Original files skeleton in the manifest:\n\
@@ -7271,9 +9221,9 @@ pub async fn run_orchestrator_opt(
              STRICT EXPO MOBILE GUARDRAILS:\n\
              - Pure client-side React Native + Expo Router + TypeScript + `@react-native-async-storage/async-storage` ONLY.\n\
              - NEVER add backend API routes (`src/api/**`, `src/app/api/**`, `**/route.ts`), Prisma (`prisma/schema.prisma`), Next.js files (`next.config.*`, `src/app/**`, `globals.css`, `tailwind.config.*`, `middleware.ts`), or duplicate `src/models/*` / `src/hooks/*` when `src/types/index.ts` and `src/store/*` already exist.\n\
-             - Keep the expanded file list lean (~14-20 files total) and preserve ALL original files verbatim.\n\
+             - Keep the expanded file list lean (~14-24 files total, scaling cleanly for richer feature specs) and preserve ALL original files verbatim.\n\
              Output ONLY a valid JSON array of objects with 'path', 'description' (1-2 concise sentences), and 'language'. No markdown fences or prose.",
-            name, resolved_stack, project_description, overrides_desc, software_specs_expansion_block, original_files_json
+            name, resolved_stack, project_description, overrides_desc, software_specs_expansion_block, feature_ledger_expansion_block, original_files_json
         )
     } else {
         format!(
@@ -7281,6 +9231,7 @@ pub async fn run_orchestrator_opt(
              Project Idea & Core Domain Description: \"{}\"\n\
              The user requested a fully complete, production-ready implementation tailored specifically to this business domain.\n\
              Version Overrides requested by user:\n\
+             {}\n\
              {}\n\
              {}\n\
              Original files skeleton in the manifest:\n\
@@ -7294,12 +9245,14 @@ pub async fn run_orchestrator_opt(
              - NEVER duplicate shared folders inside `src/app/` (`src/app/components/...`, `src/app/utils/...`, `src/app/config/...`); keep shared code in `src/components/`, `src/lib/`, `src/hooks/`, `src/utils/`.\n\
              - API ROUTE COMPLETENESS: Ensure EVERY core domain entity in `prisma/schema.prisma` and every `/api/...` endpoint called by hooks or pages has a real matching App Router handler (`src/app/api/<resource>/route.ts`).\n\
              - SHARED TYPES PLACEMENT: Keep shared TypeScript interfaces, types, and enums in `src/types/...` or `src/models/...`, NEVER exported from `src/app/**/page.tsx`.\n\
-             - Keep the expanded file list cohesive and lean (~15-30 essential files total).\n\
-             Output a JSON array containing the expanded, complete list of files. For each file, provide 'path', 'description' (concise, 1-2 sentences), and 'language'.\n\
+             - COMPONENT-FIRST UI DEPTH: NEVER cram an entire rich dashboard or complex operational screen into a single thin `page.tsx`! Decompose complex pages into 3-5 focused, custom flat component files under `src/components/<section>/<ComponentName>.tsx` (e.g. `src/components/dashboard/KpiOverview.tsx`, `src/components/dashboard/TrendChart.tsx`, `src/components/dashboard/OperationsTable.tsx` — prefer flat `.tsx` filenames over `Folder/index.tsx`) so `page.tsx` composes them cleanly into a production-grade UI.\n\
+             - WORKSPACE LAYOUT (NO ROUTE GROUPS): If the app has a `/dashboard` workspace surface, include `src/app/dashboard/layout.tsx` (categorized left sidebar + sticky top command bar) for a true multi-view app shell. NEVER use Next.js Route Group folders with parentheses like `(workspace)/` or `(public)/`. If the app has user accounts/profiles, also include `src/app/account/page.tsx` tailored to this domain's real user settings.\n\
+             - ELASTIC ARCHITECTURE SCOPE (Complexity Tier: {}): Plan a cohesive, feature-complete architecture proportional to the requested features (recommended range: {}-{} files; scale cleanly to cover EVERY feature in the Feature Ledger above without artificial caps and without empty boilerplate).\n\
+             Output a JSON array containing the expanded, complete list of files. For each file, provide 'path', 'description' (concise, 1-2 sentences), 'language', and optionally: 'semanticRole' (one of: 'operational_overview', 'data_management_view', 'interactive_canvas', 'consumer_storefront', 'complex_form_workflow', 'workspace_shell', 'domain_component', 'marketing_page', 'api_crud', 'data_layer'), 'capabilities' (optional array of tags such as 'kpi_metrics', 'interactive_charts', 'actionable_data_table', 'multi_step_form', 'form_drawer', 'custom_viz'), 'implementsFeatures' (optional array of Feature IDs from the ledger, e.g. ['F01', 'F04']), and for UI pages/components 'uiElements' (array of 4-7 concrete, domain-specific interactive UI elements that THIS file should render — chosen naturally for the user's business domain, e.g. search/filter controls, charts, tables, forms, drawers, canvas tools, status actions).\n\
              Keep each file description concise (1-2 sentences) so the manifest generates quickly.\n\
              Ensure all files from the original list are preserved.\n\
              Respond ONLY with a valid JSON array. Do not include any introductory or concluding text, or markdown code blocks.",
-            platform, name, resolved_stack, project_description, overrides_desc, software_specs_expansion_block, original_files_json
+            platform, name, resolved_stack, project_description, overrides_desc, software_specs_expansion_block, feature_ledger_expansion_block, original_files_json, elastic_plan.complexity_tier, elastic_plan.target_min_files, elastic_plan.target_max_files
         )
     };
 
@@ -7315,7 +9268,6 @@ pub async fn run_orchestrator_opt(
         files.clone()
     };
     
-    let manifest_runtime_cfg = get_ollama_runtime_config(&model_id);
     let ollama_req = serde_json::json!({
         "model": &model_id,
         "messages": [
@@ -7323,7 +9275,7 @@ pub async fn run_orchestrator_opt(
             { "role": "user", "content": expansion_prompt }
         ],
         "stream": true,
-        "options": build_ollama_options(&model_id, 0.2, Some(manifest_runtime_cfg.manifest_num_predict))
+        "options": build_ollama_options(&model_id, 0.2, Some(elastic_plan.manifest_num_predict))
     });
 
     let mut expansion_success = files_to_generate_from_cp.is_some();
@@ -7527,6 +9479,30 @@ pub async fn run_orchestrator_opt(
 
     normalize_project_structure(&mut files_to_generate, &metamanifest, &project_type);
 
+    if project_type == "nextjs" || project_type == "electron" {
+        let _service_intent = decide_optional_service_pages_with_llm(
+            &client,
+            &proj_dir,
+            name,
+            project_description,
+            &project_type,
+            &files_to_generate,
+            &model_id,
+        )
+        .await;
+    }
+
+    reconcile_feature_ledger_with_files(&mut feature_ledger, &files_to_generate, None);
+    save_feature_ledger(&proj_dir, &feature_ledger);
+    debug_log_to_file(format!(
+        "[Orchestrator] Feature Ledger mapped: {}/{} features ({:.1}%) across {} planned files [tier: {}]",
+        feature_ledger.mapped_features,
+        feature_ledger.total_features,
+        feature_ledger.coverage_pct,
+        files_to_generate.len(),
+        feature_ledger.complexity_tier
+    ));
+
     if crate::templates_expo::is_expo_project_type(&project_type) {
         let has_expo_home = files_to_generate.iter().any(|f| {
             f.get("path")
@@ -7602,16 +9578,33 @@ pub async fn run_orchestrator_opt(
                 &project_id,
             );
             let _ = (has_dashboard, has_auth, has_public);
+            let wants_pricing = crate::sanitizer::read_service_page_intent(&proj_dir)
+                .map(|i| i.include_pricing)
+                .unwrap_or(false);
+            let secondary_cta_href = if wants_pricing { "/pricing" } else { "/account" };
+            let secondary_cta_label = if wants_pricing { "View Pricing" } else { "Account & Roles" };
+            let faq_two_q = if wants_pricing {
+                format!("Does {} support role-based access and tier controls?", proj_name)
+            } else {
+                format!("Does {} support role-based access and workspace permissions?", proj_name)
+            };
+            let faq_two_a = if wants_pricing {
+                "Yes. Manage permissions, quotas, and active subscriptions directly from Account settings."
+            } else {
+                "Yes. Manage resident/member roles, permissions, and notifications directly from Account settings."
+            };
+            let third_card_label = if wants_pricing { "Active Tier" } else { "Access Model" };
+            let third_card_val = if wants_pricing { "Pro" } else { "Role-Based" };
 
             let (ui_flow, file_desc, default_content) = (
                 "Industry Landing Page",
                 format!(
-                    "Rich, industry-tailored homepage for '{}'. Never use redirect('/dashboard'). Render a complete 2-column Hero (with CTA buttons to /dashboard and /pricing + domain visual preview card), KPI trust bar, How It Works (3-4 domain steps), Core Features showcase, Pricing preview, and interactive FAQ accordion. Description: {}.",
-                    proj_name, proj_desc
+                    "Rich, domain-tailored homepage for '{}'. Never use redirect('/dashboard'). Render a complete 2-column Hero (with CTA buttons to /dashboard and {} + domain visual preview card), KPI trust bar, How It Works (3-4 domain steps), Core Features showcase, and interactive FAQ accordion. Description: {}.",
+                    proj_name, secondary_cta_href, proj_desc
                 ),
                 format!(
-                    "\"use client\";\n\nimport React, {{ useState }} from 'react';\nimport Link from 'next/link';\n\nconst FAQS = [\n  {{ q: 'How quickly can teams deploy {}?', a: 'Connect your workspace data and launch live monitoring in minutes with built-in Starter, Pro, and Enterprise tiers.' }},\n  {{ q: 'Does {} support role-based access and tier controls?', a: 'Yes. Manage permissions, quotas, and active subscriptions directly from Account settings.' }}\n];\n\nexport default function HomePage() {{\n  const [openFaq, setOpenFaq] = useState<number | null>(0);\n  return (\n    <div className=\"min-h-screen bg-slate-50 text-slate-900\" data-axiom-component=\"HomePage\" data-axiom-file=\"src/app/page.tsx\">\n      <section className=\"max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 grid grid-cols-1 lg:grid-cols-2 gap-12 items-center\">\n        <div className=\"space-y-6\">\n          <span className=\"inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200\">Live Domain Workspace</span>\n          <h1 className=\"text-4xl sm:text-5xl font-extrabold tracking-tight leading-tight\">{}</h1>\n          <p className=\"text-lg text-slate-600 leading-relaxed\">{}</p>\n          <div className=\"flex flex-wrap gap-3\">\n            <Link href=\"/dashboard\" className=\"inline-flex items-center justify-center bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-6 py-3 rounded-xl shadow-sm transition\">Open Dashboard</Link>\n            <Link href=\"/pricing\" className=\"inline-flex items-center justify-center bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 font-semibold px-6 py-3 rounded-xl transition\">View Pricing</Link>\n          </div>\n        </div>\n        <div className=\"bg-white rounded-2xl border border-slate-200 shadow-lg p-6 space-y-4\">\n          <div className=\"flex items-center justify-between border-b border-slate-100 pb-3\">\n            <span className=\"font-semibold\">Operational Snapshot</span>\n            <span className=\"text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full\">99.9% Active</span>\n          </div>\n          <div className=\"grid grid-cols-3 gap-4\">\n            <div className=\"p-3 rounded-xl bg-slate-50\"><p className=\"text-xs text-slate-500\">Readiness</p><p className=\"text-xl font-bold\">98.4%</p></div>\n            <div className=\"p-3 rounded-xl bg-slate-50\"><p className=\"text-xs text-slate-500\">Response</p><p className=\"text-xl font-bold\">24ms</p></div>\n            <div className=\"p-3 rounded-xl bg-slate-50\"><p className=\"text-xs text-slate-500\">Active Tier</p><p className=\"text-xl font-bold\">Pro</p></div>\n          </div>\n        </div>\n      </section>\n      <section className=\"max-w-4xl mx-auto px-4 py-12 space-y-4\">\n        <h2 className=\"text-2xl font-bold\">Frequently Asked Questions</h2>\n        {{FAQS.map((item, idx) => (\n          <div key={{idx}} className=\"bg-white rounded-xl border border-slate-200 p-4\">\n            <button type=\"button\" onClick={{() => setOpenFaq(openFaq === idx ? null : idx)}} className=\"w-full text-left font-semibold flex justify-between items-center\">\n              <span>{{item.q}}</span>\n              <span>{{openFaq === idx ? '−' : '+'}}</span>\n            </button>\n            {{openFaq === idx && <p className=\"mt-2 text-sm text-slate-600\">{{item.a}}</p>}}\n          </div>\n        ))}}\n      </section>\n    </div>\n  );\n}}",
-                    proj_name, proj_name, proj_name, proj_desc
+                    "\"use client\";\n\nimport React, {{ useState }} from 'react';\nimport Link from 'next/link';\n\nconst FAQS = [\n  {{ q: 'How quickly can teams deploy {}?', a: 'Connect your workspace data and launch live monitoring and workflows in minutes.' }},\n  {{ q: '{}', a: '{}' }}\n];\n\nexport default function HomePage() {{\n  const [openFaq, setOpenFaq] = useState<number | null>(0);\n  return (\n    <div className=\"min-h-screen bg-slate-50 text-slate-900\" data-axiom-component=\"HomePage\" data-axiom-file=\"src/app/page.tsx\">\n      <section className=\"max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 grid grid-cols-1 lg:grid-cols-2 gap-12 items-center\">\n        <div className=\"space-y-6\">\n          <span className=\"inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200\">Live Domain Workspace</span>\n          <h1 className=\"text-4xl sm:text-5xl font-extrabold tracking-tight leading-tight\">{}</h1>\n          <p className=\"text-lg text-slate-600 leading-relaxed\">{}</p>\n          <div className=\"flex flex-wrap gap-3\">\n            <Link href=\"/dashboard\" className=\"inline-flex items-center justify-center bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-6 py-3 rounded-xl shadow-sm transition\">Open Dashboard</Link>\n            <Link href=\"{}\" className=\"inline-flex items-center justify-center bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 font-semibold px-6 py-3 rounded-xl transition\">{}</Link>\n          </div>\n        </div>\n        <div className=\"bg-white rounded-2xl border border-slate-200 shadow-lg p-6 space-y-4\">\n          <div className=\"flex items-center justify-between border-b border-slate-100 pb-3\">\n            <span className=\"font-semibold\">Operational Snapshot</span>\n            <span className=\"text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full\">99.9% Active</span>\n          </div>\n          <div className=\"grid grid-cols-3 gap-4\">\n            <div className=\"p-3 rounded-xl bg-slate-50\"><p className=\"text-xs text-slate-500\">Readiness</p><p className=\"text-xl font-bold\">98.4%</p></div>\n            <div className=\"p-3 rounded-xl bg-slate-50\"><p className=\"text-xs text-slate-500\">Response</p><p className=\"text-xl font-bold\">24ms</p></div>\n            <div className=\"p-3 rounded-xl bg-slate-50\"><p className=\"text-xs text-slate-500\">{}</p><p className=\"text-xl font-bold\">{}</p></div>\n          </div>\n        </div>\n      </section>\n      <section className=\"max-w-4xl mx-auto px-4 py-12 space-y-4\">\n        <h2 className=\"text-2xl font-bold\">Frequently Asked Questions</h2>\n        {{FAQS.map((item, idx) => (\n          <div key={{idx}} className=\"bg-white rounded-xl border border-slate-200 p-4\">\n            <button type=\"button\" onClick={{() => setOpenFaq(openFaq === idx ? null : idx)}} className=\"w-full text-left font-semibold flex justify-between items-center\">\n              <span>{{item.q}}</span>\n              <span>{{openFaq === idx ? '−' : '+'}}</span>\n            </button>\n            {{openFaq === idx && <p className=\"mt-2 text-sm text-slate-600\">{{item.a}}</p>}}\n          </div>\n        ))}}\n      </section>\n    </div>\n  );\n}}",
+                    proj_name, faq_two_q, faq_two_a, proj_name, proj_desc, secondary_cta_href, secondary_cta_label, third_card_label, third_card_val
                 ),
             );
             
@@ -7646,7 +9639,37 @@ pub async fn run_orchestrator_opt(
         }
     }) || project_type == "nextjs";
 
-    // Sort files_to_generate by generation phase (with deterministic sub-ordering inside Phase 1)
+    // Auto-include `recharts` in metamanifest when any non-Expo planned file needs interactive charts / KPI viz
+    if !crate::templates_expo::is_expo_project_type(&project_type) {
+        let needs_recharts = files_to_generate.iter().any(|f| {
+            let fp = f.get("path").and_then(|p| p.as_str()).unwrap_or("");
+            let fdesc = f.get("description").and_then(|d| d.as_str()).unwrap_or("");
+            let frole = f.get("semanticRole").and_then(|r| r.as_str());
+            let fcaps: Vec<String> = f
+                .get("capabilities")
+                .and_then(|c| c.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            resolve_file_semantic_profile(fp, fdesc, frole, &fcaps).needs_charts_or_kpi
+        });
+        if needs_recharts {
+            inject_software_specs_dependencies_into_metamanifest(
+                &mut metamanifest,
+                &serde_json::json!({
+                    "resolvedDependencies": {
+                        "recharts": "^2.12.7"
+                    }
+                }),
+            );
+        }
+    }
+
+    // Sort files_to_generate by generation phase (with strict bottom-up sub-ordering:
+    // Prisma -> types -> hooks/API -> UI atoms -> domain child components -> pages)
     files_to_generate.sort_by_key(|file_spec| {
         let file_path = file_spec.get("path").and_then(|p| p.as_str()).unwrap_or("");
         let p_lower = file_path.replace('\\', "/").to_lowercase();
@@ -7661,7 +9684,19 @@ pub async fn run_orchestrator_opt(
         } else {
             3u8
         };
-        (get_generation_phase(file_path, &project_type), db_sub_priority, file_path.to_string())
+        let ui_sub_priority = if p_lower.contains("components/ui/") {
+            0u8
+        } else if !is_app_route && (p_lower.contains("/components/") || p_lower.starts_with("components/")) {
+            1u8
+        } else {
+            2u8
+        };
+        (
+            get_generation_phase(file_path, &project_type),
+            db_sub_priority,
+            ui_sub_priority,
+            file_path.to_string(),
+        )
     });
 
     if let Some(pct) = resume_base_pct {
@@ -7843,7 +9878,18 @@ pub async fn run_orchestrator_opt(
         let context_ref = get_context_files_for_with_desc(file_path, desc, &proj_dir);
         let routes_ref = get_project_routes_prompt(&files_to_generate);
 
-        let mut system_prompt = get_expert_system_prompt(
+        let semantic_role = file_spec.get("semanticRole").and_then(|r| r.as_str());
+        let file_capabilities: Vec<String> = file_spec
+            .get("capabilities")
+            .and_then(|c| c.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut system_prompt = get_expert_system_prompt_with_semantics(
             file_path,
             &project_type,
             &overrides_desc_str,
@@ -7851,6 +9897,9 @@ pub async fn run_orchestrator_opt(
             &context_ref,
             &routes_ref,
             &proj_dir,
+            desc,
+            semantic_role,
+            &file_capabilities,
         );
 
         let has_auth_routes = files_to_generate.iter().any(|f| {
@@ -7882,12 +9931,39 @@ pub async fn run_orchestrator_opt(
             pkg_extra.push_str(". Do NOT use outdated versions.");
             system_prompt.push_str(&pkg_extra);
         }
+        let ui_elements_block = file_spec
+            .get("uiElements")
+            .and_then(|u| u.as_array())
+            .map(|arr| {
+                let items: Vec<String> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim()).filter(|s| !s.is_empty()))
+                    .take(10)
+                    .map(|s| format!("- {}", s))
+                    .collect();
+                if items.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "\n\nPlanned Interactive UI Elements (implement EVERY item richly and cohesively with real interactive state — ZERO TODO/placeholder comments):\n{}",
+                        items.join("\n")
+                    )
+                }
+            })
+            .unwrap_or_default();
+
+        let assigned_features_block =
+            format_assigned_features_for_file(&feature_ledger, file_path, file_spec);
+
         let user_prompt = if project_description.is_empty() {
-            format!("Project: {}\nGenerate {} code for file: {}\n\nDescription: {}", name, lang, file_path, desc)
+            format!(
+                "Project: {}\nGenerate {} code for file: {}\n\nDescription: {}{}{}",
+                name, lang, file_path, desc, assigned_features_block, ui_elements_block
+            )
         } else {
             format!(
-                "Project: {} ({})\nGenerate {} code for file: {}\n\nFile Specification: {}\n\nIMPORTANT: Ensure all UI text, domain entities, metrics, and business logic reflect the Project description above rather than generic placeholders.",
-                name, project_description, lang, file_path, desc
+                "Project: {} ({})\nGenerate {} code for file: {}\n\nFile Specification: {}{}{}\n\nIMPORTANT: Ensure all UI text, interactive controls, domain entities, metrics, and business logic reflect the Project description above rather than generic placeholders.",
+                name, project_description, lang, file_path, desc, assigned_features_block, ui_elements_block
             )
         };
 
@@ -8089,7 +10165,12 @@ pub async fn run_orchestrator_opt(
             };
             processed_content = post_process_generated_file(file_path, &pre_processed, &metamanifest, has_tailwind);
             processed_content = crate::sanitizer::reconcile_server_prisma_enum_usage(&proj_dir, file_path, &processed_content);
+            processed_content = crate::sanitizer::reconcile_server_prisma_includes(&proj_dir, file_path, &processed_content);
+            processed_content = crate::sanitizer::reconcile_server_prisma_create_fks(&proj_dir, file_path, &processed_content);
+            processed_content = crate::sanitizer::reconcile_prisma_nonunique_upsert(&proj_dir, file_path, &processed_content);
+            processed_content = crate::sanitizer::reconcile_server_prisma_api_collection_delegate(&proj_dir, file_path, &processed_content);
             processed_content = crate::sanitizer::reconcile_client_prisma_enum_mocks(&proj_dir, file_path, &processed_content);
+            processed_content = crate::sanitizer::reconcile_client_prisma_jsx_rendering(&proj_dir, file_path, &processed_content);
             
             // Run project-aware validation agent
             match validate_file_with_project_context(&proj_dir, file_path, &processed_content, &model_id).await {
@@ -8320,34 +10401,54 @@ pub async fn run_orchestrator_opt(
                 prisma_heal_err = Some(e);
             }
 
-            // Run prisma db push to synchronize the database schema
+            // Run prisma db push to synchronize the database schema (with local-only --force-reset retry on stale schema conflicts)
             emit_progress("install-deps", "Syncing database schema...", 79.0);
-            let local_prisma_js = proj_dir.join("node_modules").join("prisma").join("build").join("index.js");
-            let mut push_cmd = if local_prisma_js.exists() {
-                let mut c = std::process::Command::new("node");
-                c.arg(&local_prisma_js).arg("db").arg("push").arg("--accept-data-loss").current_dir(&proj_dir);
-                c
-            } else {
+            let run_sync_push = |force_reset: bool, skip_generate: bool| -> Option<std::process::Output> {
+                let (prog, args) = crate::templates::prisma_push_command_spec(&proj_dir, force_reset, skip_generate);
+                let mut cmd = std::process::Command::new(&prog);
+                cmd.args(&args).current_dir(&proj_dir);
                 #[cfg(target_os = "windows")]
-                let mut c = std::process::Command::new("cmd");
-                #[cfg(target_os = "windows")]
-                c.arg("/C").arg("npx").arg("-y").arg("prisma@5.22.0").arg("db").arg("push").arg("--accept-data-loss").current_dir(&proj_dir);
-                
-                #[cfg(not(target_os = "windows"))]
-                let mut c = std::process::Command::new("npx");
-                #[cfg(not(target_os = "windows"))]
-                c.arg("-y").arg("prisma@5.22.0").arg("db").arg("push").arg("--accept-data-loss").current_dir(&proj_dir);
-                c
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+                }
+                cmd.output().ok()
             };
-            
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                push_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+
+            if let Some(out) = run_sync_push(false, false) {
+                if !out.status.success() {
+                    let combined = format!(
+                        "{}\n{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    if crate::templates::is_local_database_url(&proj_dir)
+                        && crate::templates::prisma_push_needs_force_reset(&combined)
+                    {
+                        debug_log_to_file("[Prisma Sync] Local schema conflict detected — retrying db push with --force-reset".to_string());
+                        if let Some(reset_out) = run_sync_push(true, true) {
+                            if reset_out.status.success() {
+                                debug_log_to_file("[Prisma Sync] Local DB reset succeeded".to_string());
+                            } else {
+                                debug_log_to_file(format!(
+                                    "[Prisma Sync Warning] Local reset retry failed: {}",
+                                    String::from_utf8_lossy(&reset_out.stderr)
+                                ));
+                            }
+                        }
+                    } else {
+                        debug_log_to_file(format!(
+                            "[Prisma Sync Warning] db push failed: {}",
+                            String::from_utf8_lossy(&out.stderr)
+                        ));
+                    }
+                }
             }
-            
-            if let Ok(mut child) = push_cmd.spawn() {
-                let _ = child.wait();
+
+            if crate::templates::ensure_deterministic_prisma_seed(&proj_dir) {
+                if let Err(e) = crate::templates::run_prisma_seed_if_present(&proj_dir) {
+                    debug_log_to_file(format!("[Prisma Seed Warning] {}", e));
+                }
             }
         }
 
@@ -8370,6 +10471,8 @@ pub async fn run_orchestrator_opt(
     }
     generate_project_metadata(&proj_dir, &project_id, &files_to_generate);
     generate_axiom_features_json(&proj_dir, name, &files_to_generate);
+    reconcile_feature_ledger_with_files(&mut feature_ledger, &files_to_generate, Some(&proj_dir));
+    save_feature_ledger(&proj_dir, &feature_ledger);
     refresh_axiom_contracts_for_project(&proj_dir, &project_id, &files_to_generate);
 
     // Run self-healing compiler loop to automatically correct any compilation or syntax errors
@@ -8400,6 +10503,8 @@ pub async fn run_orchestrator_opt(
     }
     generate_project_metadata(&proj_dir, &project_id, &files_to_generate);
     generate_axiom_features_json(&proj_dir, name, &files_to_generate);
+    reconcile_feature_ledger_with_files(&mut feature_ledger, &files_to_generate, Some(&proj_dir));
+    save_feature_ledger(&proj_dir, &feature_ledger);
     refresh_axiom_contracts_for_project(&proj_dir, &project_id, &files_to_generate);
 
     // Assemble honest completion warnings BEFORE persisting final state and emitting completion event
@@ -8424,6 +10529,7 @@ pub async fn run_orchestrator_opt(
 
     // 3.9 Ensure crisp default Brand Logo + Favicon + OG assets and Zero-Config Redis/Upstash cache utility
     crate::brand_logo::ensure_default_brand_assets(&proj_dir, &name, &project_description);
+    crate::sanitizer::reconcile_missing_public_image_assets(&proj_dir);
     crate::cache_template::ensure_cache_infrastructure(&proj_dir);
 
     // 4. Save Project State
@@ -8757,5 +10863,1125 @@ pub async fn task_resume_project_generation(
     };
 
     task_start_generation(window, manifest_id, Some(project_id), token, model_id, host).await
+}
+
+#[cfg(test)]
+mod semantic_composition_tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_file_semantic_profile_replaces_by_word_rules() {
+        // 1. Standard dashboard/page.tsx MUST trigger charts, table & composition rules even without "analytics" in path
+        let dash = resolve_file_semantic_profile("src/app/dashboard/page.tsx", "Clinic operations overview", None, &[]);
+        assert!(dash.needs_charts_or_kpi);
+        assert!(dash.needs_data_table);
+        let dash_rules = get_scoped_ui_rules_semantic("src/app/dashboard/page.tsx", &dash);
+        assert!(dash_rules.contains("SCOPED ANALYTICS, KPI & DATA VISUALIZATION RULES"));
+        assert!(dash_rules.contains("SCOPED INTERACTIVE DATA TABLE & RICH FORM WORKFLOW RULES"));
+        assert!(dash_rules.contains("SCOPED COMPONENT-FIRST COMPOSITION & PROP SAFETY RULES"));
+
+        // 2. Explicit semanticRole & capabilities override filename regardless of route name
+        let custom_caps = vec!["interactive_charts".to_string(), "multi_step_form".to_string()];
+        let custom = resolve_file_semantic_profile(
+            "src/app/klinika/raspored/page.tsx",
+            "Raspored termina",
+            Some("operational_overview"),
+            &custom_caps,
+        );
+        assert!(custom.needs_charts_or_kpi);
+        assert!(custom.needs_complex_form);
+
+        // 3. Nested dashboard/layout.tsx gets workspace shell rules
+        let ws = resolve_file_semantic_profile("src/app/dashboard/layout.tsx", "Workspace shell", None, &[]);
+        assert!(ws.is_workspace_layout);
+        let ws_rules = get_scoped_ui_rules_semantic("src/app/dashboard/layout.tsx", &ws);
+        assert!(ws_rules.contains("SCOPED NESTED WORKSPACE LAYOUT RULES"));
+
+        // 4. Auth & Footer files must NOT falsely trigger chart/table rules
+        let login = resolve_file_semantic_profile("src/app/login/page.tsx", "Sign in", None, &[]);
+        assert!(!login.needs_charts_or_kpi);
+        assert!(!login.needs_data_table);
+        let footer = resolve_file_semantic_profile("src/components/Footer.tsx", "Site footer", None, &[]);
+        assert!(!footer.needs_charts_or_kpi);
+        assert!(!footer.needs_data_table);
+    }
+
+    #[test]
+    fn test_extract_component_props_contract_preserves_interface_and_exports() {
+        let comp = r#""use client";
+import React from 'react';
+
+export interface OccupancyChartProps {
+  timeframe?: '7D' | '30D' | '90D';
+  data?: Array<{ day: string; occupied: number; available: number }>;
+  onTimeframeChange?: (tf: string) => void;
+}
+
+export function OccupancyChart({ timeframe = '30D', data = [] }: OccupancyChartProps) {
+  return <div />;
+}
+
+export default OccupancyChart;
+"#;
+        let contract = extract_component_props_contract(comp, "OccupancyChart");
+        assert!(contract.contains("export interface OccupancyChartProps"));
+        assert!(contract.contains("timeframe?: '7D' | '30D' | '90D'"));
+        assert!(contract.contains("export function OccupancyChart"));
+        assert!(contract.contains("export default OccupancyChart"));
+    }
+
+    #[test]
+    fn test_nested_dashboard_layout_excludes_root_html_rules() {
+        let dummy_dir = std::path::Path::new(".");
+        let nested_prompt = get_expert_system_prompt_with_semantics(
+            "src/app/dashboard/layout.tsx",
+            "web",
+            "",
+            "",
+            "",
+            "",
+            dummy_dir,
+            "Dashboard workspace shell with sidebar",
+            None,
+            &[],
+        );
+        assert!(
+            !nested_prompt.contains("ROOT LAYOUT ARCHITECTURE RULES"),
+            "Nested dashboard/layout.tsx must NEVER receive ROOT LAYOUT ARCHITECTURE RULES"
+        );
+        assert!(
+            !nested_prompt.contains("MUST include `<html>` and `<body>`"),
+            "Nested dashboard/layout.tsx must NEVER be told to render <html>/<body>"
+        );
+        assert!(
+            nested_prompt.contains("SCOPED NESTED WORKSPACE LAYOUT RULES"),
+            "Nested dashboard/layout.tsx should receive scoped nested workspace layout rules"
+        );
+
+        let root_prompt = get_expert_system_prompt_with_semantics(
+            "src/app/layout.tsx",
+            "web",
+            "",
+            "",
+            "",
+            "",
+            dummy_dir,
+            "Root application layout",
+            None,
+            &[],
+        );
+        assert!(
+            root_prompt.contains("ROOT LAYOUT ARCHITECTURE RULES"),
+            "Root src/app/layout.tsx MUST still receive ROOT LAYOUT ARCHITECTURE RULES"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_validate_file_rejects_unimplemented_jsx_placeholder_comments() {
+        let dummy_dir = std::path::Path::new(".");
+        let bad_page = r#""use client";
+import React from 'react';
+export default function DashboardPage() {
+  return (
+    <main className="p-6">
+      <h1>Dashboard</h1>
+      {/* Render AppointmentTable component here */}
+    </main>
+  );
+}
+"#;
+        let res = validate_file_with_project_context(
+            dummy_dir,
+            "src/app/dashboard/page.tsx",
+            bad_page,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res.is_err(), "Unimplemented JSX placeholder comment should be rejected");
+        let err_msg = res.unwrap_err();
+        assert!(err_msg.contains("unimplemented JSX placeholder comment"));
+
+        let good_page = r#""use client";
+import React from 'react';
+export default function DashboardPage() {
+  return (
+    <main className="p-6">
+      {/* Header section */}
+      <h1>Dashboard</h1>
+      <section className="grid grid-cols-3 gap-4">
+        <div className="rounded-xl border p-4">Active KPIs</div>
+      </section>
+    </main>
+  );
+}
+"#;
+        let ok_res = validate_file_with_project_context(
+            dummy_dir,
+            "src/app/dashboard/page.tsx",
+            good_page,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(ok_res.is_ok(), "Normal JSX section comments should be allowed: {:?}", ok_res);
+    }
+
+    #[test]
+    fn test_mikro_faza2_elastic_manifest_budget_and_feature_ledger() {
+        // 1. Standard short manifest -> standard tier
+        let short_manifest = serde_json::json!({
+            "name": "ClinicMini",
+            "description": "Manage daily appointments and doctor shifts."
+        });
+        let (std_ledger, std_plan) = compile_feature_ledger(
+            &short_manifest,
+            "ClinicMini",
+            "Manage daily appointments and doctor shifts.",
+            6144,
+            "hybrid-gpu-cpu",
+        );
+        assert_eq!(std_plan.complexity_tier, "standard");
+        assert_eq!(std_plan.target_min_files, 20);
+        assert_eq!(std_plan.target_max_files, 38);
+        assert!(std_ledger.total_features >= 1);
+
+        // 2. Enterprise A4 manifest (25 bulleted features + dataViews + services) -> enterprise tier & boosted budget
+        let a4_desc = (1..=25)
+            .map(|i| format!("{}. Capability {} for multi-property revenue optimization and calendar sync", i, i))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let a4_manifest = serde_json::json!({
+            "name": "HotelizerPro",
+            "softwareSpecs": {
+                "services": ["Stripe Billing", "Channel Manager Webhook"],
+                "dataViews": [
+                    { "entityName": "Reservation", "viewType": "timeline", "description": "Room occupancy timeline" }
+                ]
+            }
+        });
+        let (mut ent_ledger, ent_plan) = compile_feature_ledger(
+            &a4_manifest,
+            "HotelizerPro",
+            &a4_desc,
+            6144,
+            "high-end-gpu",
+        );
+        assert_eq!(ent_plan.complexity_tier, "enterprise");
+        assert_eq!(ent_plan.target_min_files, 45);
+        assert_eq!(ent_plan.target_max_files, 90);
+        assert_eq!(ent_plan.manifest_num_predict, 10240);
+        assert!(ent_ledger.total_features >= 28);
+        let expansion_block = format_feature_ledger_for_expansion(&ent_ledger);
+        assert!(expansion_block.contains("[F01]"));
+        assert!(expansion_block.contains("implementsFeatures"));
+
+        // 3. Reconcile explicit `implementsFeatures` + keyword fallback & per-file scoping
+        let planned_files = vec![
+            serde_json::json!({
+                "path": "src/app/reservations/page.tsx",
+                "description": "Interactive reservation room occupancy timeline grid",
+                "implementsFeatures": ["F01"]
+            }),
+            serde_json::json!({
+                "path": "src/app/api/stripe/route.ts",
+                "description": "Stripe billing webhook handler"
+            }),
+        ];
+        reconcile_feature_ledger_with_files(&mut ent_ledger, &planned_files, None);
+        assert!(ent_ledger.mapped_features >= 2);
+        assert_eq!(ent_ledger.items[0].status, "mapped");
+        assert!(ent_ledger.items[0].mapped_files.contains(&"src/app/reservations/page.tsx".to_string()));
+        let scoped = format_assigned_features_for_file(
+            &ent_ledger,
+            "src/app/reservations/page.tsx",
+            &planned_files[0],
+        );
+        assert!(scoped.contains("[F01]"));
+
+        // 4. Explicit complexityTier override from web studio
+        let pro_manifest = serde_json::json!({
+            "complexityTier": "professional"
+        });
+        let (_, pro_plan) = compile_feature_ledger(&pro_manifest, "StudioApp", "Simple brief", 6144, "hybrid-gpu-cpu");
+        assert_eq!(pro_plan.complexity_tier, "professional");
+        assert_eq!(pro_plan.target_min_files, 30);
+        assert_eq!(pro_plan.target_max_files, 55);
+    }
+
+    #[tokio::test]
+    async fn test_validate_file_rejects_unwrapped_recharts_series() {
+        let dummy_dir = std::path::Path::new(".");
+        let bad_chart = r#""use client";
+import React from 'react';
+import { Line } from 'recharts';
+
+export function TrendChart() {
+  return <div className="h-72"><Line data={[]} dataKey="value" /></div>;
+}
+export default TrendChart;
+"#;
+        let bad_res = validate_file_with_project_context(
+            dummy_dir,
+            "src/components/dashboard/TrendChart.tsx",
+            bad_chart,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(bad_res.is_err(), "Unwrapped Recharts series should be rejected");
+        assert!(bad_res.unwrap_err().contains("without a Recharts chart container"));
+
+        let good_chart = r##""use client";
+import React from 'react';
+import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip } from 'recharts';
+
+export function TrendChart() {
+  return (
+    <div className="h-72">
+      <ResponsiveContainer width="100%" height="100%">
+        <LineChart data={[{ name: 'Mon', value: 12 }]}>
+          <XAxis dataKey="name" />
+          <YAxis />
+          <Tooltip />
+          <Line dataKey="value" stroke="#0d9488" />
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+export default TrendChart;
+"##;
+        let good_res = validate_file_with_project_context(
+            dummy_dir,
+            "src/components/dashboard/TrendChart.tsx",
+            good_chart,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(good_res.is_ok(), "Wrapped Recharts chart should pass: {:?}", good_res);
+    }
+
+    #[tokio::test]
+    async fn test_validate_file_rejects_prisma_in_hook_bearing_page_without_use_client() {
+        let dummy_dir = std::path::Path::new(".");
+        let mixed_page = r#"import React from 'react';
+import { useQuery } from '@tanstack/react-query';
+
+export default function DashboardPage() {
+  const { data } = useQuery({ queryKey: ['kpis'], queryFn: () => prisma.reservation.findMany() });
+  return <div>{JSON.stringify(data)}</div>;
+}
+"#;
+        let res = validate_file_with_project_context(
+            dummy_dir,
+            "src/app/dashboard/page.tsx",
+            mixed_page,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res.is_err(), "Hook-bearing page calling prisma. must be rejected even without 'use client'");
+        assert!(res.unwrap_err().contains("NEVER call Prisma in the browser"));
+
+        let empty_modal = r#""use client";
+export default function Page() {
+  return (
+    <div>
+      {/* Form fields here */}
+    </div>
+  );
+}
+"#;
+        let modal_res = validate_file_with_project_context(
+            dummy_dir,
+            "src/app/appointments/page.tsx",
+            empty_modal,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(modal_res.is_err(), "{{/* Form fields here */}} stub comment must be rejected");
+    }
+
+    #[tokio::test]
+    async fn test_validate_file_5d_5g_5h_rules() {
+        let dummy_dir = std::path::Path::new(".");
+
+        // 5d: JSX placeholder content & line stub comments
+        let form_content_stub = r#""use client";
+export default function TableComp() {
+  return (
+    <div>
+      <div>{/* Form content */}</div>
+    </div>
+  );
+}
+"#;
+        let res_5d_a = validate_file_with_project_context(
+            dummy_dir,
+            "src/components/OperationsTable.tsx",
+            form_content_stub,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_5d_a.is_err(), "{{/* Form content */}} must be rejected by rule 5d");
+
+        let line_stub = r#""use client";
+export default function TableComp() {
+  return (
+    <div>
+      {/* Body */}
+      {false && (() => {
+        // Modal/Drawer for edit goes here
+        return null;
+      })()}
+    </div>
+  );
+}
+"#;
+        let res_5d_b = validate_file_with_project_context(
+            dummy_dir,
+            "src/components/OperationsTable.tsx",
+            line_stub,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_5d_b.is_err(), "Modal/Drawer goes here comment must be rejected by rule 5d");
+
+        // 5g: KPI component mapping raw rows with .label/.value without aggregates
+        let bad_kpi = r#""use client";
+import React from 'react';
+import { useAppointments } from '@/hooks/useAppointments';
+
+export function KpiOverview() {
+  const { data = [] } = useAppointments();
+  return (
+    <div className="grid grid-cols-3 gap-4">
+      {data.map((item: any, idx: number) => (
+        <div key={idx} className="p-4 border rounded">
+          <p>{item.label}</p>
+          <p>{item.value}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+"#;
+        let res_5g_bad = validate_file_with_project_context(
+            dummy_dir,
+            "src/components/dashboard/KpiOverview.tsx",
+            bad_kpi,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_5g_bad.is_err(), "KPI mapping raw hook rows without aggregates must fail rule 5g");
+
+        let good_kpi = r#""use client";
+import React from 'react';
+import { useAppointments } from '@/hooks/useAppointments';
+
+export function KpiOverview() {
+  const { data = [] } = useAppointments();
+  const cards = [
+    { label: 'Total Appointments', value: data.length },
+    { label: 'Confirmed', value: data.filter((a: any) => a.status === 'CONFIRMED').length },
+  ];
+  return (
+    <div className="grid grid-cols-2 gap-4">
+      {cards.map((c) => (
+        <div key={c.label} className="p-4 border rounded">
+          <p>{c.label}</p>
+          <p>{c.value}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+"#;
+        let res_5g_ok = validate_file_with_project_context(
+            dummy_dir,
+            "src/components/dashboard/KpiOverview.tsx",
+            good_kpi,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_5g_ok.is_ok(), "Aggregated KPI cards must pass rule 5g: {:?}", res_5g_ok);
+
+        // 5h: Top-level domain list page stuck on static INITIAL_MOCK_* when API exists on disk
+        let temp_proj = std::env::temp_dir().join(format!("axiom_test_5h_rule_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_proj);
+        let _ = std::fs::create_dir_all(temp_proj.join("src/app/api/appointments"));
+        let _ = std::fs::write(
+            temp_proj.join("src/app/api/appointments/route.ts"),
+            "export async function GET() { return Response.json([]); }\n",
+        );
+
+        let stale_mock_page = r#""use client";
+import React, { useState } from 'react';
+
+const INITIAL_MOCK_APPOINTMENTS = [
+  { id: '1', date: '2023-10-01', reason: 'Checkup' },
+];
+
+export default function AppointmentsPage() {
+  const [appointments] = useState(INITIAL_MOCK_APPOINTMENTS);
+  return (
+    <div className="p-6">
+      {appointments.map((a) => (
+        <div key={a.id}>{a.reason}</div>
+      ))}
+    </div>
+  );
+}
+"#;
+        let res_5h_bad = validate_file_with_project_context(
+            &temp_proj,
+            "src/app/appointments/page.tsx",
+            stale_mock_page,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_5h_bad.is_err(), "Entity list page stuck on INITIAL_MOCK_* must fail rule 5h");
+
+        let live_hook_page = r#""use client";
+import React, { useState } from 'react';
+import { useAppointments } from '@/hooks/useAppointments';
+
+export default function AppointmentsPage() {
+  const { data: appointments = [] } = useAppointments();
+  const [filter, setFilter] = useState('');
+  return (
+    <div className="p-6">
+      <input value={filter} onChange={(e) => setFilter(e.target.value)} />
+      {appointments.map((a: any) => (
+        <div key={a.id}>{a.reason}</div>
+      ))}
+    </div>
+  );
+}
+"#;
+        let res_5h_ok = validate_file_with_project_context(
+            &temp_proj,
+            "src/app/appointments/page.tsx",
+            live_hook_page,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&temp_proj);
+        assert!(res_5h_ok.is_ok(), "Live hook entity list page must pass rule 5h: {:?}", res_5h_ok);
+    }
+
+    #[tokio::test]
+    async fn test_validate_file_5i_and_5j_rules() {
+        let dummy_dir = std::path::Path::new(".");
+
+        // 5i: React Rules of Hooks - reject hook after conditional early return
+        let bad_hooks_order = r#""use client";
+import React, { useState, useCallback } from 'react';
+
+export default function AppointmentsPage() {
+  const [isLoading] = useState(false);
+  if (isLoading) return <div>Loading...</div>;
+  const handleClose = useCallback(() => {}, []);
+  return <button onClick={handleClose}>OK</button>;
+}
+"#;
+        let res_5i_bad = validate_file_with_project_context(
+            dummy_dir,
+            "src/app/appointments/page.tsx",
+            bad_hooks_order,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_5i_bad.is_err(), "useCallback after early return must fail rule 5i");
+        assert!(res_5i_bad.unwrap_err().contains("Rules of Hooks"));
+
+        // 5i: Valid component with hooks above early return and an inner helper arrow component with its own useState
+        let good_hooks_order = r#""use client";
+import React, { useState, useCallback } from 'react';
+
+export default function AppointmentsPage() {
+  const [isLoading] = useState(false);
+  const handleClose = useCallback(() => {}, []);
+  if (isLoading) return <div>Loading...</div>;
+  const InnerBadge = () => {
+    const [active] = useState(true);
+    return <span>{active ? 'Live' : 'Idle'}</span>;
+  };
+  return (
+    <div>
+      <InnerBadge />
+      <button onClick={handleClose}>OK</button>
+    </div>
+  );
+}
+"#;
+        let res_5i_ok = validate_file_with_project_context(
+            dummy_dir,
+            "src/app/appointments/page.tsx",
+            good_hooks_order,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_5i_ok.is_ok(), "Hooks before early return and inner helper component must pass rule 5i: {:?}", res_5i_ok);
+
+        // 5j: Domain data hook must call fetch/axios when backing API route exists on disk
+        let temp_proj = std::env::temp_dir().join(format!("axiom_test_5j_rule_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_proj);
+        let _ = std::fs::create_dir_all(temp_proj.join("src/app/api/doctors"));
+        let _ = std::fs::write(
+            temp_proj.join("src/app/api/doctors/route.ts"),
+            "export async function GET() { return Response.json([]); }\n",
+        );
+
+        let stub_hook = r#""use client";
+import { useState, useEffect } from 'react';
+
+export function useDoctors({ doctors = [] }: any = {}) {
+  const [data, setData] = useState(doctors);
+  useEffect(() => {
+    // Replace with actual API call
+    setData(doctors);
+  }, [doctors]);
+  return { data };
+}
+"#;
+        let res_5j_bad = validate_file_with_project_context(
+            &temp_proj,
+            "src/hooks/useDoctors.ts",
+            stub_hook,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_5j_bad.is_err(), "Stub data hook without fetch/axios must fail rule 5j");
+
+        let real_hook = r#""use client";
+import { useState, useEffect } from 'react';
+
+export function useDoctors() {
+  const [data, setData] = useState([]);
+  useEffect(() => {
+    fetch('/api/doctors').then(r => r.json()).then(setData);
+  }, []);
+  return { data };
+}
+"#;
+        let res_5j_ok = validate_file_with_project_context(
+            &temp_proj,
+            "src/hooks/useDoctors.ts",
+            real_hook,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&temp_proj);
+        assert!(res_5j_ok.is_ok(), "Real fetch data hook must pass rule 5j: {:?}", res_5j_ok);
+    }
+
+    #[tokio::test]
+    async fn test_validate_file_extended_5h_components_and_duplicate_navbar_footer() {
+        let temp_proj = std::env::temp_dir().join(format!("axiom_test_ext5h_dup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_proj);
+        let _ = std::fs::create_dir_all(temp_proj.join("src/app/api/doctors"));
+        std::fs::write(
+            temp_proj.join("src/app/api/doctors/route.ts"),
+            "export async function GET() { return Response.json([]); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp_proj.join("src/app/layout.tsx"),
+            "import Navbar from '@/components/Navbar';\nimport Footer from '@/components/Footer';\nexport default function RootLayout({ children }: any) { return <html><body><Navbar /><main>{children}</main><Footer /></body></html>; }\n",
+        )
+        .unwrap();
+
+        let bad_doctor_list = r#""use client";
+import { useState } from 'react';
+import type { Doctor } from '@/types';
+
+const DoctorList = (_props: any = {}) => {
+  const [doctors] = useState<Doctor[]>([{ id: 1, name: 'Dr. John Doe' } as any]);
+  return <div>{doctors.map(d => <p key={d.id}>{d.name}</p>)}</div>;
+};
+export default DoctorList;
+"#;
+        let res_bad_comp = validate_file_with_project_context(
+            &temp_proj,
+            "src/components/doctors/DoctorList.tsx",
+            bad_doctor_list,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_bad_comp.is_err(), "DoctorList with mock array and no fetch/props must fail extended 5h");
+
+        let props_doctor_list = r#""use client";
+import { useState } from 'react';
+import type { Doctor } from '@/types';
+
+const DoctorList = ({ doctors = [] }: { doctors?: Doctor[] }) => {
+  const [filter] = useState<Doctor[]>([{ id: 1, name: 'Fallback' } as any]);
+  return <div>{(doctors.length ? doctors : filter).map(d => <p key={d.id}>{d.name}</p>)}</div>;
+};
+export default DoctorList;
+"#;
+        let res_props_ok = validate_file_with_project_context(
+            &temp_proj,
+            "src/components/doctors/DoctorList.tsx",
+            props_doctor_list,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_props_ok.is_ok(), "DoctorList accepting doctors prop must pass: {:?}", res_props_ok);
+
+        let fetch_doctor_list = r#""use client";
+import { useState, useEffect } from 'react';
+
+const DoctorList = () => {
+  const [doctors, setDoctors] = useState<any[]>([{ id: 1, name: 'Loading' }]);
+  useEffect(() => {
+    fetch('/api/doctors').then(r => r.json()).then(setDoctors);
+  }, []);
+  return <div>{doctors.map(d => <p key={d.id}>{d.name}</p>)}</div>;
+};
+export default DoctorList;
+"#;
+        let res_fetch_ok = validate_file_with_project_context(
+            &temp_proj,
+            "src/components/doctors/DoctorList.tsx",
+            fetch_doctor_list,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_fetch_ok.is_ok(), "DoctorList fetching /api/doctors must pass: {:?}", res_fetch_ok);
+
+        let dup_navbar_page = r#""use client";
+import Navbar from '@/components/ui/Navbar';
+
+export default function DoctorsPage() {
+  return (
+    <div>
+      <Navbar />
+      <main>Doctors</main>
+    </div>
+  );
+}
+"#;
+        let res_dup_nav = validate_file_with_project_context(
+            &temp_proj,
+            "src/app/doctors/page.tsx",
+            dup_navbar_page,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&temp_proj);
+        assert!(res_dup_nav.is_err(), "Subpage rendering duplicate <Navbar /> when layout.tsx already renders it must fail");
+    }
+
+    #[tokio::test]
+    async fn test_validate_file_5d_catches_prefixed_form_and_list_content_stubs() {
+        let dummy_dir = std::path::Path::new(".");
+        let form_stub = r#""use client";
+export default function AppointmentsPage() {
+  return <div>{/* Appointment form content */}</div>;
+}
+"#;
+        let res1 = validate_file_with_project_context(
+            dummy_dir,
+            "src/app/appointments/page.tsx",
+            form_stub,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res1.is_err(), "{{/* Appointment form content */}} must be rejected by rule 5d");
+
+        let list_stub = r#""use client";
+export default function AppointmentsPage() {
+  return <div>{/* Appointment list content */}</div>;
+}
+"#;
+        let res2 = validate_file_with_project_context(
+            dummy_dir,
+            "src/app/appointments/page.tsx",
+            list_stub,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res2.is_err(), "{{/* Appointment list content */}} must be rejected by rule 5d");
+    }
+
+    #[tokio::test]
+    async fn test_validate_file_rejects_deep_react_icons_uninstalled_swr_and_early_dup_navbar() {
+        let temp_proj = std::env::temp_dir().join(format!("axiom_test_icons_swr_nav_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_proj);
+        let _ = std::fs::create_dir_all(temp_proj.join("src/components"));
+        std::fs::write(
+            temp_proj.join("package.json"),
+            r#"{"dependencies":{"next":"14.2.35","react":"18.2.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            temp_proj.join("src/components/Navbar.tsx"),
+            "export default function Navbar() { return <nav />; }\n",
+        )
+        .unwrap();
+
+        let deep_icon_src = r#""use client";
+import HiOutlinePlusCircle from 'react-icons/hi2/HoOutlinePlusCircle';
+export default function Page() { return <HiOutlinePlusCircle />; }
+"#;
+        let res_icon = validate_file_with_project_context(
+            &temp_proj,
+            "src/app/doctors/page.tsx",
+            deep_icon_src,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_icon.is_err(), "Deep react-icons subpath import must be rejected");
+
+        let swr_src = r#""use client";
+import useSWR from 'swr';
+export function useDoctors() { return useSWR('/api/doctors'); }
+"#;
+        let res_swr_missing = validate_file_with_project_context(
+            &temp_proj,
+            "src/hooks/useDoctors.ts",
+            swr_src,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_swr_missing.is_err(), "Uninstalled swr import must be rejected when absent from package.json");
+
+        std::fs::write(
+            temp_proj.join("package.json"),
+            r#"{"dependencies":{"next":"14.2.35","react":"18.2.0","swr":"2.2.5"}}"#,
+        )
+        .unwrap();
+        let res_swr_present = validate_file_with_project_context(
+            &temp_proj,
+            "src/hooks/useDoctors.ts",
+            swr_src,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_swr_present.is_ok(), "swr import must pass when installed in package.json: {:?}", res_swr_present);
+
+        // Even before src/app/layout.tsx exists, Navbar.tsx on disk flags duplicate <Navbar /> in subpages
+        let dup_nav_no_layout = r#""use client";
+import Navbar from '@/components/Navbar';
+export default function DoctorsPage() { return <div><Navbar /><main>Doctors</main></div>; }
+"#;
+        let res_dup = validate_file_with_project_context(
+            &temp_proj,
+            "src/app/doctors/page.tsx",
+            dup_nav_no_layout,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&temp_proj);
+        assert!(res_dup.is_err(), "Duplicate <Navbar /> in subpage must fail even before layout.tsx is generated");
+    }
+
+    #[tokio::test]
+    async fn test_theme_adaptive_rulepack_and_dead_edit_button_validation() {
+        assert!(
+            !UI_ANALYTICS_AND_CHARTS_RULEPACK.contains("#e2e8f0"),
+            "UI_ANALYTICS_AND_CHARTS_RULEPACK must not hardcode #e2e8f0"
+        );
+        assert!(
+            !UI_ANALYTICS_AND_CHARTS_RULEPACK.contains("bg-indigo-50"),
+            "UI_ANALYTICS_AND_CHARTS_RULEPACK must not hardcode bg-indigo-50"
+        );
+
+        let dummy_dir = std::path::Path::new(".");
+        let dead_btn_src = r#""use client";
+import React from 'react';
+export default function AppointmentsTable({ items = [] }: any) {
+  return (
+    <table>
+      <tbody>
+        {items.map((item: any) => (
+          <tr key={item.id}>
+            <td><button className="px-2 py-1">Edit</button></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+"#;
+        let res_dead = validate_file_with_project_context(
+            dummy_dir,
+            "src/components/AppointmentsTable.tsx",
+            dead_btn_src,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_dead.is_err(), "Dead <button>Edit</button> without onClick or <Link> must fail");
+
+        let onclick_btn_src = r#""use client";
+import React from 'react';
+export default function AppointmentsTable({ items = [], onEdit }: any) {
+  return (
+    <table>
+      <tbody>
+        {items.map((item: any) => (
+          <tr key={item.id}>
+            <td><button onClick={() => onEdit(item)} className="px-2 py-1">Edit</button></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+"#;
+        let res_onclick = validate_file_with_project_context(
+            dummy_dir,
+            "src/components/AppointmentsTable.tsx",
+            onclick_btn_src,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_onclick.is_ok(), "Working onClick Edit button must pass: {:?}", res_onclick);
+
+        let link_btn_src = r#""use client";
+import React from 'react';
+import Link from 'next/link';
+export default function AppointmentsTable({ items = [] }: any) {
+  return (
+    <table>
+      <tbody>
+        {items.map((item: any) => (
+          <tr key={item.id}>
+            <td><Link href={`/appointments/${item.id}/edit`}><button className="px-2 py-1">Edit</button></Link></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+"#;
+        let res_link = validate_file_with_project_context(
+            dummy_dir,
+            "src/components/AppointmentsTable.tsx",
+            link_btn_src,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_link.is_ok(), "Link-wrapped Edit button must pass: {:?}", res_link);
+
+        // Rule 5g ("No data available" dashboard/KPI guard) & Rule 5k (undeclared queryFn)
+        let kpi_empty_src = r#""use client";
+import React from 'react';
+export default function KpiOverview({ kpiMetrics }: any) {
+  if (!kpiMetrics) {
+    return <div>No data available</div>;
+  }
+  return <div>{kpiMetrics.totalRevenue}</div>;
+}
+"#;
+        let res_kpi_empty = validate_file_with_project_context(
+            dummy_dir,
+            "src/components/dashboard/KpiOverview.tsx",
+            kpi_empty_src,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_kpi_empty.is_err(), "Dashboard/KPI component returning 'No data available' must fail");
+
+        let undeclared_qf_src = r#""use client";
+import { useQuery } from '@tanstack/react-query';
+export default function RoomsPage() {
+  const rooms = useQuery({ queryKey: ['rooms'], queryFn: getRooms });
+  return <div>{rooms.data?.length}</div>;
+}
+"#;
+        let res_undeclared_qf = validate_file_with_project_context(
+            dummy_dir,
+            "src/app/rooms/page.tsx",
+            undeclared_qf_src,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_undeclared_qf.is_err(), "Undeclared queryFn identifier must fail Rule 5k");
+
+        let unwrapped_chart_src = r#""use client";
+import React from 'react';
+import { LineChart, Line, XAxis, YAxis } from 'recharts';
+export default function ChartPage() {
+  return <LineChart width={600} height={300} data={[{ a: '1', b: 2 }]}><XAxis dataKey="a" /><YAxis /><Line dataKey="b" /></LineChart>;
+}
+"#;
+        let res_unwrapped_chart = validate_file_with_project_context(
+            dummy_dir,
+            "src/app/analytics/page.tsx",
+            unwrapped_chart_src,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(
+            res_unwrapped_chart.is_err(),
+            "Recharts *Chart without ResponsiveContainer must fail Rule 5e"
+        );
+    }
+
+    #[test]
+    fn test_multi_role_dashboard_prompt_injection() {
+        let dir = std::env::temp_dir().join("axiom_orch_role_prompt_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("prisma")).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"communitypulse-resident-portal","description":"Resident portal"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("prisma/schema.prisma"),
+            "enum Role {\n  RESIDENT\n  ADMIN\n  MANAGER\n}\n",
+        )
+        .unwrap();
+        let p = get_expert_system_prompt(
+            "src/app/dashboard/page.tsx",
+            "nextjs",
+            "",
+            "",
+            "",
+            "",
+            &dir,
+        );
+        assert!(p.contains("SCOPED MULTI-ROLE DASHBOARD ARCHITECTURE"));
+        assert!(p.contains("RESIDENT, ADMIN, MANAGER"));
+        assert!(p.contains("ResponsiveContainer"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_rule_5e2_multi_role_dashboard_validation() {
+        let dir = std::env::temp_dir().join("axiom_orch_role_val_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("prisma")).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"communitypulse-resident-portal","description":"Resident portal"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("prisma/schema.prisma"),
+            "enum Role {\n  RESIDENT\n  ADMIN\n  MANAGER\n}\n",
+        )
+        .unwrap();
+
+        let single_role_dash = r#""use client";
+import React from 'react';
+export default function DashboardPage() {
+  return <div><h1>Generic Overview</h1></div>;
+}
+"#;
+        let res_bad = validate_file_with_project_context(
+            &dir,
+            "src/app/dashboard/page.tsx",
+            single_role_dash,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_bad.is_err(), "Single-view dashboard missing role switch must fail 5e2");
+
+        let non_reactive_dash = r#""use client";
+import React from 'react';
+export default function DashboardPage() {
+  const activeRole: string = 'RESIDENT';
+  return <div>{activeRole === 'ADMIN' ? <p>ADMIN</p> : <p>MANAGER</p>}</div>;
+}
+"#;
+        let res_non_reactive = validate_file_with_project_context(
+            &dir,
+            "src/app/dashboard/page.tsx",
+            non_reactive_dash,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_non_reactive.is_err(), "Non-reactive local role variable without useState/useEffect/axiom-role-change must fail 5e2");
+
+        let broken_syntax = r#""use client";
+import React from 'react';
+export default function Broken() {
+  return <KPI title"Broken" />;
+}
+"#;
+        assert!(
+            validate_file_with_abstract_rules("src/app/kpi/page.tsx", broken_syntax, "qwen2.5-coder:7b")
+                .await
+                .is_err(),
+            "Malformed JSX attribute syntax must fail AST syntax guard"
+        );
+
+        let empty_chart = r#""use client";
+import React from 'react';
+import { ResponsiveContainer, BarChart } from 'recharts';
+export default function EmptyChart() {
+  return <ResponsiveContainer width="100%" height={200}><BarChart data={[{ a: 1 }]} /></ResponsiveContainer>;
+}
+"#;
+        assert!(
+            validate_file_with_abstract_rules("src/app/analytics/page.tsx", empty_chart, "qwen2.5-coder:7b")
+                .await
+                .is_err(),
+            "Empty self-closing BarChart without any series must fail Rule 5e"
+        );
+
+        let multi_role_dash = r#""use client";
+import React, { useState, useEffect } from 'react';
+export default function DashboardPage() {
+  const [activeRole, setActiveRole] = useState('RESIDENT');
+  useEffect(() => {
+    const onRole = (e: any) => setActiveRole(e?.detail?.role || 'RESIDENT');
+    window.addEventListener('axiom-role-change', onRole);
+    return () => window.removeEventListener('axiom-role-change', onRole);
+  }, []);
+  return (
+    <div>
+      {activeRole === 'ADMIN' ? <section>Admin Board</section> : activeRole === 'MANAGER' ? <section>Manager Ops</section> : <section>Resident Hub</section>}
+    </div>
+  );
+}
+"#;
+        let res_ok = validate_file_with_project_context(
+            &dir,
+            "src/app/dashboard/page.tsx",
+            multi_role_dash,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        assert!(res_ok.is_ok(), "Multi-role dashboard must pass 5e2: {:?}", res_ok);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_nested_color_contrast_rulepack_is_strictly_scoped_to_ui_styling_files() {
+        let ui_rules = get_scoped_ui_rules("src/app/dashboard/socialFeed/page.tsx");
+        assert!(
+            ui_rules.contains("SCOPED NESTED UI COLOR & SURFACE COMPATIBILITY RULES"),
+            "UI TSX page must receive nested color contrast rulepack"
+        );
+        let hook_rules = get_scoped_ui_rules("src/hooks/useIssues.ts");
+        assert!(
+            !hook_rules.contains("SCOPED NESTED UI COLOR & SURFACE COMPATIBILITY RULES"),
+            "Non-UI hook file must NOT receive nested color contrast rulepack"
+        );
+        let api_rules = get_scoped_ui_rules("src/app/api/issues/route.ts");
+        assert!(
+            !api_rules.contains("SCOPED NESTED UI COLOR & SURFACE COMPATIBILITY RULES"),
+            "Backend API route must NOT receive nested color contrast rulepack"
+        );
+        assert!(is_ui_styling_file("src/app/globals.css"));
+        assert!(!is_ui_styling_file("src/lib/prisma.ts"));
+    }
+
+    #[tokio::test]
+    async fn test_validate_file_rejects_empty_comment_jsx_attribute_expression() {
+        let bad = r#""use client";
+import React from 'react';
+export default function DashboardPage() {
+  return <RechartsBarChart title="KPI" data={/* Fetch and format the data here */} />;
+}
+"#;
+        let res = validate_file_with_abstract_rules("src/app/dashboard/page.tsx", bad, "qwen2.5-coder:7b").await;
+        assert!(res.is_err(), "Empty comment-only JSX attribute expression must fail TS17000 guard");
+        let msg = res.unwrap_err();
+        assert!(msg.contains("TS17000") || msg.contains("comment-only JSX"), "Unexpected error message: {}", msg);
+    }
 }
 
