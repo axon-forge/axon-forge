@@ -12459,6 +12459,11 @@ import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import prisma from "@/lib/prisma";
 
+const nextAuthUrl = process.env.NEXTAUTH_URL || "http://localhost:3000";
+const isLocalIframePreview =
+  process.env.NODE_ENV !== "production" &&
+  (nextAuthUrl.startsWith("http://localhost") || nextAuthUrl.startsWith("http://127.0.0.1"));
+
 const authOptions = {
   providers: [
     CredentialsProvider({
@@ -12503,6 +12508,24 @@ const authOptions = {
       return session;
     },
   },
+  ...(isLocalIframePreview
+    ? {
+        cookies: {
+          sessionToken: {
+            name: "next-auth.session-token",
+            options: { httpOnly: true, sameSite: "none" as const, path: "/", secure: true },
+          },
+          callbackUrl: {
+            name: "next-auth.callback-url",
+            options: { httpOnly: true, sameSite: "none" as const, path: "/", secure: true },
+          },
+          csrfToken: {
+            name: "next-auth.csrf-token",
+            options: { httpOnly: true, sameSite: "none" as const, path: "/", secure: true },
+          },
+        },
+      }
+    : {}),
   pages: {
     signIn: "/login",
   },

@@ -480,6 +480,16 @@ window.electronAPI = {
         throw e;
       }
     },
+    dismissOverlay: async (projectId) => {
+      if (!projectId) return { success: false };
+      try {
+        const res = await invoke('task_dismiss_overlay', { projectId });
+        return { success: Boolean(res) };
+      } catch (e) {
+        console.error('Failed to dismiss task overlay:', e);
+        return { success: false, error: e?.toString?.() || String(e) };
+      }
+    },
     getActiveTaskByProject: async (projectId) => {
       try {
         const checkpoint = await invoke('task_get_project_checkpoint', { projectId });
@@ -534,6 +544,8 @@ window.electronAPI = {
               progress: calcProgress,
               hasWarnings: Boolean(checkpoint.hasWarnings || (Array.isArray(checkpoint.warnings) && checkpoint.warnings.length > 0)),
               warnings: Array.isArray(checkpoint.warnings) ? checkpoint.warnings : [],
+              overlayDismissed: Boolean(checkpoint.overlayDismissed),
+              updatedAt: checkpoint.updatedAt || null,
               checkpoint
             }
           };

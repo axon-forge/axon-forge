@@ -380,6 +380,7 @@ pub fn run() {
             task_resume_generation,
             task_stop_generation,
             task_get_project_checkpoint,
+            task_dismiss_overlay,
             task_resume_project_generation,
             ollama_unload_model,
             get_pending_deep_link,

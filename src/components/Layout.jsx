@@ -30,6 +30,47 @@ import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '../hooks/useAppStore';
 import { useI18n, LanguageSelector } from '../i18n/I18nContext';
 
+const DISMISSED_OVERLAY_STORAGE_KEY = 'axon_dismissed_task_overlays';
+const STOPPED_AUTO_HYDRATE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function readDismissedOverlayMap() {
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_OVERLAY_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function markOverlayDismissedLocally(projectId, updatedAt) {
+  if (!projectId) return;
+  try {
+    const map = readDismissedOverlayMap();
+    map[projectId] = updatedAt || 'dismissed';
+    window.localStorage.setItem(DISMISSED_OVERLAY_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function clearOverlayDismissedLocally(projectId) {
+  if (!projectId) return;
+  try {
+    const map = readDismissedOverlayMap();
+    if (Object.prototype.hasOwnProperty.call(map, projectId)) {
+      delete map[projectId];
+      window.localStorage.setItem(DISMISSED_OVERLAY_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+function isOverlayDismissedLocally(projectId, updatedAt) {
+  if (!projectId) return false;
+  const map = readDismissedOverlayMap();
+  const marker = map[projectId];
+  if (!marker) return false;
+  return marker === 'dismissed' || !updatedAt || marker === updatedAt;
+}
+
 function Sidebar() {
   const location = useLocation();
   const { tokensConfigured } = useAppStore();
@@ -198,6 +239,10 @@ function Layout() {
 
   const dismissTaskEntry = React.useCallback((tk) => {
     if (!tk) return;
+    if (tk.projectId) {
+      markOverlayDismissedLocally(tk.projectId, tk.updatedAt);
+      window.electronAPI?.task?.dismissOverlay?.(tk.projectId)?.catch(() => {});
+    }
     if (isTaskFinished(tk)) {
       const finishedIds = Object.values(taskProgressRef.current)
         .filter(item => item && isTaskFinished(item))
@@ -212,6 +257,7 @@ function Layout() {
       });
       removeTaskProgress(finishedIds);
       setFocusedProjectId(null);
+      loadProjects().catch(() => {});
     } else {
       setDismissedTaskIds(prev => {
         const next = new Set(prev);
@@ -219,25 +265,53 @@ function Layout() {
         return next;
       });
     }
-  }, [isTaskFinished, removeTaskProgress]);
+  }, [isTaskFinished, removeTaskProgress, loadProjects]);
 
-  // Auto-hydrate interrupted/paused/generating task into bottom-right widget on startup
+  // Auto-hydrate genuinely active or recently interrupted task into bottom-right widget on startup
   React.useEffect(() => {
     if (hydratedRef.current || !Array.isArray(projects) || projects.length === 0) return;
     if (Object.keys(taskProgress).length > 0) {
       hydratedRef.current = true;
       return;
     }
-    const candidate = projects.find(
-      p => p.status === 'generating' || p.status === 'paused' || p.status === 'stopped'
-    );
+    const now = Date.now();
+    const statusPriority = { generating: 0, paused: 1, stopped: 2 };
+    const candidates = projects
+      .filter(p => {
+        if (!p || !Object.prototype.hasOwnProperty.call(statusPriority, p.status)) return false;
+        if (p.metadata?.overlayDismissed === true) return false;
+        if (isOverlayDismissedLocally(p.id, p.updatedAt)) return false;
+        if (p.status === 'stopped') {
+          const ts = p.updatedAt ? new Date(p.updatedAt).getTime() : NaN;
+          if (!Number.isFinite(ts) || (now - ts) > STOPPED_AUTO_HYDRATE_MAX_AGE_MS) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const pa = statusPriority[a.status] ?? 99;
+        const pb = statusPriority[b.status] ?? 99;
+        if (pa !== pb) return pa - pb;
+        return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
+      });
+
+    hydratedRef.current = true;
+    const candidate = candidates[0];
     if (candidate) {
-      hydratedRef.current = true;
       window.electronAPI.task
         .getActiveTaskByProject(candidate.id)
         .then(res => {
-          if (res?.success && res.task) {
-            setTaskProgress(res.task.taskId, res.task);
+          if (
+            res?.success &&
+            res.task &&
+            !res.task.overlayDismissed &&
+            !isOverlayDismissedLocally(candidate.id, res.task.updatedAt || candidate.updatedAt)
+          ) {
+            setTaskProgress(res.task.taskId, {
+              ...res.task,
+              projectName: res.task.projectName || candidate.name || ''
+            });
           }
         })
         .catch(() => {});
@@ -249,6 +323,7 @@ function Layout() {
       const projectId = e?.detail?.projectId;
       setIsDropdownOpen(true);
       if (projectId) {
+        clearOverlayDismissedLocally(projectId);
         setFocusedProjectId(projectId);
         setDismissedTaskIds(prev => {
           const next = new Set(prev);
@@ -411,6 +486,7 @@ function Layout() {
     setIsTaskActionLoading(true);
     const prevTaskState = { ...activeTask };
     try {
+      clearOverlayDismissedLocally(activeTask.projectId);
       setTaskProgress(activeTask.taskId, {
         ...activeTask,
         phase: activeTask.offlineWaiting ? 'install-deps' : 'generate-files',
@@ -538,6 +614,7 @@ function Layout() {
                   )}
                 </div>
                 <p className="text-[11px] text-slate-400 truncate font-mono">
+                  {activeTask.projectName ? `${activeTask.projectName} · ` : ''}
                   {activeTask.currentFile
                     ? activeTask.currentFile
                     : activeTask.message || `Task ID: ${String(activeTask.taskId || '').substring(0, 13)}`}
@@ -714,15 +791,35 @@ function Layout() {
                       </button>
                     </>
                   )}
-                  {(isPaused || isStopped) && (
+                  {isPaused && (
                     <button
                       onClick={handleResumeTask}
                       disabled={isTaskActionLoading}
                       className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-lg shadow-indigo-600/20 transition-all"
                     >
                       <Play className="w-3.5 h-3.5" />
-                      {isStopped ? 'Nastavi tamo gde je stao' : (t('common.resume') || 'Resume')}
+                      {t('common.resume') || 'Resume'}
                     </button>
+                  )}
+                  {isStopped && (
+                    <>
+                      <button
+                        onClick={handleResumeTask}
+                        disabled={isTaskActionLoading}
+                        className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-lg shadow-indigo-600/20 transition-all"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Nastavi tamo gde je stao
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDismiss}
+                        disabled={isTaskActionLoading}
+                        className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition-colors"
+                      >
+                        Odbaci
+                      </button>
+                    </>
                   )}
                 </div>
               )}

@@ -1231,6 +1231,8 @@ pub async fn server_start(
 
         // Ensure NextAuth projects have NEXTAUTH_URL & NEXTAUTH_SECRET configured before server boot
         crate::self_healing::ensure_nextauth_env_vars(&proj_dir);
+        // Ensure NextAuth cookies work inside Tauri's cross-origin localhost preview iframe and avoid Router Cache redirect loops
+        crate::self_healing::ensure_nextauth_iframe_preview_cookies(&proj_dir);
 
         // Auto-resolve route collisions between Pages Router and App Router
         if proj_dir.join("src/app/api").exists() && proj_dir.join("src/pages/api").exists() {

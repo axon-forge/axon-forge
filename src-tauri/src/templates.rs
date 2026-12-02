@@ -270,6 +270,11 @@ import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import prisma from "@/lib/prisma";
 
+const nextAuthUrl = process.env.NEXTAUTH_URL || "http://localhost:3000";
+const isLocalIframePreview =
+  process.env.NODE_ENV !== "production" &&
+  (nextAuthUrl.startsWith("http://localhost") || nextAuthUrl.startsWith("http://127.0.0.1"));
+
 export const authOptions: NextAuthOptions = {{
   providers: [
     CredentialsProvider({{
@@ -312,6 +317,24 @@ export const authOptions: NextAuthOptions = {{
       return session;
     }},
   }},
+  ...(isLocalIframePreview
+    ? {{
+        cookies: {{
+          sessionToken: {{
+            name: "next-auth.session-token",
+            options: {{ httpOnly: true, sameSite: "none" as const, path: "/", secure: true }},
+          }},
+          callbackUrl: {{
+            name: "next-auth.callback-url",
+            options: {{ httpOnly: true, sameSite: "none" as const, path: "/", secure: true }},
+          }},
+          csrfToken: {{
+            name: "next-auth.csrf-token",
+            options: {{ httpOnly: true, sameSite: "none" as const, path: "/", secure: true }},
+          }},
+        }},
+      }}
+    : {{}}),
   pages: {{ signIn: "/login" }},
   secret: process.env.NEXTAUTH_SECRET || "axiom-dev-secret-change-in-production",
 }};
@@ -389,11 +412,9 @@ pub fn render_login_page() -> String {
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
 
 export default function LoginPage() {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -409,12 +430,27 @@ export default function LoginPage() {
         password,
         redirect: false,
       });
+      if (result?.url && result.url.includes("csrf=true")) {
+        setError("Session cookie was blocked by browser privacy settings. Please reload or open the preview in a full browser tab.");
+        return;
+      }
       if (result?.error || result?.ok === false) {
         setError("Invalid email or password.");
         return;
       }
-      router.push("/dashboard");
-      router.refresh();
+      const rawCb =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("callbackUrl")
+          : null;
+      const targetUrl =
+        rawCb &&
+        rawCb.startsWith("/") &&
+        !rawCb.startsWith("//") &&
+        !rawCb.startsWith("/login") &&
+        !rawCb.startsWith("/register")
+          ? rawCb
+          : "/dashboard";
+      window.location.assign(targetUrl);
     } catch {
       setError("Unable to sign in right now. Please try again.");
     } finally {
@@ -495,11 +531,9 @@ pub fn render_register_page() -> String {
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
 
 export default function RegisterPage() {
-  const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -531,12 +565,27 @@ export default function RegisterPage() {
         password,
         redirect: false,
       });
-      if (loginRes?.error) {
-        router.push("/login");
+      if (loginRes?.url && loginRes.url.includes("csrf=true")) {
+        setError("Account created, but session cookie was blocked in preview. Please open in browser or sign in again.");
         return;
       }
-      router.push("/dashboard");
-      router.refresh();
+      if (loginRes?.error || loginRes?.ok === false) {
+        window.location.assign("/login");
+        return;
+      }
+      const rawCb =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("callbackUrl")
+          : null;
+      const targetUrl =
+        rawCb &&
+        rawCb.startsWith("/") &&
+        !rawCb.startsWith("//") &&
+        !rawCb.startsWith("/login") &&
+        !rawCb.startsWith("/register")
+          ? rawCb
+          : "/dashboard";
+      window.location.assign(targetUrl);
     } catch {
       setError("Unable to complete registration. Please try again.");
     } finally {
@@ -1813,6 +1862,28 @@ model Session {
         assert!(seed_js.contains("SCHEDULED"), "Enum values from schema must be used");
         assert!(seed_js.contains("findMany({ take: 6 })"), "Seed must be idempotent");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_nextauth_templates_use_iframe_safe_cookies_and_clean_redirects() {
+        let auth_ts = render_auth_options("hashedPassword", true, true);
+        assert!(auth_ts.contains("isLocalIframePreview"));
+        assert!(auth_ts.contains("sameSite: \"none\" as const"));
+        assert!(auth_ts.contains("secure: true"));
+        assert!(auth_ts.contains("name: \"next-auth.session-token\""));
+        assert!(auth_ts.contains("name: \"next-auth.csrf-token\""));
+
+        let login_tsx = render_login_page();
+        assert!(login_tsx.contains("csrf=true"));
+        assert!(login_tsx.contains("callbackUrl"));
+        assert!(login_tsx.contains("window.location.assign(targetUrl)"));
+        assert!(!login_tsx.contains("router.push(\"/dashboard\")"));
+
+        let reg_tsx = render_register_page();
+        assert!(reg_tsx.contains("csrf=true"));
+        assert!(reg_tsx.contains("callbackUrl"));
+        assert!(reg_tsx.contains("window.location.assign(targetUrl)"));
+        assert!(!reg_tsx.contains("router.push(\"/dashboard\")"));
     }
 }
 

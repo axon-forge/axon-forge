@@ -7153,6 +7153,100 @@ pub fn ensure_nextauth_env_vars(proj_dir: &std::path::Path) {
     }
 }
 
+/// Ensures NextAuth dev server cookies work inside Axon Forge's cross-origin WebView2 preview iframe
+/// (`http://tauri.localhost` -> `<iframe src="http://localhost:3000">`) and upgrades legacy
+/// `router.push("/dashboard")` login/register redirects to check `?csrf=true` and respect `callbackUrl`.
+pub fn ensure_nextauth_iframe_preview_cookies(proj_dir: &std::path::Path) {
+    let auth_files = [
+        "src/lib/auth.ts",
+        "src/lib/auth.js",
+        "src/app/api/auth/[...nextauth]/route.ts",
+        "src/app/api/auth/[...nextauth]/route.js",
+        "app/api/auth/[...nextauth]/route.ts",
+        "app/api/auth/[...nextauth]/route.js",
+    ];
+
+    for rel in auth_files {
+        let fp = proj_dir.join(rel);
+        let Ok(raw) = std::fs::read_to_string(&fp) else { continue };
+        if !raw.contains("authOptions")
+            || (!raw.contains("CredentialsProvider") && !raw.contains("NextAuth"))
+            || raw.contains("cookies:")
+            || raw.contains("sameSite: \"none\"")
+            || raw.contains("sameSite: 'none'")
+        {
+            continue;
+        }
+
+        let is_ts = rel.ends_with(".ts") || rel.ends_with(".tsx");
+        let as_const = if is_ts { " as const" } else { "" };
+        let cookies_snippet = format!(
+            "\n  ...(isLocalIframePreview\n    ? {{\n        cookies: {{\n          sessionToken: {{\n            name: \"next-auth.session-token\",\n            options: {{ httpOnly: true, sameSite: \"none\"{ac}, path: \"/\", secure: true }},\n          }},\n          callbackUrl: {{\n            name: \"next-auth.callback-url\",\n            options: {{ httpOnly: true, sameSite: \"none\"{ac}, path: \"/\", secure: true }},\n          }},\n          csrfToken: {{\n            name: \"next-auth.csrf-token\",\n            options: {{ httpOnly: true, sameSite: \"none\"{ac}, path: \"/\", secure: true }},\n          }},\n        }},\n      }}\n    : {{}}),",
+            ac = as_const
+        );
+
+        let mut updated = raw.clone();
+        if !updated.contains("isLocalIframePreview") {
+            let helper = "const nextAuthUrl = process.env.NEXTAUTH_URL || \"http://localhost:3000\";\nconst isLocalIframePreview =\n  process.env.NODE_ENV !== \"production\" &&\n  (nextAuthUrl.startsWith(\"http://localhost\") || nextAuthUrl.startsWith(\"http://127.0.0.1\"));\n\n";
+            if let Some(pos) = updated.find("export const authOptions") {
+                updated.insert_str(pos, helper);
+            } else if let Some(pos) = updated.find("const authOptions") {
+                updated.insert_str(pos, helper);
+            } else {
+                continue;
+            }
+        }
+
+        let inserted = if let Some(pos) = updated.find("\n  pages:") {
+            updated.insert_str(pos, &cookies_snippet);
+            true
+        } else if let Some(pos) = updated.find("\n  secret:") {
+            updated.insert_str(pos, &cookies_snippet);
+            true
+        } else {
+            false
+        };
+
+        if inserted && updated != raw {
+            let _ = std::fs::write(&fp, updated);
+        }
+    }
+
+    let auth_pages = [
+        ("src/app/login/page.tsx", false),
+        ("app/login/page.tsx", false),
+        ("src/app/register/page.tsx", true),
+        ("app/register/page.tsx", true),
+    ];
+
+    for (rel, is_register) in auth_pages {
+        let fp = proj_dir.join(rel);
+        let Ok(raw) = std::fs::read_to_string(&fp) else { continue };
+        if !raw.contains("signIn(\"credentials\"") || raw.contains("csrf=true") {
+            continue;
+        }
+
+        let mut updated = raw.clone();
+        if !is_register {
+            let old_login = "      if (result?.error || result?.ok === false) {\n        setError(\"Invalid email or password.\");\n        return;\n      }\n      router.push(\"/dashboard\");\n      router.refresh();";
+            let new_login = "      if (result?.url && result.url.includes(\"csrf=true\")) {\n        setError(\"Session cookie was blocked by browser privacy settings. Please reload or open the preview in a full browser tab.\");\n        return;\n      }\n      if (result?.error || result?.ok === false) {\n        setError(\"Invalid email or password.\");\n        return;\n      }\n      const rawCb =\n        typeof window !== \"undefined\"\n          ? new URLSearchParams(window.location.search).get(\"callbackUrl\")\n          : null;\n      const targetUrl =\n        rawCb &&\n        rawCb.startsWith(\"/\") &&\n        !rawCb.startsWith(\"//\") &&\n        !rawCb.startsWith(\"/login\") &&\n        !rawCb.startsWith(\"/register\")\n          ? rawCb\n          : \"/dashboard\";\n      window.location.assign(targetUrl);";
+            if updated.contains(old_login) {
+                updated = updated.replace(old_login, new_login);
+            }
+        } else {
+            let old_reg = "      if (loginRes?.error) {\n        router.push(\"/login\");\n        return;\n      }\n      router.push(\"/dashboard\");\n      router.refresh();";
+            let new_reg = "      if (loginRes?.url && loginRes.url.includes(\"csrf=true\")) {\n        setError(\"Account created, but session cookie was blocked in preview. Please open in browser or sign in again.\");\n        return;\n      }\n      if (loginRes?.error || loginRes?.ok === false) {\n        window.location.assign(\"/login\");\n        return;\n      }\n      const rawCb =\n        typeof window !== \"undefined\"\n          ? new URLSearchParams(window.location.search).get(\"callbackUrl\")\n          : null;\n      const targetUrl =\n        rawCb &&\n        rawCb.startsWith(\"/\") &&\n        !rawCb.startsWith(\"//\") &&\n        !rawCb.startsWith(\"/login\") &&\n        !rawCb.startsWith(\"/register\")\n          ? rawCb\n          : \"/dashboard\";\n      window.location.assign(targetUrl);";
+            if updated.contains(old_reg) {
+                updated = updated.replace(old_reg, new_reg);
+            }
+        }
+
+        if updated != raw {
+            let _ = std::fs::write(&fp, updated);
+        }
+    }
+}
+
 pub fn update_env_database_url(proj_dir: &std::path::Path, db_url: &str) {
     let env_paths = [proj_dir.join(".env"), proj_dir.join(".env.local")];
     for env_path in env_paths {
@@ -7825,6 +7919,68 @@ export default function AppointmentsPage() {
             tier2_ai_write_allowed("src/lib/prisma.ts", &expected_with_det, &direct_with_det, &det),
             "May edit deterministic file ONLY when it is a direct compiler/bundler error target"
         );
+    }
+
+    #[test]
+    fn test_ensure_nextauth_iframe_preview_cookies_is_idempotent() {
+        let base = std::env::temp_dir().join(format!("axiom_nextauth_cookie_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("src/lib")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/api/auth/[...nextauth]")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/login")).unwrap();
+        std::fs::create_dir_all(base.join("src/app/register")).unwrap();
+
+        let legacy_route = r#"import NextAuth from "next-auth";
+import CredentialsProvider from "next-auth/providers/credentials";
+
+const authOptions = {
+  providers: [CredentialsProvider({ name: "credentials", credentials: {}, async authorize() { return null; } })],
+  session: { strategy: "jwt" as const },
+  pages: {
+    signIn: "/login",
+  },
+  secret: process.env.NEXTAUTH_SECRET || "dev",
+};
+const handler = NextAuth(authOptions);
+export { handler as GET, handler as POST };
+"#;
+        std::fs::write(base.join("src/app/api/auth/[...nextauth]/route.ts"), legacy_route).unwrap();
+
+        let legacy_login = r#""use client";
+import { signIn } from "next-auth/react";
+export default function LoginPage() {
+  const handleSubmit = async () => {
+    try {
+      const result = await signIn("credentials", { email: "a@b.com", password: "pw", redirect: false });
+      if (result?.error || result?.ok === false) {
+        setError("Invalid email or password.");
+        return;
+      }
+      router.push("/dashboard");
+      router.refresh();
+    } catch {}
+  };
+  return null;
+}
+"#;
+        std::fs::write(base.join("src/app/login/page.tsx"), legacy_login).unwrap();
+
+        ensure_nextauth_iframe_preview_cookies(&base);
+        let upgraded_route = std::fs::read_to_string(base.join("src/app/api/auth/[...nextauth]/route.ts")).unwrap();
+        assert!(upgraded_route.contains("isLocalIframePreview"));
+        assert!(upgraded_route.contains("sameSite: \"none\" as const"));
+        assert!(upgraded_route.contains("next-auth.session-token"));
+
+        let upgraded_login = std::fs::read_to_string(base.join("src/app/login/page.tsx")).unwrap();
+        assert!(upgraded_login.contains("csrf=true"));
+        assert!(upgraded_login.contains("window.location.assign(targetUrl)"));
+        assert!(!upgraded_login.contains("router.push(\"/dashboard\")"));
+
+        // Second pass must be completely idempotent (no duplicate helper or cookies block)
+        ensure_nextauth_iframe_preview_cookies(&base);
+        let second_route = std::fs::read_to_string(base.join("src/app/api/auth/[...nextauth]/route.ts")).unwrap();
+        assert_eq!(upgraded_route, second_route, "Must not double-inject NextAuth iframe cookies");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

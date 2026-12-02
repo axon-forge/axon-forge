@@ -113,6 +113,7 @@ pub fn project_get_all() -> Result<Vec<Value>, String> {
                 } else {
                     cp["status"] = serde_json::json!("stopped");
                     cp["phase"] = serde_json::json!("stopped");
+                    cp["overlayDismissed"] = serde_json::json!(false);
                     cp["updatedAt"] = serde_json::json!(chrono::Utc::now().to_rfc3339());
                     save_generation_checkpoint(&proj_dir, &cp);
                 }
@@ -120,6 +121,13 @@ pub fn project_get_all() -> Result<Vec<Value>, String> {
             if let Some(obj) = proj.as_object_mut() {
                 obj.insert("status".to_string(), serde_json::json!(resolved_status));
                 obj.insert("updatedAt".to_string(), serde_json::json!(chrono::Utc::now().to_rfc3339()));
+                if resolved_status == "stopped" || resolved_status == "paused" {
+                    if let Some(meta_obj) = obj.get_mut("metadata").and_then(|m| m.as_object_mut()) {
+                        meta_obj.insert("overlayDismissed".to_string(), serde_json::json!(false));
+                    } else {
+                        obj.insert("metadata".to_string(), serde_json::json!({ "overlayDismissed": false }));
+                    }
+                }
             }
         }
     }
@@ -573,6 +581,30 @@ pub fn project_update_status(id: String, status: String, metadata: Value) -> Res
                 }
             } else {
                 obj.insert("metadata".to_string(), metadata);
+            }
+        }
+        let _ = fs::write(&file_path, serde_json::to_string_pretty(&projects).unwrap());
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Persists `metadata.overlayDismissed` for a project in `projects.json` without mutating `status` or `updatedAt`.
+pub fn project_set_overlay_dismissed(id: &str, dismissed: bool) -> Result<bool, String> {
+    let file_path = get_projects_file();
+    if !file_path.exists() {
+        return Ok(false);
+    }
+
+    let content = fs::read_to_string(&file_path).unwrap_or_else(|_| "[]".to_string());
+    let mut projects: Vec<Value> = serde_json::from_str(&content).unwrap_or_else(|_| vec![]);
+
+    if let Some(pos) = projects.iter().position(|p| p.get("id").and_then(|i| i.as_str()) == Some(id)) {
+        if let Some(obj) = projects[pos].as_object_mut() {
+            if let Some(existing_meta) = obj.get_mut("metadata").and_then(|m| m.as_object_mut()) {
+                existing_meta.insert("overlayDismissed".to_string(), serde_json::json!(dismissed));
+            } else {
+                obj.insert("metadata".to_string(), serde_json::json!({ "overlayDismissed": dismissed }));
             }
         }
         let _ = fs::write(&file_path, serde_json::to_string_pretty(&projects).unwrap());

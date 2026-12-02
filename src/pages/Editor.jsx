@@ -24,7 +24,7 @@ import {
   File, Folder, FolderOpen, Send, Loader2, Check, X,
   RotateCcw, RotateCw, Sparkles, Code2, AlertCircle, Eye, Monitor,
   FunctionSquare, Search, Info, Terminal, Settings,
-  MousePointer, Crosshair, Play, Smartphone, Copy, Activity
+  MousePointer, Crosshair, Play, Smartphone, Copy, Activity, ExternalLink
 } from 'lucide-react';
 
 // ==================== HELPERS ====================
@@ -2672,13 +2672,27 @@ export default function EditorPage() {
                         <Info className="w-3 h-3 text-slate-400 shrink-0" />
                         <span className="truncate font-mono">{previewUrl}</span>
                       </div>
-                      <button
-                        onClick={handleReloadPreview}
-                        className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded transition-colors"
-                        title="Osveži Preview stranicu"
-                      >
-                        <RotateCw className={`w-3 h-3 ${iframeLoading ? 'animate-spin text-indigo-600' : ''}`} />
-                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          onClick={handleReloadPreview}
+                          className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded transition-colors"
+                          title="Osveži Preview stranicu"
+                        >
+                          <RotateCw className={`w-3 h-3 ${iframeLoading ? 'animate-spin text-indigo-600' : ''}`} />
+                        </button>
+                        <button
+                          onClick={() => {
+                            const target = currentPreviewRoute && currentPreviewRoute.startsWith('/')
+                              ? `${previewUrl.replace(/\/$/, '')}${currentPreviewRoute}`
+                              : previewUrl;
+                            window.electronAPI?.shell?.openExternal?.(target);
+                          }}
+                          className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded transition-colors"
+                          title="Otvori u sistemskom browser-u"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
                     {isMobileExpo && expoGoUrl && (
                       <button

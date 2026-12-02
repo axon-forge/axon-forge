@@ -10628,6 +10628,7 @@ pub async fn task_start_generation(
 
     // Register task control synchronously BEFORE spawning the worker so any immediate status/checkpoint queries see an active worker
     let _ = register_task_control(&task_id, &p_id);
+    let _ = crate::project::project_set_overlay_dismissed(&p_id, false);
 
     if let Some(mut cp) = existing_cp {
         let status = cp.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -10654,6 +10655,7 @@ pub async fn task_start_generation(
             cp["status"] = serde_json::json!("generating");
             cp["phase"] = serde_json::json!(resume_phase);
             cp["offlineWaiting"] = serde_json::json!(false);
+            cp["overlayDismissed"] = serde_json::json!(false);
             if let Some(obj) = cp.as_object_mut() {
                 obj.remove("pausedReason");
             }
@@ -10664,7 +10666,8 @@ pub async fn task_start_generation(
                 "generating".to_string(),
                 serde_json::json!({
                     "offlineWaiting": false,
-                    "pausedReason": serde_json::Value::Null
+                    "pausedReason": serde_json::Value::Null,
+                    "overlayDismissed": false
                 }),
             );
             let _ = window.app_handle().emit("task:progress", serde_json::json!({
@@ -10745,10 +10748,15 @@ pub fn task_resume_generation(task_id: String) -> Result<(), String> {
         if let Some(mut cp) = load_generation_checkpoint(&proj_dir) {
             cp["status"] = serde_json::json!("generating");
             cp["phase"] = serde_json::json!("generate-files");
+            cp["overlayDismissed"] = serde_json::json!(false);
             cp["updatedAt"] = serde_json::json!(chrono::Utc::now().to_rfc3339());
             save_generation_checkpoint(&proj_dir, &cp);
         }
-        let _ = project_update_status(control.project_id.clone(), "generating".to_string(), serde_json::json!({}));
+        let _ = project_update_status(
+            control.project_id.clone(),
+            "generating".to_string(),
+            serde_json::json!({ "overlayDismissed": false }),
+        );
         Ok(())
     } else {
         Err(format!("Active task '{}' not found", task_id))
@@ -10812,14 +10820,30 @@ pub fn task_get_project_checkpoint(project_id: String) -> Result<Option<Value>, 
             // Reconcile stale "generating" checkpoint when no worker thread is running
             cp["status"] = serde_json::json!("stopped");
             cp["phase"] = serde_json::json!("stopped");
+            cp["overlayDismissed"] = serde_json::json!(false);
             cp["updatedAt"] = serde_json::json!(chrono::Utc::now().to_rfc3339());
             save_generation_checkpoint(&proj_dir, &cp);
-            let _ = project_update_status(project_id, "stopped".to_string(), serde_json::json!({}));
+            let _ = project_update_status(
+                project_id,
+                "stopped".to_string(),
+                serde_json::json!({ "overlayDismissed": false }),
+            );
         }
         Ok(Some(cp))
     } else {
         Ok(None)
     }
+}
+
+/// Persists user dismissal of the startup/floating task progress overlay for a project.
+#[tauri::command]
+pub fn task_dismiss_overlay(project_id: String) -> Result<bool, String> {
+    let proj_dir = get_project_path(&project_id);
+    if let Some(mut cp) = load_generation_checkpoint(&proj_dir) {
+        cp["overlayDismissed"] = serde_json::json!(true);
+        save_generation_checkpoint(&proj_dir, &cp);
+    }
+    crate::project::project_set_overlay_dismissed(&project_id, true)
 }
 
 #[tauri::command]
@@ -11982,6 +12006,39 @@ export default function DashboardPage() {
         assert!(res.is_err(), "Empty comment-only JSX attribute expression must fail TS17000 guard");
         let msg = res.unwrap_err();
         assert!(msg.contains("TS17000") || msg.contains("comment-only JSX"), "Unexpected error message: {}", msg);
+    }
+
+    #[test]
+    fn test_generation_checkpoint_overlay_dismissed_toggles_cleanly() {
+        let dir = std::env::temp_dir().join(format!("axiom_test_cp_dismiss_{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let mut cp = serde_json::json!({
+            "taskId": "task-123",
+            "projectId": "proj-123",
+            "status": "stopped",
+            "phase": "stopped",
+            "overlayDismissed": false,
+            "completedFiles": ["src/middleware.ts"],
+            "totalFiles": 1
+        });
+        save_generation_checkpoint(&dir, &cp);
+
+        let loaded1 = load_generation_checkpoint(&dir).expect("checkpoint should load");
+        assert_eq!(loaded1.get("overlayDismissed").and_then(|v| v.as_bool()), Some(false));
+
+        cp["overlayDismissed"] = serde_json::json!(true);
+        save_generation_checkpoint(&dir, &cp);
+        let loaded2 = load_generation_checkpoint(&dir).expect("updated checkpoint should load");
+        assert_eq!(loaded2.get("overlayDismissed").and_then(|v| v.as_bool()), Some(true));
+
+        cp["overlayDismissed"] = serde_json::json!(false);
+        cp["status"] = serde_json::json!("generating");
+        save_generation_checkpoint(&dir, &cp);
+        let loaded3 = load_generation_checkpoint(&dir).expect("resumed checkpoint should load");
+        assert_eq!(loaded3.get("overlayDismissed").and_then(|v| v.as_bool()), Some(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
