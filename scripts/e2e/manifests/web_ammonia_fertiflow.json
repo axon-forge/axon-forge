@@ -1,0 +1,355 @@
+{
+    "manifestId":  "web_ammonia_fertiflow",
+    "platform":  "web",
+    "projectType":  "nextjs",
+    "category":  "saas",
+    "resolvedStack":  "Next.js 14 + TypeScript + Tailwind CSS + Prisma + PostgreSQL + NextAuth + Stripe",
+    "name":  "B2B SaaS â€” Ammonia Production Optimization Platform",
+    "description":  "FertiFlow is a B2B SaaS platform designed to optimize nitrogen fertilizer production through real-time analytics and process automation for ammonia synthesis. It targets chemical manufacturers by reducing production costs and improving efficiency with features like automated production scheduling and predictive maintenance alerts.",
+    "metadata":  {
+                     "name":  "B2B SaaS â€” Ammonia Production Optimization Platform",
+                     "description":  "FertiFlow B2B SaaS platform for optimizing nitrogen fertilizer production through real-time analytics, automated production scheduling, predictive maintenance alerts, Stripe subscriptions, and multi-plant maps."
+                 },
+    "softwareSpecs":  {
+                          "services":  [
+                                           "leaflet",
+                                           "next-intl",
+                                           "cookie-consent"
+                                       ],
+                          "customPackages":  [
+                                                 "stripe",
+                                                 "recharts",
+                                                 "lucide-react"
+                                             ],
+                          "dataViews":  [
+
+                                        ],
+                          "customInstructions":  "B2B SaaS platform FertiFlow for ammonia synthesis and nitrogen fertilizer production optimization: user authentication \u0026 roles, Stripe subscription pricing plans \u0026 customer portal, interactive production optimization dashboard with Recharts analytics, predictive maintenance alerts CRUD, multi-plant Leaflet map, profile settings, and cookie consent."
+                      },
+    "files":  [
+                  {
+                      "description":  "Next.js configuration.",
+                      "language":  "javascript",
+                      "path":  "next.config.js"
+                  },
+                  {
+                      "dependencies":  [
+
+                                       ],
+                      "description":  "Defines project metadata, dependencies, and scripts for building and running the FertiFlow application.",
+                      "internalDependencies":  [
+
+                                               ],
+                      "language":  "json",
+                      "path":  "package.json"
+                  },
+                  {
+                      "description":  "Configuration file for PostCSS.",
+                      "language":  "javascript",
+                      "path":  "postcss.config.js"
+                  },
+                  {
+                      "description":  "Configuration file for Tailwind CSS.",
+                      "language":  "javascript",
+                      "path":  "tailwind.config.js"
+                  },
+                  {
+                      "description":  "TypeScript compiler settings.",
+                      "language":  "json",
+                      "path":  "tsconfig.json"
+                  },
+                  {
+                      "dependencies":  [
+
+                                       ],
+                      "description":  "Defines the database schema for User, Subscription, ProductionProcess, Analytics, and MaintenanceAlert entities.\n\n[SCOPED DOMAIN CONTEXT â€” PRISMA \u0026 DATABASE SCHEMA]:\n1. For `prisma/schema.prisma`: Include NextAuth models (`User` with `id`, `name`, `email`, `emailVerified`, `image`, `role`, `hashedPassword String?`, `createdAt`, `updatedAt`; plus `Account`, `Session`, and `VerificationToken`). `hashedPassword` MUST be optional (`String?`) since magic-link/OAuth users won\u0027t have one.\n2. CRITICAL: Alongside the baseline auth models, define comprehensive custom Prisma models and relations representing all core entities of the User\u0027s Business Idea.\n3. For `src/lib/prisma.ts`: Use the globalThis singleton pattern for `PrismaClient` and export BOTH `export const prisma` and `export default prisma`.",
+                      "internalDependencies":  [
+
+                                               ],
+                      "language":  "prisma",
+                      "path":  "prisma/schema.prisma"
+                  },
+                  {
+                      "dependencies":  [
+                                           "@prisma/client"
+                                       ],
+                      "description":  "Sets up Prisma client for database interactions, ensuring type safety and efficient queries.\n\n[SCOPED DOMAIN CONTEXT â€” PRISMA \u0026 DATABASE SCHEMA]:\n1. For `prisma/schema.prisma`: Include NextAuth models (`User` with `id`, `name`, `email`, `emailVerified`, `image`, `role`, `hashedPassword String?`, `createdAt`, `updatedAt`; plus `Account`, `Session`, and `VerificationToken`). `hashedPassword` MUST be optional (`String?`) since magic-link/OAuth users won\u0027t have one.\n2. CRITICAL: Alongside the baseline auth models, define comprehensive custom Prisma models and relations representing all core entities of the User\u0027s Business Idea.\n3. For `src/lib/prisma.ts`: Use the globalThis singleton pattern for `PrismaClient` and export BOTH `export const prisma` and `export default prisma`.",
+                      "internalDependencies":  [
+                                                   "prisma/schema.prisma"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/lib/prisma.ts"
+                  },
+                  {
+                      "description":  "Shared TypeScript interfaces, types, and enums for the application.",
+                      "language":  "typescript",
+                      "path":  "src/types/index.ts"
+                  },
+                  {
+                      "dependencies":  [
+                                           "next-auth"
+                                       ],
+                      "description":  "Handles user authentication and session management using NextAuth.js for secure access.\n\n[SCOPED DOMAIN CONTEXT â€” NEXTAUTH HYBRID AUTHENTICATION]:\n1. Configure NextAuth.js v4 GET and POST route handlers (`const handler = NextAuth(authOptions); export { handler as GET, handler as POST };`).\n2. Use a hybrid provider configuration based on `process.env.NODE_ENV`:\n   - In development (`process.env.NODE_ENV !== \u0027production\u0027`), dynamically enable `CredentialsProvider` (email + password) verified with `bcryptjs`.\n   - In production (`process.env.NODE_ENV === \u0027production\u0027`), dynamically enable `EmailProvider` (SMTP configured for Resend) ONLY if `process.env.RESEND_API_KEY` or `process.env.EMAIL_SERVER_HOST` is present, falling back gracefully to `CredentialsProvider` so production never crashes if SMTP keys are missing.\n3. Use `strategy: \u0027jwt\u0027` and `process.env.NEXTAUTH_SECRET || \u0027dev-secret-key\u0027`.",
+                      "internalDependencies":  [
+                                                   "src/lib/prisma.ts",
+                                                   "src/i18n/index.ts"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/api/auth/[...nextauth]/route.ts"
+                  },
+                  {
+                      "dependencies":  [
+
+                                       ],
+                      "description":  "Tracks and manages predictive maintenance alerts based on production data and analytics.\n\n[SCOPED DOMAIN CONTEXT â€” NEXT.JS APP ROUTER API HANDLER]:\n1. Export named async HTTP verb functions (`export async function GET`, `POST`, `PUT`, `DELETE`) using `NextResponse.json()`.\n2. Wrap all Prisma database queries in `try / catch` blocks and return realistic domain-specific fallback records in the `catch` block so the app stays interactive even if the database is unmigrated.",
+                      "internalDependencies":  [
+                                                   "src/lib/prisma.ts"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/api/maintenance-alerts/route.ts"
+                  },
+                  {
+                      "dependencies":  [
+
+                                       ],
+                      "description":  "Handles user registration, creating new user accounts and managing initial subscription status.\n\n[SCOPED DOMAIN CONTEXT â€” AUTH UI \u0026 HOOKS]:\n1. Ensure the app is 100% previewable and usable locally without any SMTP server configuration.\n2. Login/Register pages must dynamically render the email/password form locally (using `signIn(\u0027credentials\u0027, ...)`) and support passwordless email login in production based on `process.env.NODE_ENV` or configured NextAuth providers.\n3. If this file is a custom hook (e.g. `useAuth`), you MUST export BOTH a named export (`export { useAuth }`) and a default export (`export default useAuth`) so callers using either import style never fail.\n\n[SCOPED DOMAIN CONTEXT â€” NEXT.JS APP ROUTER API HANDLER]:\n1. Export named async HTTP verb functions (`export async function GET`, `POST`, `PUT`, `DELETE`) using `NextResponse.json()`.\n2. Wrap all Prisma database queries in `try / catch` blocks and return realistic domain-specific fallback records in the `catch` block so the app stays interactive even if the database is unmigrated.",
+                      "implementsFeatures":  [
+                                                 "F04"
+                                             ],
+                      "internalDependencies":  [
+                                                   "src/lib/prisma.ts",
+                                                   "src/app/api/auth/[...nextauth]/route.ts"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/api/register/route.ts"
+                  },
+                  {
+                      "dependencies":  [
+                                           "stripe"
+                                       ],
+                      "description":  "Manages subscription plans, billing cycles, and payment statuses through Stripe integration.\n\n[SCOPED DOMAIN CONTEXT â€” NEXT.JS APP ROUTER API HANDLER]:\n1. Export named async HTTP verb functions (`export async function GET`, `POST`, `PUT`, `DELETE`) using `NextResponse.json()`.\n2. Wrap all Prisma database queries in `try / catch` blocks and return realistic domain-specific fallback records in the `catch` block so the app stays interactive even if the database is unmigrated.",
+                      "internalDependencies":  [
+                                                   "src/lib/prisma.ts"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/api/subscription/route.ts"
+                  },
+                  {
+                      "dependencies":  [
+                                           "stripe"
+                                       ],
+                      "description":  "Handles Stripe webhooks for real-time updates on subscription status and billing events.\n\n[SCOPED DOMAIN CONTEXT â€” NEXT.JS APP ROUTER API HANDLER]:\n1. Export named async HTTP verb functions (`export async function GET`, `POST`, `PUT`, `DELETE`) using `NextResponse.json()`.\n2. Wrap all Prisma database queries in `try / catch` blocks and return realistic domain-specific fallback records in the `catch` block so the app stays interactive even if the database is unmigrated.",
+                      "internalDependencies":  [
+                                                   "src/lib/prisma.ts"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/api/webhooks/route.ts"
+                  },
+                  {
+                      "description":  "Categorized left sidebar + sticky top command bar for a true multi-view app shell.",
+                      "language":  "typescript",
+                      "path":  "src/app/dashboard/layout.tsx",
+                      "semanticRole":  "workspace_shell"
+                  },
+                  {
+                      "description":  "Global CSS file containing Tailwind directives.",
+                      "language":  "css",
+                      "path":  "src/app/globals.css"
+                  },
+                  {
+                      "description":  "Root layout wrapped in SessionProvider.",
+                      "language":  "typescript",
+                      "path":  "src/app/layout.tsx"
+                  },
+                  {
+                      "dependencies":  [
+                                           "vanilla-cookieconsent"
+                                       ],
+                      "description":  "GDPR cookie consent banner component for managing user preferences and compliance.",
+                      "implementsFeatures":  [
+                                                 "F03"
+                                             ],
+                      "internalDependencies":  [
+
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/components/CookieConsent.tsx"
+                  },
+                  {
+                      "description":  "Compact horizontal footer utilizing prefetch-disabled links.",
+                      "language":  "typescript",
+                      "path":  "src/components/Footer.tsx"
+                  },
+                  {
+                      "dependencies":  [
+                                           "leaflet",
+                                           "react-leaflet",
+                                           "@types/leaflet"
+                                       ],
+                      "description":  "Interactive map component using Leaflet for displaying production locations and geofencing.",
+                      "implementsFeatures":  [
+                                                 "F01"
+                                             ],
+                      "internalDependencies":  [
+
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/components/Map.tsx"
+                  },
+                  {
+                      "description":  "Modern responsive Navbar with inline SVG brand lockup and mobile hamburger drawer.",
+                      "language":  "typescript",
+                      "path":  "src/components/Navbar.tsx"
+                  },
+                  {
+                      "dependencies":  [
+
+                                       ],
+                      "description":  "Displays real-time analytics data for monitoring and optimizing production efficiency.\n\n[SCOPED DOMAIN CONTEXT â€” ANALYTICS \u0026 INTERACTIVE DASHBOARD]:\n1. Build rich, interactive domain-specific KPI cards, charts (using `recharts` wrapped in `ResponsiveContainer` inside `\u0027use client\u0027` components), filterable tables, and action workflows tailored to the User\u0027s Idea.\n2. Include realistic initial state / fallback data so all charts and metrics render immediately in local preview.",
+                      "implementsFeatures":  [
+                                                 "F02"
+                                             ],
+                      "internalDependencies":  [
+                                                   "src/app/api/subscription/route.ts"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/analytics/page.tsx",
+                      "uiElements":  [
+                                         "interactive_charts",
+                                         "kpi_metrics"
+                                     ]
+                  },
+                  {
+                      "dependencies":  [
+
+                                       ],
+                      "description":  "Main dashboard displaying real-time analytics, production status, and maintenance alerts.\n\n[SCOPED DOMAIN CONTEXT â€” ANALYTICS \u0026 INTERACTIVE DASHBOARD]:\n1. Build rich, interactive domain-specific KPI cards, charts (using `recharts` wrapped in `ResponsiveContainer` inside `\u0027use client\u0027` components), filterable tables, and action workflows tailored to the User\u0027s Idea.\n2. Include realistic initial state / fallback data so all charts and metrics render immediately in local preview.",
+                      "implementsFeatures":  [
+                                                 "F02"
+                                             ],
+                      "internalDependencies":  [
+                                                   "src/components/Map.tsx",
+                                                   "src/app/api/maintenance-alerts/route.ts",
+                                                   "src/app/api/subscription/route.ts"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/dashboard/page.tsx",
+                      "uiElements":  [
+                                         "kpi_overview",
+                                         "trend_chart",
+                                         "operations_table"
+                                     ]
+                  },
+                  {
+                      "dependencies":  [
+                                           "next-auth/react"
+                                       ],
+                      "description":  "Login page for users to authenticate and access their accounts securely.\n\n[SCOPED DOMAIN CONTEXT â€” AUTH UI \u0026 HOOKS]:\n1. Ensure the app is 100% previewable and usable locally without any SMTP server configuration.\n2. Login/Register pages must dynamically render the email/password form locally (using `signIn(\u0027credentials\u0027, ...)`) and support passwordless email login in production based on `process.env.NODE_ENV` or configured NextAuth providers.\n3. If this file is a custom hook (e.g. `useAuth`), you MUST export BOTH a named export (`export { useAuth }`) and a default export (`export default useAuth`) so callers using either import style never fail.",
+                      "internalDependencies":  [
+                                                   "src/app/api/auth/[...nextauth]/route.ts",
+                                                   "src/components/CookieConsent.tsx"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/login/page.tsx",
+                      "uiElements":  [
+                                         "login_form",
+                                         "password_field",
+                                         "remember_me_checkbox",
+                                         "forgot_password_link"
+                                     ]
+                  },
+                  {
+                      "defaultContent":  "\"use client\";\n\nimport React, { useState } from \u0027react\u0027;\nimport Link from \u0027next/link\u0027;\n\nconst FAQS = [\n  { q: \u0027How quickly can teams deploy FertiFlow?\u0027, a: \u0027Connect your workspace data and launch live monitoring and workflows in minutes.\u0027 },\n  { q: \u0027Does FertiFlow support role-based access and tier controls?\u0027, a: \u0027Yes. Manage permissions, quotas, and active subscriptions directly from Account settings.\u0027 }\n];\n\nexport default function HomePage() {\n  const [openFaq, setOpenFaq] = useState\u003cnumber | null\u003e(0);\n  return (\n    \u003cdiv className=\"min-h-screen bg-slate-50 text-slate-900\" data-axiom-component=\"HomePage\" data-axiom-file=\"src/app/page.tsx\"\u003e\n      \u003csection className=\"max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 grid grid-cols-1 lg:grid-cols-2 gap-12 items-center\"\u003e\n        \u003cdiv className=\"space-y-6\"\u003e\n          \u003cspan className=\"inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200\"\u003eLive Domain Workspace\u003c/span\u003e\n          \u003ch1 className=\"text-4xl sm:text-5xl font-extrabold tracking-tight leading-tight\"\u003eFertiFlow\u003c/h1\u003e\n          \u003cp className=\"text-lg text-slate-600 leading-relaxed\"\u003eFertiFlow is a B2B SaaS platform designed to optimize nitrogen fertilizer production through real-time analytics and process automation for ammonia synthesis. It targets chemical manufacturers by reducing production costs and improving efficiency with features like automated production scheduling and predictive maintenance alerts.\u003c/p\u003e\n          \u003cdiv className=\"flex flex-wrap gap-3\"\u003e\n            \u003cLink href=\"/dashboard\" className=\"inline-flex items-center justify-center bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-6 py-3 rounded-xl shadow-sm transition\"\u003eOpen Dashboard\u003c/Link\u003e\n            \u003cLink href=\"/pricing\" className=\"inline-flex items-center justify-center bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 font-semibold px-6 py-3 rounded-xl transition\"\u003eView Pricing\u003c/Link\u003e\n          \u003c/div\u003e\n        \u003c/div\u003e\n        \u003cdiv className=\"bg-white rounded-2xl border border-slate-200 shadow-lg p-6 space-y-4\"\u003e\n          \u003cdiv className=\"flex items-center justify-between border-b border-slate-100 pb-3\"\u003e\n            \u003cspan className=\"font-semibold\"\u003eOperational Snapshot\u003c/span\u003e\n            \u003cspan className=\"text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full\"\u003e99.9% Active\u003c/span\u003e\n          \u003c/div\u003e\n          \u003cdiv className=\"grid grid-cols-3 gap-4\"\u003e\n            \u003cdiv className=\"p-3 rounded-xl bg-slate-50\"\u003e\u003cp className=\"text-xs text-slate-500\"\u003eReadiness\u003c/p\u003e\u003cp className=\"text-xl font-bold\"\u003e98.4%\u003c/p\u003e\u003c/div\u003e\n            \u003cdiv className=\"p-3 rounded-xl bg-slate-50\"\u003e\u003cp className=\"text-xs text-slate-500\"\u003eResponse\u003c/p\u003e\u003cp className=\"text-xl font-bold\"\u003e24ms\u003c/p\u003e\u003c/div\u003e\n            \u003cdiv className=\"p-3 rounded-xl bg-slate-50\"\u003e\u003cp className=\"text-xs text-slate-500\"\u003eActive Tier\u003c/p\u003e\u003cp className=\"text-xl font-bold\"\u003ePro\u003c/p\u003e\u003c/div\u003e\n          \u003c/div\u003e\n        \u003c/div\u003e\n      \u003c/section\u003e\n      \u003csection className=\"max-w-4xl mx-auto px-4 py-12 space-y-4\"\u003e\n        \u003ch2 className=\"text-2xl font-bold\"\u003eFrequently Asked Questions\u003c/h2\u003e\n        {FAQS.map((item, idx) =\u003e (\n          \u003cdiv key={idx} className=\"bg-white rounded-xl border border-slate-200 p-4\"\u003e\n            \u003cbutton type=\"button\" onClick={() =\u003e setOpenFaq(openFaq === idx ? null : idx)} className=\"w-full text-left font-semibold flex justify-between items-center\"\u003e\n              \u003cspan\u003e{item.q}\u003c/span\u003e\n              \u003cspan\u003e{openFaq === idx ? \u0027âˆ’\u0027 : \u0027+\u0027}\u003c/span\u003e\n            \u003c/button\u003e\n            {openFaq === idx \u0026\u0026 \u003cp className=\"mt-2 text-sm text-slate-600\"\u003e{item.a}\u003c/p\u003e}\n          \u003c/div\u003e\n        ))}\n      \u003c/section\u003e\n    \u003c/div\u003e\n  );\n}",
+                      "description":  "Rich, domain-tailored homepage for \u0027FertiFlow\u0027. Never use redirect(\u0027/dashboard\u0027). Render a complete 2-column Hero (with CTA buttons to /dashboard and /pricing + domain visual preview card), KPI trust bar, How It Works (3-4 domain steps), Core Features showcase, and interactive FAQ accordion. Description: FertiFlow is a B2B SaaS platform designed to optimize nitrogen fertilizer production through real-time analytics and process automation for ammonia synthesis. It targets chemical manufacturers by reducing production costs and improving efficiency with features like automated production scheduling and predictive maintenance alerts..",
+                      "language":  "typescript",
+                      "path":  "src/app/page.tsx",
+                      "role":  "logic"
+                  },
+                  {
+                      "dependencies":  [
+
+                                       ],
+                      "description":  "Pricing page displaying subscription tiers and payment options for users.\n\n[SCOPED DOMAIN CONTEXT â€” STRIPE PAYMENTS \u0026 BILLING]:\n1. Implement Stripe Checkout / Customer Portal integration cleanly.\n2. Always guard Stripe initialization and API calls when `process.env.STRIPE_SECRET_KEY` is missing in local development, returning a simulated checkout/success preview response instead of throwing a fatal runtime error.",
+                      "implementsFeatures":  [
+                                                 "F05"
+                                             ],
+                      "internalDependencies":  [
+                                                   "src/app/api/subscription/route.ts"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/pricing/page.tsx",
+                      "uiElements":  [
+                                         "tier_cards",
+                                         "checkout_button"
+                                     ]
+                  },
+                  {
+                      "dependencies":  [
+
+                                       ],
+                      "description":  "Features for real-time process analytics, automated scheduling, and maintenance alerts.",
+                      "implementsFeatures":  [
+                                                 "F02"
+                                             ],
+                      "internalDependencies":  [
+                                                   "src/app/api/maintenance-alerts/route.ts"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/production-optimization/page.tsx",
+                      "uiElements":  [
+                                         "real_time_analytics",
+                                         "scheduling_form",
+                                         "maintenance_alerts_table"
+                                     ]
+                  },
+                  {
+                      "dependencies":  [
+
+                                       ],
+                      "description":  "Profile management page for users to update account settings and access the Stripe Customer Portal.",
+                      "internalDependencies":  [
+
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/profile/page.tsx",
+                      "uiElements":  [
+                                         "profile_form",
+                                         "payment_method_section",
+                                         "subscription_status"
+                                     ]
+                  },
+                  {
+                      "dependencies":  [
+
+                                       ],
+                      "description":  "Registration page allowing new users to create accounts and select subscription plans.\n\n[SCOPED DOMAIN CONTEXT â€” AUTH UI \u0026 HOOKS]:\n1. Ensure the app is 100% previewable and usable locally without any SMTP server configuration.\n2. Login/Register pages must dynamically render the email/password form locally (using `signIn(\u0027credentials\u0027, ...)`) and support passwordless email login in production based on `process.env.NODE_ENV` or configured NextAuth providers.\n3. If this file is a custom hook (e.g. `useAuth`), you MUST export BOTH a named export (`export { useAuth }`) and a default export (`export default useAuth`) so callers using either import style never fail.",
+                      "internalDependencies":  [
+                                                   "src/app/api/register/route.ts",
+                                                   "src/components/CookieConsent.tsx"
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/app/register/page.tsx",
+                      "uiElements":  [
+                                         "registration_form",
+                                         "terms_and_conditions_checkbox",
+                                         "submit_button"
+                                     ]
+                  },
+                  {
+                      "dependencies":  [
+                                           "next-intl"
+                                       ],
+                      "description":  "Setup for multi-language support using next-intl for localized UI copy and formatting.",
+                      "internalDependencies":  [
+
+                                               ],
+                      "language":  "typescript",
+                      "path":  "src/i18n/index.ts"
+                  },
+                  {
+                      "description":  "Resource-optimized middleware that bypasses static asset queries at the matcher layer.",
+                      "language":  "typescript",
+                      "path":  "src/middleware.ts"
+                  }
+              ]
+}

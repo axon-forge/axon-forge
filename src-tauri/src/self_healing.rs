@@ -5540,6 +5540,10 @@ pub async fn perform_self_healing_loop(
             if !extra_rulepacks.is_empty() {
                 system_prompt.push_str(&extra_rulepacks);
             }
+            let npm_err_rules = crate::policy_registry::build_error_scoped_npm_directives(&diag_summary);
+            if !npm_err_rules.is_empty() {
+                system_prompt.push_str(&npm_err_rules);
+            }
             if is_expo && (diag_summary.contains("TS2339") || diag_summary.contains("TS2304")) {
                 system_prompt.push_str(
                     "\n\nEXPO / REACT NATIVE STYLESHEET RULES:\n\
@@ -6371,6 +6375,10 @@ pub async fn perform_self_healing_loop(
                 system_prompt.push_str(&format!("- {}\n", h));
             }
         }
+        let npm_err_rules = crate::policy_registry::build_error_scoped_npm_directives(&truncated_log);
+        if !npm_err_rules.is_empty() {
+            system_prompt.push_str(&npm_err_rules);
+        }
         for err_file in &files_with_errors {
             if let (Some(path_str), Some(content_str)) = (err_file.get("path").and_then(|p| p.as_str()), err_file.get("content").and_then(|c| c.as_str())) {
                 let rp = get_stack_rulepacks(path_str, content_str, Some(&truncated_log));
@@ -7099,6 +7107,30 @@ pub async fn ensure_local_postgres_running_for_project(
     )))
 }
 
+fn derive_project_dev_nextauth_secret(proj_dir: &std::path::Path) -> String {
+    let raw_name = proj_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("default-project");
+    let slug: String = raw_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .chars()
+        .take(20)
+        .collect();
+    let slug = if slug.is_empty() { "proj".to_string() } else { slug };
+
+    // FNV-1a 64-bit deterministic hash so every project gets its own isolated JWT signing key
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in proj_dir.to_string_lossy().as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("axiom-dev-{}-{:016x}", slug, hash)
+}
+
 pub fn ensure_nextauth_env_vars(proj_dir: &std::path::Path) {
     let has_auth_route = proj_dir.join("src/app/api/auth").exists()
         || proj_dir.join("app/api/auth").exists()
@@ -7110,6 +7142,7 @@ pub fn ensure_nextauth_env_vars(proj_dir: &std::path::Path) {
         return;
     }
 
+    let project_secret = derive_project_dev_nextauth_secret(proj_dir);
     let env_paths = [proj_dir.join(".env"), proj_dir.join(".env.local")];
     for env_path in env_paths {
         let existed = env_path.exists();
@@ -7119,7 +7152,7 @@ pub fn ensure_nextauth_env_vars(proj_dir: &std::path::Path) {
 
         for (key, default_val) in [
             ("NEXTAUTH_URL", "http://localhost:3000"),
-            ("NEXTAUTH_SECRET", "axiom-dev-secret-change-in-production"),
+            ("NEXTAUTH_SECRET", project_secret.as_str()),
         ] {
             let mut found = false;
             for line in lines.iter_mut() {
@@ -7129,7 +7162,9 @@ pub fn ensure_nextauth_env_vars(proj_dir: &std::path::Path) {
                         .trim()
                         .trim_matches('"')
                         .trim_matches('\'');
-                    if cur_val.is_empty() {
+                    let is_legacy_shared_secret =
+                        key == "NEXTAUTH_SECRET" && cur_val == "axiom-dev-secret-change-in-production";
+                    if cur_val.is_empty() || is_legacy_shared_secret {
                         *line = format!("{}=\"{}\"", key, default_val);
                         changed = true;
                     }
@@ -7243,6 +7278,37 @@ pub fn ensure_nextauth_iframe_preview_cookies(proj_dir: &std::path::Path) {
 
         if updated != raw {
             let _ = std::fs::write(&fp, updated);
+        }
+    }
+
+    // Repair inverted LLM-generated middleware that blocks `/` while leaving `/dashboard` unauthenticated
+    for mw_rel in ["src/middleware.ts", "middleware.ts"] {
+        let fp = proj_dir.join(mw_rel);
+        if let Ok(raw) = std::fs::read_to_string(&fp) {
+            if raw.contains("!token && !pathname.startsWith('/dashboard')")
+                || raw.contains("!token && !pathname.startsWith(\"/dashboard\")")
+            {
+                let _ = std::fs::write(&fp, crate::templates::render_middleware_ts(true));
+            }
+        }
+    }
+
+    // Auto-prepend "use client"; on top-level page.tsx if it passes JSX event handlers (e.g. onAccept={() => {}}) without server-only exports
+    if let Ok(evt_re) = regex::Regex::new(r"\bon[A-Z][A-Za-z0-9]*\s*=\s*\{") {
+        for pg_rel in ["src/app/page.tsx", "app/page.tsx"] {
+            let fp = proj_dir.join(pg_rel);
+            if let Ok(raw) = std::fs::read_to_string(&fp) {
+                let has_use_client = raw.contains("\"use client\"") || raw.contains("'use client'");
+                let has_server_only = raw.contains("export const metadata")
+                    || raw.contains("generateMetadata")
+                    || raw.contains("prisma.")
+                    || raw.contains("from \"next/headers\"")
+                    || raw.contains("from 'next/headers'")
+                    || raw.contains("getServerSession");
+                if !has_use_client && !has_server_only && evt_re.is_match(&raw) {
+                    let _ = std::fs::write(&fp, format!("\"use client\";\n\n{}", raw));
+                }
+            }
         }
     }
 }
@@ -7981,6 +8047,54 @@ export default function LoginPage() {
         assert_eq!(upgraded_route, second_route, "Must not double-inject NextAuth iframe cookies");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_unique_nextauth_secret_and_inverted_middleware_and_page_handler_repairs() {
+        let base_a = std::env::temp_dir().join(format!("axiom_proj_a_{}", uuid::Uuid::new_v4()));
+        let base_b = std::env::temp_dir().join(format!("axiom_proj_b_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base_a.join("src/app/api/auth/[...nextauth]")).unwrap();
+        std::fs::create_dir_all(base_b.join("src/app/api/auth/[...nextauth]")).unwrap();
+        std::fs::write(
+            base_a.join(".env"),
+            "DATABASE_URL=\"postgres://localhost/a\"\nNEXTAUTH_SECRET=\"axiom-dev-secret-change-in-production\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base_b.join(".env"),
+            "DATABASE_URL=\"postgres://localhost/b\"\nNEXTAUTH_SECRET=\"axiom-dev-secret-change-in-production\"\n",
+        )
+        .unwrap();
+
+        ensure_nextauth_env_vars(&base_a);
+        ensure_nextauth_env_vars(&base_b);
+        let env_a = std::fs::read_to_string(base_a.join(".env")).unwrap();
+        let env_b = std::fs::read_to_string(base_b.join(".env")).unwrap();
+        assert!(!env_a.contains("axiom-dev-secret-change-in-production"));
+        assert!(!env_b.contains("axiom-dev-secret-change-in-production"));
+        let sec_a = env_a.lines().find(|l| l.starts_with("NEXTAUTH_SECRET=")).unwrap();
+        let sec_b = env_b.lines().find(|l| l.starts_with("NEXTAUTH_SECRET=")).unwrap();
+        assert_ne!(sec_a, sec_b, "Each project must get its own unique NextAuth JWT secret");
+
+        // Inverted middleware & Server Component onAccept repair
+        let inverted_mw = "export async function middleware(request) {\n  if (!token && !pathname.startsWith('/dashboard') && !pathname.startsWith('/admin')) {\n    return NextResponse.redirect(new URL('/login', request.url));\n  }\n}\n";
+        std::fs::write(base_a.join("src/middleware.ts"), inverted_mw).unwrap();
+        std::fs::write(
+            base_a.join("src/app/page.tsx"),
+            "import { CookieConsent } from '@/components/CookieConsent';\nexport default function HomePage() {\n  return <CookieConsent onAccept={() => {}} />;\n}\n",
+        )
+        .unwrap();
+
+        ensure_nextauth_iframe_preview_cookies(&base_a);
+        let fixed_mw = std::fs::read_to_string(base_a.join("src/middleware.ts")).unwrap();
+        assert!(fixed_mw.contains("PROTECTED_PREFIXES"), "Inverted middleware must be replaced cleanly: {}", fixed_mw);
+        assert!(!fixed_mw.contains("!pathname.startsWith('/dashboard')"));
+
+        let fixed_page = std::fs::read_to_string(base_a.join("src/app/page.tsx")).unwrap();
+        assert!(fixed_page.starts_with("\"use client\";"), "page.tsx with onAccept must get use client directive: {}", fixed_page);
+
+        let _ = std::fs::remove_dir_all(&base_a);
+        let _ = std::fs::remove_dir_all(&base_b);
     }
 }
 

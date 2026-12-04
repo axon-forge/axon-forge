@@ -5236,6 +5236,13 @@ fn fix_bogus_middleware_self_rewrites(content: &str) -> String {
 }
 
 pub fn sanitize_middleware_redundancy(content: &str, rel_path: &str) -> String {
+    let rel_low = rel_path.replace('\\', "/").to_ascii_lowercase();
+    if (rel_low.ends_with("middleware.ts") || rel_low.ends_with("middleware.js"))
+        && (content.contains("!token && !pathname.startsWith('/dashboard')")
+            || content.contains("!token && !pathname.startsWith(\"/dashboard\")"))
+    {
+        return crate::templates::render_middleware_ts(true);
+    }
     let stripped = strip_bogus_middleware_locale_rewrite(content, rel_path, None);
     crate::reviewer::sanitize_middleware_principled(&stripped, rel_path)
 }
@@ -12122,8 +12129,21 @@ pub fn post_process_generated_file(
                 || processed.contains("usePathname")
                 || processed.contains("useParams")
                 || processed.contains("useSearchParams");
-                
-            if (has_client_hooks || has_mui_styles) && !processed.contains("\"use client\"") && !processed.contains("'use client'") {
+
+            let has_jsx_event_handler = regex::Regex::new(r"\bon[A-Z][A-Za-z0-9]*\s*=\s*\{")
+                .map(|re| re.is_match(&processed))
+                .unwrap_or(false)
+                && !processed.contains("export const metadata")
+                && !processed.contains("generateMetadata")
+                && !processed.contains("prisma.")
+                && !processed.contains("from \"next/headers\"")
+                && !processed.contains("from 'next/headers'")
+                && !processed.contains("getServerSession");
+
+            if (has_client_hooks || has_mui_styles || has_jsx_event_handler)
+                && !processed.contains("\"use client\"")
+                && !processed.contains("'use client'")
+            {
                 processed = format!("\"use client\";\n\n{}", processed);
             }
 
@@ -19666,6 +19686,18 @@ fn build_industry_workspace_layout_tsx(
     } else {
         ""
     };
+    let has_auth = proj_dir.join("src/app/api/auth").exists()
+        || proj_dir.join("app/api/auth").exists()
+        || proj_dir.join("src/lib/auth.ts").exists()
+        || proj_dir.join("src/lib/auth.js").exists()
+        || proj_dir.join("src/app/login/page.tsx").exists()
+        || proj_dir.join("app/login/page.tsx").exists();
+    let auth_import_line = if has_auth {
+        "import { signOut } from 'next-auth/react';\n"
+    } else {
+        ""
+    };
+    let extra_import_lines = format!("{}{}", tier_import_line, auth_import_line);
     let role_consts_block = if has_multi_roles {
         format!(
             "const WORKSPACE_ROLES = [{}];\nconst ROLE_STORAGE_KEY = '{}';\n",
@@ -19750,6 +19782,26 @@ fn build_industry_workspace_layout_tsx(
     } else {
         String::new()
     };
+
+    let header_signout_btn = if has_auth {
+        format!(
+            "\n            <button\n              type=\"button\"\n              onClick={{() => signOut({{ callbackUrl: '/login' }})}}\n              className=\"px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors {} {}\"\n            >\n              Sign Out\n            </button>",
+            p.border_cls, nav_idle
+        )
+    } else {
+        String::new()
+    };
+    let topbar_right_controls = format!("{}{}", topbar_right_pill, header_signout_btn);
+    let mobile_signout_block = if has_auth {
+        format!(
+            "\n              <div className=\"pt-2 border-t {border}\">\n                <button\n                  type=\"button\"\n                  onClick={{() => signOut({{ callbackUrl: '/login' }})}}\n                  className=\"w-full text-left px-3 py-2.5 rounded-xl text-sm font-medium border transition-colors {border} {idle}\"\n                >\n                  Sign Out\n                </button>\n              </div>",
+            border = p.border_cls,
+            idle = nav_idle
+        )
+    } else {
+        String::new()
+    };
+    let mobile_roles_and_signout = format!("{}{}", mobile_roles_block, mobile_signout_block);
 
     format!(
 r#""use client";
@@ -19932,7 +19984,7 @@ export default function DashboardLayout({{ children }}: {{ children: React.React
 }}
 "#,
         react_import_line,
-        tier_import_line,
+        extra_import_lines,
         ws_json.join(",\n"),
         sys_json.join(",\n"),
         role_consts_block,
@@ -19950,7 +20002,7 @@ export default function DashboardLayout({{ children }}: {{ children: React.React
         sidebar_cls,
         p.border_cls,
         name_jsx,
-        mobile_roles_block,
+        mobile_roles_and_signout,
         topbar_cls,
         p.border_cls,
         p.border_cls,
@@ -19959,7 +20011,7 @@ export default function DashboardLayout({{ children }}: {{ children: React.React
         esc_js_single(&cta_href),
         p.cta_cls,
         esc_tsx(&cta_label),
-        topbar_right_pill,
+        topbar_right_controls,
         main_surface_cls,
         main_role_banner_block
     )
@@ -25015,6 +25067,27 @@ export async function POST(req: NextRequest) {
             "DashboardLayout <main> must apply theme bg-background text-foreground when globals.css defines theme tokens: {}",
             layout_src
         );
+
+        // Also check JSX event handler "use client" guard + DashboardLayout Sign Out when auth exists
+        let mm = serde_json::json!({ "framework": "nextjs" });
+        let page_in = "import { CookieConsent } from '@/components/CookieConsent';\nexport default function HomePage() {\n  return <CookieConsent onAccept={() => {}} />;\n}\n";
+        let page_out = post_process_generated_file("src/app/page.tsx", page_in, &mm, true);
+        assert!(
+            page_out.starts_with("\"use client\";"),
+            "page.tsx passing onAccept handler must automatically get use client: {}",
+            page_out
+        );
+
+        std::fs::create_dir_all(dir.join("src/app/login")).unwrap();
+        std::fs::write(dir.join("src/app/login/page.tsx"), "\"use client\"; export default function L() { return null; }").unwrap();
+        let meta_auth = detect_project_meta_and_profile(&dir);
+        let layout_auth = build_industry_workspace_layout_tsx(&dir, &meta_auth);
+        assert!(
+            layout_auth.contains("signOut({ callbackUrl: '/login' })") && layout_auth.contains("Sign Out"),
+            "DashboardLayout must include Sign Out button when auth routes exist: {}",
+            layout_auth
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

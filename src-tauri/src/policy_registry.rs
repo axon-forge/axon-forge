@@ -65,6 +65,78 @@ pub struct PipelineAgentNode {
     pub rule_ids: Vec<&'static str>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NpmPackageRule {
+    pub id: &'static str,
+    pub package_name: &'static str,
+    pub error_triggers: &'static [&'static str],
+    pub llm_fix_directive: &'static str,
+}
+
+pub const NPM_PACKAGE_ERROR_RULES: &[NpmPackageRule] = &[
+    NpmPackageRule {
+        id: "npm.leaflet-vs-react-leaflet",
+        package_name: "react-leaflet",
+        error_triggers: &["leaflet", "mapcontainer", "tilelayer", "marker", "popup", "usemap"],
+        llm_fix_directive: "React map components (`MapContainer`, `TileLayer`, `Marker`, `Popup`, `GeoJSON`, `useMap`) are exported ONLY from `'react-leaflet'`, NEVER from `'leaflet'` (which only exports imperative JS/types like `L`, `Map`, `LatLngExpression`). Also remember `whenReady` instead of removed `whenCreated` in react-leaflet v4+ and avoid SSR window crashes in Next.js.",
+    },
+    NpmPackageRule {
+        id: "npm.next-intl-hooks",
+        package_name: "next-intl",
+        error_triggers: &["next-intl", "usetranslation"],
+        llm_fix_directive: "`next-intl` exports `useTranslations` (plural, with `s`), `NextIntlClientProvider`, and `useLocale` — NEVER `useTranslation` (singular, which is from react-i18next). If no `NextIntlClientProvider` wraps the root app, avoid `useTranslations` or provide safe fallback strings.",
+    },
+    NpmPackageRule {
+        id: "npm.mui-v4-to-v5",
+        package_name: "@mui/material",
+        error_triggers: &["@material-ui", "createmuitheme"],
+        llm_fix_directive: "Material-UI v4 (`@material-ui/core`, `@material-ui/icons`, `createMuiTheme`) is legacy and missing. Use MUI v5 (`@mui/material`, `@mui/icons-material`, `createTheme`) or native Tailwind HTML elements.",
+    },
+    NpmPackageRule {
+        id: "npm.react-router-to-nextjs",
+        package_name: "next/navigation",
+        error_triggers: &["react-router-dom", "usenavigate", "uselocation"],
+        llm_fix_directive: "In Next.js App Router projects, NEVER import `react-router-dom` (`useNavigate`, `useLocation`, `BrowserRouter`). Use `Link` from `'next/link'` and `useRouter` / `usePathname` / `useParams` from `'next/navigation'`.",
+    },
+    NpmPackageRule {
+        id: "npm.react-icons-subpath",
+        package_name: "react-icons",
+        error_triggers: &["react-icons"],
+        llm_fix_directive: "Import `react-icons` ONLY from a valid subpath pack such as `'react-icons/hi2'`, `'react-icons/fi'`, or `'react-icons/fa'`, NEVER from bare `'react-icons'` or non-existent icon names.",
+    },
+    NpmPackageRule {
+        id: "npm.stripe-modern-sdk",
+        package_name: "stripe",
+        error_triggers: &["stripe", "apiversion"],
+        llm_fix_directive: "Initialize modern Stripe SDK (`^17.5.0`) as `new Stripe(process.env.STRIPE_SECRET_KEY || 'sk_test_preview', { typescript: true })` WITHOUT hardcoded legacy `apiVersion` dates.",
+    },
+    NpmPackageRule {
+        id: "npm.next-auth-v4-providers",
+        package_name: "next-auth",
+        error_triggers: &["next-auth", "credentialsprovider", "authoptions"],
+        llm_fix_directive: "In NextAuth v4, import `CredentialsProvider` from `'next-auth/providers/credentials'` (or default `NextAuth` from `'next-auth'`), and NEVER import `authOptions` directly from `@/app/api/auth/[...nextauth]/route` (put `authOptions` in `@/lib/auth`).",
+    },
+];
+
+/// Returns targeted npm-package fix instructions ONLY for rules explicitly triggered by `error_text`.
+/// Returns an empty string when no npm package error signature matches, saving local LLM context tokens.
+pub fn build_error_scoped_npm_directives(error_text: &str) -> String {
+    let low = error_text.to_ascii_lowercase();
+    let matched: Vec<&NpmPackageRule> = NPM_PACKAGE_ERROR_RULES
+        .iter()
+        .filter(|rule| rule.error_triggers.iter().any(|t| low.contains(t)))
+        .collect();
+    if matched.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n\n--- TARGETED NPM PACKAGE FIX RULES (MATCHED TO THIS ERROR) ---\n");
+    for rule in matched {
+        out.push_str(&format!("- [{} / {}] {}\n", rule.id, rule.package_name, rule.llm_fix_directive));
+    }
+    out
+}
+
 pub const AXIOM_POLICY_REGISTRY: &[PolicyRule] = &[
     PolicyRule {
         id: "manifest.required-auth-routes",
@@ -517,10 +589,39 @@ pub fn build_policy_registry_snapshot_at(katastar_path: &Path) -> Value {
         "totalAgents": agents.len(),
         "agents": agents_json,
         "rules": rules_json,
+        "npmPackageRules": NPM_PACKAGE_ERROR_RULES,
     })
 }
 
 #[tauri::command]
 pub fn get_policy_registry() -> Result<Value, String> {
     Ok(build_policy_registry_snapshot_at(&crate::katastar::get_katastar_path()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_error_scoped_npm_directives_only_injects_matched_rules() {
+        assert_eq!(
+            build_error_scoped_npm_directives("TS2304: Cannot find name 'foo'."),
+            "",
+            "Unrelated error must inject 0 npm package rules into local LLM context"
+        );
+
+        let leaflet_ctx = build_error_scoped_npm_directives(
+            "src/components/Map.tsx:4 TS2305 (Module '\"leaflet\"' has no exported member 'MapContainer'.)",
+        );
+        assert!(leaflet_ctx.contains("npm.leaflet-vs-react-leaflet"));
+        assert!(leaflet_ctx.contains("react-leaflet"));
+        assert!(!leaflet_ctx.contains("npm.next-intl-hooks"));
+        assert!(!leaflet_ctx.contains("npm.stripe-modern-sdk"));
+
+        let intl_ctx = build_error_scoped_npm_directives(
+            "src/app/production-optimization/page.tsx:5 TS2724 ('\"next-intl\"' has no exported member named 'useTranslation'.)",
+        );
+        assert!(intl_ctx.contains("npm.next-intl-hooks"));
+        assert!(!intl_ctx.contains("npm.leaflet-vs-react-leaflet"));
+    }
 }

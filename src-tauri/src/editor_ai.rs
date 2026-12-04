@@ -2160,6 +2160,12 @@ pub async fn editor_ai_edit(
         full_file_retry_system_prompt.push_str(&role_note);
     }
 
+    let npm_err_rules = crate::policy_registry::build_error_scoped_npm_directives(&prompt);
+    if !npm_err_rules.is_empty() {
+        base_system_prompt.push_str(&npm_err_rules);
+        full_file_retry_system_prompt.push_str(&npm_err_rules);
+    }
+
     let path_lower = rel_file_path.to_lowercase();
     let is_nav_or_link = !is_expo_proj
         && (path_lower.contains("navbar")
