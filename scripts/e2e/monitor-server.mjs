@@ -134,6 +134,14 @@ const DASHBOARD_HTML = `<!doctype html>
     .pill.ok { background:rgba(16,185,129,.18); color:#6ee7b7; }
     .pill.err { background:rgba(239,68,68,.2); color:#fca5a5; }
     .pill.warn { background:rgba(245,158,11,.2); color:#fcd34d; }
+    .pill.det { background:rgba(56,189,248,.18); color:#7dd3fc; }
+    .zone-bar { display:flex; height:10px; background:#090d19; border-radius:999px; overflow:hidden; border:1px solid var(--border); margin-top:10px; }
+    .zone-seg { height:100%; transition:width .35s ease; }
+    .z-safe { background:var(--ok); }
+    .z-border { background:var(--warn); }
+    .z-risk { background:var(--err); }
+    .scroll-tbl { max-height:260px; overflow:auto; border:1px solid var(--border); border-radius:10px; margin-top:10px; }
+    .scroll-tbl table { margin-top:0; }
     pre { margin:10px 0 0; background:#070b15; border:1px solid var(--border); border-radius:10px; padding:12px; height:250px; overflow:auto; font-size:12px; line-height:1.45; color:#cbd5e1; white-space:pre-wrap; }
   </style>
 </head>
@@ -217,6 +225,46 @@ const DASHBOARD_HTML = `<!doctype html>
           <tr><td colspan="6" style="color:var(--muted)">Još nema pokrenutih AI Edit testova.</td></tr>
         </tbody>
       </table>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div>
+          <div class="label">LLM Tokeni &amp; Granice Apstrakcije (7B Context-Rot Telemetrija)</div>
+          <div class="sub" id="llmSummarySub">Prati kada 7B model ostaje u sigurnom scope-u vs prelazi u zonu rizika halucinacija (Safe ≤ 2.6k tok. / Borderline ≤ 4.5k / Risk &gt; 4.5k ili retry).</div>
+        </div>
+        <div id="llmPills">
+          <span class="pill">Prompt: 0</span>
+          <span class="pill">Output: 0</span>
+          <span class="pill det">Deterministički: 0</span>
+          <span class="pill ok">1st-Try: 100%</span>
+        </div>
+      </div>
+      <div class="zone-bar" title="Raspodela LLM poziva po zoni (zeleno=Safe, žuto=Borderline, crveno=Hallucination-Risk)">
+        <div id="zoneSafeBar" class="zone-seg z-safe" style="width:100%"></div>
+        <div id="zoneBorderBar" class="zone-seg z-border" style="width:0%"></div>
+        <div id="zoneRiskBar" class="zone-seg z-risk" style="width:0%"></div>
+      </div>
+      <div class="sub" id="llmZoneDist" style="margin-top:6px;">Zona: Safe 0 • Borderline 0 • Hallucination-Risk 0</div>
+      <div class="scroll-tbl">
+        <table>
+          <thead>
+            <tr>
+              <th>Fajl</th>
+              <th>Režim</th>
+              <th>Prompt tok.</th>
+              <th>Output tok.</th>
+              <th>Pokušaji</th>
+              <th>Zona</th>
+              <th>Trajanje</th>
+              <th>Validacija</th>
+            </tr>
+          </thead>
+          <tbody id="llmBody">
+            <tr><td colspan="8" style="color:var(--muted)">Čekanje prvog fajla...</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div class="card">
@@ -337,6 +385,49 @@ const DASHBOARD_HTML = `<!doctype html>
         document.getElementById('pctVal').textContent = pct + '%';
         document.getElementById('progressBar').style.width = pct + '%';
         document.getElementById('msgVal').textContent = st.message || '—';
+
+        const lm = st.llmTelemetry || { totalLlmCalls: 0, deterministicFiles: 0, totalPromptTokens: 0, totalOutputTokens: 0, safeCount: 0, borderlineCount: 0, riskCount: 0, firstTryPassRate: 100, files: [] };
+        const lmTotal = Math.max(1, (lm.safeCount || 0) + (lm.borderlineCount || 0) + (lm.riskCount || 0));
+        const sPct = Math.round(((lm.safeCount || 0) / lmTotal) * 100);
+        const bPct = Math.round(((lm.borderlineCount || 0) / lmTotal) * 100);
+        const rPct = Math.max(0, 100 - sPct - bPct);
+        document.getElementById('zoneSafeBar').style.width = ((lm.safeCount || lm.borderlineCount || lm.riskCount) ? sPct : 100) + '%';
+        document.getElementById('zoneBorderBar').style.width = ((lm.safeCount || lm.borderlineCount || lm.riskCount) ? bPct : 0) + '%';
+        document.getElementById('zoneRiskBar').style.width = ((lm.safeCount || lm.borderlineCount || lm.riskCount) ? rPct : 0) + '%';
+        document.getElementById('llmPills').innerHTML =
+          '<span class="pill">Prompt: ' + (lm.totalPromptTokens || 0).toLocaleString() + ' tok.</span>' +
+          '<span class="pill">Output: ' + (lm.totalOutputTokens || 0).toLocaleString() + ' tok.</span>' +
+          '<span class="pill det">Deterministički (0 LLM): ' + (lm.deterministicFiles || 0) + '</span>' +
+          '<span class="pill ' + ((lm.firstTryPassRate ?? 100) >= 85 ? 'ok' : ((lm.firstTryPassRate ?? 100) >= 65 ? 'warn' : 'err')) + '">1st-Try Pass: ' + (lm.firstTryPassRate ?? 100) + '%</span>';
+        document.getElementById('llmZoneDist').textContent =
+          'Model: ' + (lm.model || '—') + ' • LLM poziva: ' + (lm.totalLlmCalls || 0) + ' • Safe: ' + (lm.safeCount || 0) + ' (' + sPct + '%) • Borderline: ' + (lm.borderlineCount || 0) + ' (' + bPct + '%) • Hallucination-Risk: ' + (lm.riskCount || 0) + ' (' + rPct + '%)';
+
+        const llmBody = document.getElementById('llmBody');
+        const lmFiles = Array.isArray(lm.files) ? lm.files : [];
+        const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        if (!lmFiles.length) {
+          llmBody.innerHTML = '<tr><td colspan="8" style="color:var(--muted)">Čekanje prvog fajla...</td></tr>';
+        } else {
+          llmBody.innerHTML = lmFiles.slice().reverse().map(f => {
+            const zCls = f.zone === 'safe' ? 'ok' : (f.zone === 'borderline' ? 'warn' : (f.zone === 'hallucination-risk' ? 'err' : 'det'));
+            const mCls = f.mode === 'deterministic' ? 'det' : ((f.passes || 1) >= 2 ? 'ok' : '');
+            const modeLbl = f.mode === 'deterministic' ? 'deterministic' : (f.strategy || 'single-pass');
+            const monoNote = (f.monolithicPromptTokensEst && f.monolithicPromptTokensEst > (f.promptTokensEst || 0) + 400)
+              ? ' <span class="sub">(vs ' + f.monolithicPromptTokensEst + ')</span>'
+              : '';
+            const valMsg = f.validationError ? '<span class="err">' + escHtml(f.validationError) + '</span>' : '<span class="ok">OK</span>';
+            return '<tr>' +
+              '<td><code>' + escHtml(f.file) + '</code></td>' +
+              '<td><span class="pill ' + mCls + '">' + escHtml(modeLbl) + '</span></td>' +
+              '<td>' + (f.mode === 'deterministic' ? '0' : (f.promptTokensEst || 0)) + monoNote + '</td>' +
+              '<td>' + (f.mode === 'deterministic' ? '0' : (f.outputTokens || 0)) + '</td>' +
+              '<td>' + (f.mode === 'deterministic' ? '—' : (f.attempt || 1) + '/3') + '</td>' +
+              '<td><span class="pill ' + zCls + '">' + escHtml(f.zone) + '</span></td>' +
+              '<td>' + ((Number(f.durationMs || 0) / 1000).toFixed(1) + 's') + '</td>' +
+              '<td style="max-width:260px;font-size:11px;">' + valMsg + '</td>' +
+              '</tr>';
+          }).join('');
+        }
 
         const tbody = document.getElementById('histBody');
         const hist = st.history || [];

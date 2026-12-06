@@ -1,0 +1,313 @@
+{
+  "manifestId": "desktop_auditx_compliance",
+  "platform": "desktop",
+  "projectType": "electron",
+  "category": "ai",
+  "resolvedStack": "Electron + Next.js 14 + TypeScript + Tailwind CSS + Prisma + SQLite + NextAuth",
+  "name": "Desktop Compliance Software — AI Appliance Compliance Auditor",
+  "description": "AuditX is a desktop compliance software designed to streamline appliance manufacturing audits through AI-driven compliance reports. The platform enables manufacturers to efficiently meet regulatory requirements by automating audit preparation and providing timely updates on regulation changes.",
+  "metadata": {
+    "name": "Desktop Compliance Software — AI Appliance Compliance Auditor",
+    "description": "AuditX is a desktop compliance software designed to streamline appliance manufacturing audits through AI-driven compliance reports. The platform enables manufacturers to efficiently meet regulatory requirements by automating audit preparation and providing timely updates on regulation changes."
+  },
+  "compliance": {
+    "ageGate": {
+      "enabled": false,
+      "minAge": 18,
+      "mode": "confirm",
+      "reason": "Age-restricted platform"
+    },
+    "cookieConsent": true,
+    "registerConsentCheckbox": true,
+    "disclaimers": [],
+    "jurisdiction": "EU",
+    "legalPages": [
+      "privacy",
+      "terms",
+      "cookies"
+    ],
+    "contactEmail": null,
+    "source": "manifest"
+  },
+  "softwareSpecs": {
+    "services": [
+      "prisma"
+    ],
+    "customPackages": [],
+    "dataViews": [],
+    "customInstructions": "AuditX is a desktop compliance software designed to streamline appliance manufacturing audits through AI-driven compliance reports. The platform enables manufacturers to efficiently meet regulatory requirements by automating audit preparation and providing timely updates on regulation changes."
+  },
+  "files": [
+    {
+      "description": "Next.js configuration.",
+      "language": "javascript",
+      "path": "next.config.js"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines project metadata, dependencies, and scripts for building and running the AuditX application.",
+      "internalDependencies": [],
+      "language": "json",
+      "path": "package.json"
+    },
+    {
+      "description": "Configuration file for PostCSS.",
+      "language": "javascript",
+      "path": "postcss.config.js"
+    },
+    {
+      "description": "Configuration file for Tailwind CSS.",
+      "language": "javascript",
+      "path": "tailwind.config.js"
+    },
+    {
+      "description": "TypeScript compiler settings for Electron + Next.js.",
+      "language": "json",
+      "path": "tsconfig.json"
+    },
+    {
+      "description": "Prisma schema defining the data models for the application.",
+      "language": "prisma",
+      "path": "prisma/schema.prisma"
+    },
+    {
+      "description": "PrismaClient singleton generator.",
+      "language": "typescript",
+      "path": "src/lib/prisma.ts"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines the Audit entity, storing information about individual audits, compliance checks, and findings.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/models/Audit.ts"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines the ComplianceReport entity, storing generated reports and analysis results based on audits.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/models/ComplianceReport.ts"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines the Notification entity, managing alerts related to regulation updates and compliance deadlines.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/models/Notification.ts"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines the Regulation entity, holding data on various regulations and compliance requirements.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/models/Regulation.ts"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines the User entity, containing user profiles, roles, and authentication details.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/models/User.ts"
+    },
+    {
+      "description": "Shared TypeScript types and enums used across the application.",
+      "language": "typescript",
+      "path": "src/types/index.ts"
+    },
+    {
+      "description": "Main process file for Electron app.",
+      "language": "javascript",
+      "path": "main.js"
+    },
+    {
+      "description": "Preload script exposing secure APIs to renderer process.",
+      "language": "javascript",
+      "path": "preload.js"
+    },
+    {
+      "dependencies": [
+        "sqlite3"
+      ],
+      "description": "Handles SQLite database connections and queries for storing and retrieving application data.",
+      "internalDependencies": [],
+      "language": "javascript",
+      "path": "src/database/index.js"
+    },
+    {
+      "dependencies": [
+        "electron"
+      ],
+      "description": "Main entry point for the Electron application, initializing the app and creating the main window.",
+      "internalDependencies": [],
+      "language": "javascript",
+      "path": "src/main/index.js"
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Handles user login, registration, and role management, ensuring secure access to the application.",
+      "implementsFeatures": [
+        "F02"
+      ],
+      "internalDependencies": [
+        "src/shared/models/User.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/UserAuthentication.tsx"
+    },
+    {
+      "description": "NextAuth App Router route handler.",
+      "language": "typescript",
+      "path": "src/app/api/auth/[...nextauth]/route.ts"
+    },
+    {
+      "description": "Handles new user registration (creating user record using bcryptjs).",
+      "implementsFeatures": [
+        "F02"
+      ],
+      "language": "typescript",
+      "path": "src/app/api/register/route.ts"
+    },
+    {
+      "description": "Categorized left sidebar + sticky top command bar for a true multi-view app shell.",
+      "language": "typescript",
+      "path": "src/app/dashboard/layout.tsx"
+    },
+    {
+      "description": "Global CSS file containing Tailwind directives.",
+      "language": "css",
+      "path": "src/app/globals.css"
+    },
+    {
+      "description": "Root layout for Electron Next.js renderer.",
+      "language": "typescript",
+      "path": "src/app/layout.tsx"
+    },
+    {
+      "dependencies": [],
+      "description": "Global styles for the AuditX application, ensuring a consistent look and feel across all components.",
+      "internalDependencies": [],
+      "language": "css",
+      "path": "src/styles/global.css"
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Provides features for creating, managing, and reviewing audits, including a dashboard for tracking progress.",
+      "internalDependencies": [
+        "src/shared/models/Audit.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/AuditManagement.tsx",
+      "uiElements": [
+        "audit_form",
+        "audit_table",
+        "progress_bar"
+      ]
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Displays an overview of audit statuses, compliance metrics, and recent notifications for quick insights.",
+      "internalDependencies": [
+        "src/shared/models/Audit.ts",
+        "src/shared/models/Notification.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/Dashboard.tsx",
+      "uiElements": [
+        "status_badges",
+        "metrics_charts",
+        "notification_list"
+      ]
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Delivers real-time alerts and updates on regulatory changes, ensuring users are informed about compliance requirements.",
+      "internalDependencies": [
+        "src/shared/models/Regulation.ts",
+        "src/shared/models/Notification.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/RegulationUpdates.tsx",
+      "uiElements": [
+        "update_alerts",
+        "change_log_table"
+      ]
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Facilitates automated generation of compliance reports based on audit data, with options for customization and export.",
+      "internalDependencies": [
+        "src/shared/models/ComplianceReport.ts",
+        "src/shared/models/Audit.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/ReportGeneration.tsx",
+      "uiElements": [
+        "report_form",
+        "preview_button",
+        "export_options"
+      ]
+    },
+    {
+      "description": "Tailored to this domain's real user settings, including profile management and preferences.",
+      "language": "typescript",
+      "path": "src/app/account/page.tsx"
+    },
+    {
+      "defaultContent": "\"use client\";\n\nimport React, { useState } from 'react';\nimport Link from 'next/link';\nimport { signIn } from 'next-auth/react';\nimport { useRouter } from 'next/navigation';\n\nexport default function LoginPage() {\n  const router = useRouter();\n  const [email, setEmail] = useState('');\n  const [password, setPassword] = useState('');\n  const [error, setError] = useState('');\n  const [loading, setLoading] = useState(false);\n\n  const handleSubmit = async (e: React.FormEvent) => {\n    e.preventDefault();\n    setLoading(true);\n    setError('');\n    try {\n      const res = await signIn('credentials', {\n        email,\n        password,\n        redirect: false,\n      });\n      if (res?.error) {\n        setError('Invalid email or password.');\n      } else {\n        router.push('/dashboard');\n        router.refresh();\n      }\n    } catch {\n      setError('Unable to sign in right now.');\n    } finally {\n      setLoading(false);\n    }\n  };\n\n  return (\n    <div className=\"min-h-[80vh] flex items-center justify-center px-4 py-12 bg-slate-50\">\n      <div className=\"max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-lg p-8\">\n        <div className=\"text-center mb-6\">\n          <h1 className=\"text-2xl font-bold text-slate-900\">Sign in to AuditX</h1>\n          <p className=\"text-sm text-slate-500 mt-1\">Enter your credentials to access your dashboard</p>\n        </div>\n        {error && (\n          <div className=\"mb-4 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-sm text-rose-700\">\n            {error}\n          </div>\n        )}\n        <form onSubmit={handleSubmit} className=\"space-y-4\">\n          <div>\n            <label className=\"block text-sm font-medium text-slate-700 mb-1\">Email</label>\n            <input\n              type=\"email\"\n              required\n              value={email}\n              onChange={(e) => setEmail(e.target.value)}\n              placeholder=\"you@example.com\"\n              className=\"w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500\"\n            />\n          </div>\n          <div>\n            <label className=\"block text-sm font-medium text-slate-700 mb-1\">Password</label>\n            <input\n              type=\"password\"\n              required\n              value={password}\n              onChange={(e) => setPassword(e.target.value)}\n              placeholder=\"••••••••\"\n              className=\"w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500\"\n            />\n          </div>\n          <button\n            type=\"submit\"\n            disabled={loading}\n            className=\"w-full rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-semibold py-2.5 text-sm transition-colors\"\n          >\n            {loading ? 'Signing in...' : 'Sign In'}\n          </button>\n        </form>\n        <p className=\"mt-6 text-center text-sm text-slate-600\">\n          Don&apos;t have an account?{' '}\n          <Link href=\"/register\" className=\"text-indigo-600 hover:underline font-medium\">\n            Create an account\n          </Link>\n        </p>\n      </div>\n    </div>\n  );\n}\n",
+      "description": "Login page for 'AuditX' using NextAuth CredentialsProvider (`signIn('credentials', { redirect: false })`) with link to /register and /dashboard.",
+      "language": "typescript",
+      "path": "src/app/login/page.tsx",
+      "role": "ui"
+    },
+    {
+      "defaultContent": "\"use client\";\n\nimport React from 'react';\nimport App from '@/renderer/App';\n\nexport default function HomePage() {\n  return <App />;\n}\n",
+      "description": "Root Next.js entry page mounting the Electron Desktop Renderer (<App /> from '@/renderer/App').",
+      "language": "typescript",
+      "path": "src/app/page.tsx",
+      "role": "logic"
+    },
+    {
+      "defaultContent": "\"use client\";\n\nimport React, { useState } from 'react';\nimport Link from 'next/link';\nimport { signIn } from 'next-auth/react';\nimport { useRouter } from 'next/navigation';\n\nexport default function RegisterPage() {\n  const router = useRouter();\n  const [name, setName] = useState('');\n  const [email, setEmail] = useState('');\n  const [password, setPassword] = useState('');\n  const [error, setError] = useState('');\n  const [loading, setLoading] = useState(false);\n\n  const handleSubmit = async (e: React.FormEvent) => {\n    e.preventDefault();\n    setLoading(true);\n    setError('');\n    try {\n      const res = await fetch('/api/register', {\n        method: 'POST',\n        headers: { 'Content-Type': 'application/json' },\n        body: JSON.stringify({ name, email, password }),\n      });\n      const data = await res.json().catch(() => ({}));\n      if (!res.ok) {\n        setError(data?.error || data?.message || 'Registration failed.');\n        setLoading(false);\n        return;\n      }\n      await signIn('credentials', { email, password, redirect: false });\n      router.push('/dashboard');\n      router.refresh();\n    } catch {\n      setError('Unable to create account right now.');\n    } finally {\n      setLoading(false);\n    }\n  };\n\n  return (\n    <div className=\"min-h-[80vh] flex items-center justify-center px-4 py-12 bg-slate-50\">\n      <div className=\"max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-lg p-8\">\n        <div className=\"text-center mb-6\">\n          <h1 className=\"text-2xl font-bold text-slate-900\">Create your AuditX account</h1>\n          <p className=\"text-sm text-slate-500 mt-1\">Get started in seconds</p>\n        </div>\n        {error && (\n          <div className=\"mb-4 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-sm text-rose-700\">\n            {error}\n          </div>\n        )}\n        <form onSubmit={handleSubmit} className=\"space-y-4\">\n          <div>\n            <label className=\"block text-sm font-medium text-slate-700 mb-1\">Full Name</label>\n            <input\n              type=\"text\"\n              required\n              value={name}\n              onChange={(e) => setName(e.target.value)}\n              placeholder=\"Alex Mercer\"\n              className=\"w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500\"\n            />\n          </div>\n          <div>\n            <label className=\"block text-sm font-medium text-slate-700 mb-1\">Email</label>\n            <input\n              type=\"email\"\n              required\n              value={email}\n              onChange={(e) => setEmail(e.target.value)}\n              placeholder=\"you@example.com\"\n              className=\"w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500\"\n            />\n          </div>\n          <div>\n            <label className=\"block text-sm font-medium text-slate-700 mb-1\">Password</label>\n            <input\n              type=\"password\"\n              required\n              minLength={6}\n              value={password}\n              onChange={(e) => setPassword(e.target.value)}\n              placeholder=\"At least 6 characters\"\n              className=\"w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500\"\n            />\n          </div>\n          <button\n            type=\"submit\"\n            disabled={loading}\n            className=\"w-full rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-semibold py-2.5 text-sm transition-colors\"\n          >\n            {loading ? 'Creating account...' : 'Create Account'}\n          </button>\n        </form>\n        <p className=\"mt-6 text-center text-sm text-slate-600\">\n          Already have an account?{' '}\n          <Link href=\"/login\" className=\"text-indigo-600 hover:underline font-medium\">\n            Sign in\n          </Link>\n        </p>\n      </div>\n    </div>\n  );\n}\n",
+      "description": "Registration page for 'AuditX' calling POST /api/register and NextAuth signIn with link to /login.",
+      "language": "typescript",
+      "path": "src/app/register/page.tsx",
+      "role": "ui"
+    },
+    {
+      "dependencies": [
+        "react",
+        "react-router-dom"
+      ],
+      "description": "Root component of the React application, managing routing and global state for the AuditX platform.",
+      "implementsFeatures": [
+        "F01",
+        "F02"
+      ],
+      "internalDependencies": [
+        "src/renderer/components/UserAuthentication.tsx",
+        "src/renderer/components/Dashboard.tsx",
+        "src/renderer/components/AuditManagement.tsx",
+        "src/renderer/components/RegulationUpdates.tsx",
+        "src/renderer/components/ReportGeneration.tsx"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/App.tsx"
+    }
+  ]
+}

@@ -1233,6 +1233,10 @@ pub async fn server_start(
         crate::self_healing::ensure_nextauth_env_vars(&proj_dir);
         // Ensure NextAuth cookies work inside Tauri's cross-origin localhost preview iframe and avoid Router Cache redirect loops
         crate::self_healing::ensure_nextauth_iframe_preview_cookies(&proj_dir);
+        // Ensure RootLayout mounts <Navbar /> & <Footer /> when present and App Router pages don't crash on undeclared JSX tags
+        crate::sanitizer::ensure_root_layout_mounts_navbar_footer(&proj_dir);
+        crate::sanitizer::reconcile_undeclared_jsx_components_in_project(&proj_dir);
+        crate::sanitizer::reconcile_type_only_enum_value_access_in_project(&proj_dir);
 
         // Auto-resolve route collisions between Pages Router and App Router
         if proj_dir.join("src/app/api").exists() && proj_dir.join("src/pages/api").exists() {

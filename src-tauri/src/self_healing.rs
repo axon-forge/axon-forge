@@ -696,11 +696,14 @@ pub async fn repair_broken_imports(proj_dir: &std::path::Path, model: &str) {
             };
 
             let system_prompt = "You are a Senior Next.js/React Developer. Respond with ONLY the raw, complete file content. Do not include markdown code block formatting (like ```tsx), explanations, introduction, or outro. Respond with clean source code only.";
-            let user_prompt = format!(
+            let base_user_prompt = format!(
                 "The project is missing an imported module/file.\n\
                  Missing File path to generate: {}\n\
                  All caller import statements referencing this module:\n\
                  {}\n{}{}\n\
+                 CRITICAL BOUNDARY RULES:\n\
+                 - NEVER import anything from Next.js App Router route files (`@/app/**/page`, `@/app/**/layout`, `@/app/api/**`, or relative `../app/**/page`). Import shared domain types/enums from `@/types` or declare local TypeScript interfaces.\n\
+                 - Never import `@/lib/prisma` or runtime values from `@prisma/client` inside Client Components.\n\n\
                  Caller file contents:\n\
                  {}\
                  Generate the complete implementation for `{}` so that it exports EVERY symbol, type, prop, and compound subcomponent expected by ALL callers above and compiles cleanly with zero TypeScript errors.",
@@ -712,60 +715,83 @@ pub async fn repair_broken_imports(proj_dir: &std::path::Path, model: &str) {
                 relative_target_norm
             );
 
-            let ollama_req = serde_json::json!({
-                "model": model,
-                "messages": [
-                    { "role": "system", "content": system_prompt },
-                    { "role": "user", "content": user_prompt }
-                ],
-                "stream": false,
-                "options": build_ollama_options(model, 0.1, Some(4096))
-            });
+            let mut retry_feedback: Option<String> = None;
+            let mut created_ok = false;
+            for attempt_idx in 1..=2usize {
+                let user_prompt = if let Some(ref fb) = retry_feedback {
+                    format!(
+                        "{}\n\nPREVIOUS ATTEMPT FAILED VALIDATION — FIX THIS EXACT ERROR AND RETURN THE COMPLETE CORRECTED FILE:\n{}",
+                        base_user_prompt, fb
+                    )
+                } else {
+                    base_user_prompt.clone()
+                };
 
-            if let Ok(resp) = client.post("http://127.0.0.1:11434/api/chat")
-                .json(&ollama_req)
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(resp_json) = resp.json::<serde_json::Value>().await {
-                        if let Some(ai_msg) = resp_json.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_str()) {
-                            let clean_content = extract_code_content(ai_msg);
-                            let import_mm = if crate::templates_expo::is_expo_project_dir(proj_dir) {
-                                serde_json::json!({ "framework": "expo" })
-                            } else {
-                                serde_json::json!({})
-                            };
-                            let processed = post_process_generated_file(&relative_target_norm, &clean_content, &import_mm, has_tailwind);
+                let ollama_req = serde_json::json!({
+                    "model": model,
+                    "messages": [
+                        { "role": "system", "content": system_prompt },
+                        { "role": "user", "content": user_prompt }
+                    ],
+                    "stream": false,
+                    "options": build_ollama_options(model, 0.1, Some(4096))
+                });
 
-                            if !crate::healer::looks_like_code_payload(&processed) {
-                                debug_log_to_file(format!(
-                                    "[Import Fixer] Rejected non-code payload for missing module '{}'",
-                                    relative_target_norm
-                                ));
-                                continue;
-                            }
-                            if let Err(val_err) = crate::orchestrator::validate_file_with_abstract_rules(&relative_target_norm, &processed, model).await {
-                                debug_log_to_file(format!(
-                                    "[Import Fixer] Rejected invalid generated module '{}': {}",
-                                    relative_target_norm, val_err
-                                ));
-                                continue;
-                            }
+                if let Ok(resp) = client.post("http://127.0.0.1:11434/api/chat")
+                    .json(&ollama_req)
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(resp_json) = resp.json::<serde_json::Value>().await {
+                            if let Some(ai_msg) = resp_json.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_str()) {
+                                let clean_content = extract_code_content(ai_msg);
+                                let import_mm = if crate::templates_expo::is_expo_project_dir(proj_dir) {
+                                    serde_json::json!({ "framework": "expo" })
+                                } else {
+                                    serde_json::json!({})
+                                };
+                                let processed = post_process_generated_file(&relative_target_norm, &clean_content, &import_mm, has_tailwind);
 
-                            if let Some(parent) = item.target_path.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
+                                if !crate::healer::looks_like_code_payload(&processed) {
+                                    debug_log_to_file(format!(
+                                        "[Import Fixer] Attempt {}/2 rejected non-code payload for missing module '{}'",
+                                        attempt_idx, relative_target_norm
+                                    ));
+                                    retry_feedback = Some("Output was not valid TypeScript/TSX source code. Return ONLY raw source code with no prose or markdown fences.".to_string());
+                                    continue;
+                                }
+                                if let Err(val_err) = crate::orchestrator::validate_file_with_abstract_rules(&relative_target_norm, &processed, model).await {
+                                    debug_log_to_file(format!(
+                                        "[Import Fixer] Attempt {}/2 rejected invalid generated module '{}': {}",
+                                        attempt_idx, relative_target_norm, val_err
+                                    ));
+                                    retry_feedback = Some(val_err);
+                                    continue;
+                                }
 
-                            if std::fs::write(&item.target_path, &processed).is_ok() {
-                                debug_log_to_file(format!(
-                                    "[Import Fixer] Successfully created missing module: {}",
-                                    relative_target_norm
-                                ));
+                                if let Some(parent) = item.target_path.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+
+                                if std::fs::write(&item.target_path, &processed).is_ok() {
+                                    debug_log_to_file(format!(
+                                        "[Import Fixer] Successfully created missing module: {} (attempt {})",
+                                        relative_target_norm, attempt_idx
+                                    ));
+                                    created_ok = true;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
+            }
+            if !created_ok {
+                debug_log_to_file(format!(
+                    "[Import Fixer] Exhausted retries for missing module '{}'",
+                    relative_target_norm
+                ));
             }
         }
 
@@ -1387,6 +1413,13 @@ pub fn run_hygiene_pass_on_project(proj_dir: &std::path::Path) {
                             {
                                 next = crate::sanitizer::ensure_undeclared_toggle_states(&next);
                             }
+                            if (rel_lower.ends_with(".tsx") || rel_lower.ends_with(".jsx"))
+                                && !rel_lower.contains("/api/")
+                                && !rel_lower.contains("/hooks/")
+                                && !rel_lower.starts_with("hooks/")
+                            {
+                                next = crate::sanitizer::ensure_undeclared_react_states(&next);
+                            }
                             next = crate::sanitizer::sanitize_truncated_import_repetition_loop(&next);
                             next = crate::sanitizer::ensure_hook_type_exports(&next, &rel);
                             next = crate::sanitizer::ensure_common_formatting_helpers(&next, &rel);
@@ -1480,6 +1513,7 @@ pub fn run_hygiene_pass_on_project(proj_dir: &std::path::Path) {
     let _ = crate::ast_engine::reconcile_hook_contracts_in_project(proj_dir);
     let _ = crate::ast_engine::reconcile_model_and_type_contracts_in_project(proj_dir);
     let _ = crate::ast_engine::deduplicate_local_domain_interfaces_against_types_in_project(proj_dir);
+    crate::sanitizer::reconcile_type_only_enum_value_access_in_project(proj_dir);
     crate::sanitizer::reconcile_hook_error_returns_in_project(proj_dir);
     crate::sanitizer::ensure_ui_primitives_reconciled(proj_dir);
     crate::sanitizer::ensure_directory_barrel_files(proj_dir);
@@ -4705,11 +4739,63 @@ async fn regenerate_broken_file_from_scratch(
         || orig_content.contains("prisma")
         || orig_content.contains("@prisma/client");
     let prisma_ctx = if needs_prisma {
-        extract_prisma_schema_summary_for_healing(proj_dir)
+        let raw_prisma = extract_prisma_schema_summary_for_healing(proj_dir);
+        raw_prisma.chars().take(2400).collect::<String>()
     } else {
         String::new()
     };
-    let contracts_ctx = crate::orchestrator::format_axiom_contracts_prompt(proj_dir, path_str);
+    let contracts_ctx: String = crate::orchestrator::format_axiom_contracts_prompt(proj_dir, path_str)
+        .chars()
+        .take(2200)
+        .collect();
+
+    // Scoped 2-Pass Regeneration for UI .tsx/.jsx files:
+    // Pass 1 plans a clean, error-free <140-line skeleton (~1.1k tokens) so Pass 2 never repeats context-rot loops.
+    let is_ui_tsx = norm_target.ends_with(".tsx") || norm_target.ends_with(".jsx");
+    let regen_blueprint = if is_ui_tsx {
+        let bp_req = serde_json::json!({
+            "model": model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are a Frontend Repair Architect. Output a concise plain-text blueprint (<= 18 lines) for rebuilding a broken React TSX file cleanly (<140 lines) while strictly eliminating the reported TypeScript/JSX error. NO code."
+                },
+                {
+                    "role": "user",
+                    "content": format!(
+                        "File: `{}`\nSpec: {}\nRequired Exports: {}\nError to Eliminate: {}\nPlan clean balanced JSX sections, exact imports (never @prisma/client in client UI; use plain strings for union statuses), and interactive state.",
+                        path_str,
+                        spec_desc,
+                        if expected_exports.is_empty() { "default export".to_string() } else { expected_exports.join(", ") },
+                        primary_err
+                    )
+                }
+            ],
+            "stream": false,
+            "options": build_ollama_options(model, 0.2, Some(500))
+        });
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            client.post("http://127.0.0.1:11434/api/chat").json(&bp_req).send(),
+        )
+        .await
+        {
+            Ok(Ok(r)) if r.status().is_success() => r
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_str()).map(|s| s.chars().take(1400).collect::<String>()))
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    let blueprint_section = if regen_blueprint.is_empty() {
+        String::new()
+    } else {
+        format!("\nRepair Blueprint (follow strictly):\n{}\n", regen_blueprint)
+    };
 
     let system_prompt = format!(
         "You are a Principal TypeScript & Next.js Architect.\n\
@@ -4729,7 +4815,7 @@ async fn regenerate_broken_file_from_scratch(
          Original Specification: {}\n\
          Required Exports (expected by callers): {}\n\
          Primary Error to Eliminate: {}\n\
-         {}{}\n\
+         {}{}{}\n\
          Return ONLY `{{\"files\": [{{\"path\": \"{}\", \"content\": \"...\"}}]}}`.",
         path_str,
         spec_desc,
@@ -4739,6 +4825,7 @@ async fn regenerate_broken_file_from_scratch(
             expected_exports.join(", ")
         },
         primary_err,
+        blueprint_section,
         prisma_ctx,
         contracts_ctx,
         path_str

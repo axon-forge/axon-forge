@@ -705,6 +705,7 @@ export default function EditorPage() {
   const pendingRestoreRouteRef = useRef(null);
   const [previewRuntimeError, setPreviewRuntimeError] = useState(null);
   const [aiExternalPrompt, setAiExternalPrompt] = useState(null);
+  const autoHealTrackerRef = useRef({ attemptsBySig: {}, inFlight: false, timer: null });
 
   const restartServerAndRestoreRoute = useCallback(async () => {
     const targetRoute = lastPreviewRouteRef.current || currentPreviewRoute || '/';
@@ -905,6 +906,7 @@ export default function EditorPage() {
 
     let logBuffer = [];
     let logFlushTimeout = null;
+    let recentServerLines = [];
 
     const flushLogBuffer = () => {
       if (logBuffer.length === 0) return;
@@ -917,6 +919,12 @@ export default function EditorPage() {
 
     const unsubLog = window.electronAPI.server.onLog(({ text, type }) => {
       logBuffer.push({ text, type, id: Date.now() + Math.random() });
+      if (text) {
+        const incomingLines = String(text).split(/\r?\n/).filter(l => l.trim().length > 0);
+        if (incomingLines.length > 0) {
+          recentServerLines = [...recentServerLines, ...incomingLines].slice(-25);
+        }
+      }
       if (!logFlushTimeout) {
         logFlushTimeout = setTimeout(() => {
           logFlushTimeout = null;
@@ -986,11 +994,30 @@ export default function EditorPage() {
           }
         }
 
+        const rollingWindow = recentServerLines.join('\n');
+        const extractLogSourceFile = (blob) => {
+          if (!blob) return null;
+          const srcMatch = blob.match(/(?:^|[\s(>])((?:src[\\/])?(?:app|components|renderer|pages|hooks|lib)[\\/][^\s():"'`]+\.(?:tsx|ts|jsx|js))\s*(?:\(\d+:\d+\)|:\d+:\d+)/);
+          if (srcMatch) {
+            let norm = srcMatch[1].replace(/\\/g, '/').replace(/^\.\//, '');
+            if (!norm.startsWith('src/') && (norm.startsWith('app/') || norm.startsWith('components/') || norm.startsWith('renderer/') || norm.startsWith('pages/') || norm.startsWith('hooks/') || norm.startsWith('lib/'))) {
+              norm = `src/${norm}`;
+            }
+            return norm;
+          }
+          const renderMethodMatch = blob.match(/Check the render method of `([A-Za-z0-9_]+)`/);
+          if (renderMethodMatch) {
+            return `src/components/${renderMethodMatch[1]}.tsx`;
+          }
+          return null;
+        };
+
         const isSsrRuntimeErr =
           text.includes('Event handlers cannot be passed to Client Component props') ||
           text.includes('Element type is invalid:') ||
           text.includes('Application error: a server-side exception') ||
-          (/\b(ReferenceError|TypeError|SyntaxError):/.test(text) && (text.includes('at ') || text.includes('digest:')));
+          text.includes('Unhandled Runtime Error') ||
+          /\b(ReferenceError|TypeError|SyntaxError):/.test(text);
 
         if (isSsrRuntimeErr) {
           const cleanLine = text
@@ -998,26 +1025,32 @@ export default function EditorPage() {
             .find(l =>
               l.includes('Event handlers cannot be passed') ||
               l.includes('Element type is invalid:') ||
+              l.includes('Unhandled Runtime Error') ||
+              /\b(ReferenceError|TypeError|SyntaxError):/.test(l) ||
               l.includes('Error:')
             )
             ?.trim() || 'Next.js runtime error';
-          const renderMethodMatch = text.match(/Check the render method of `([A-Za-z0-9_]+)`/);
-          let detectedSourceFile = null;
-          if (renderMethodMatch) {
-            const compName = renderMethodMatch[1];
-            const candidate = `src/components/${compName}.tsx`;
-            detectedSourceFile = candidate;
-          }
+          const detectedSourceFile = extractLogSourceFile(rollingWindow) || resolveRouteToFile(lastPreviewRouteRef.current)?.path || null;
           setPreviewRuntimeError(prev => {
             if (prev && Date.now() - prev.time < 3000 && prev.message === cleanLine) return prev;
             return {
               message: cleanLine,
-              details: text.slice(-800),
+              details: rollingWindow.slice(-1000),
               sourceFile: detectedSourceFile,
               path: lastPreviewRouteRef.current || '/',
               time: Date.now()
             };
           });
+        } else {
+          const lateSourceFile = extractLogSourceFile(text);
+          if (lateSourceFile) {
+            setPreviewRuntimeError(prev => {
+              if (prev && !prev.sourceFile && Date.now() - prev.time < 4000) {
+                return { ...prev, sourceFile: lateSourceFile, details: rollingWindow.slice(-1000) };
+              }
+              return prev;
+            });
+          }
         }
       }
     });
@@ -1433,6 +1466,56 @@ export default function EditorPage() {
 
     setAiExternalPrompt(promptText);
   }, [activeTab, activePreviewFile, compileError, currentPreviewRoute, extractErrorSourceCandidate, files, handleHealError, openFile, previewRuntimeError, projectId, resolveLocalFileBySuffixOrBasename, resolveRouteToFile]);
+
+  // Reset bounded auto-heal budget whenever active project changes
+  useEffect(() => {
+    const tracker = autoHealTrackerRef.current;
+    if (tracker.timer) {
+      clearTimeout(tracker.timer);
+      tracker.timer = null;
+    }
+    tracker.attemptsBySig = {};
+    tracker.inFlight = false;
+  }, [projectId]);
+
+  // Bounded autonomous preview runtime self-healing (max 2 attempts per unique error signature)
+  useEffect(() => {
+    const tracker = autoHealTrackerRef.current;
+    if (tracker.timer) {
+      clearTimeout(tracker.timer);
+      tracker.timer = null;
+    }
+    if (!previewRuntimeError || healingInProgress || tracker.inFlight) {
+      return;
+    }
+    const sig = `${previewRuntimeError.sourceFile || previewRuntimeError.path || '/'}::${previewRuntimeError.message}`;
+    const prevAttempts = tracker.attemptsBySig[sig] || 0;
+    if (prevAttempts >= 2) {
+      return;
+    }
+
+    tracker.timer = setTimeout(async () => {
+      tracker.timer = null;
+      if (tracker.inFlight) return;
+      tracker.inFlight = true;
+      tracker.attemptsBySig[sig] = prevAttempts + 1;
+      setHealStatus(`⚡ Automatska AI popravka (${prevAttempts + 1}/2)...`);
+      try {
+        await handleAIFixCurrentPage();
+      } catch (err) {
+        console.warn('[AutoHeal] Autonomous preview self-heal failed:', err);
+      } finally {
+        tracker.inFlight = false;
+      }
+    }, 900);
+
+    return () => {
+      if (tracker.timer) {
+        clearTimeout(tracker.timer);
+        tracker.timer = null;
+      }
+    };
+  }, [previewRuntimeError, healingInProgress, handleAIFixCurrentPage]);
 
   const handleInstallPackage = async () => {
     if (!missingPackage) return;

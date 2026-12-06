@@ -512,6 +512,19 @@ async function main() {
   const projectId = `e2e-${cfg.manifest}-${Date.now().toString(36)}`;
   const startTime = Date.now();
 
+  const llmTelemetry = {
+    model: cfg.model,
+    totalLlmCalls: 0,
+    deterministicFiles: 0,
+    totalPromptTokens: 0,
+    totalOutputTokens: 0,
+    safeCount: 0,
+    borderlineCount: 0,
+    riskCount: 0,
+    firstTryPassRate: 100,
+    files: [],
+  };
+
   updateState({
     track: cfg.track,
     iteration: cfg.iteration,
@@ -524,6 +537,7 @@ async function main() {
     currentFile: '',
     fileIndex: 0,
     totalFiles: 0,
+    llmTelemetry,
   }, `=== POČETAK ITERACIJE #${cfg.iteration}/${cfg.total}: ${projectName} (${cfg.manifest}) ===`);
 
   await runCooldown(cfg.cooldown);
@@ -586,7 +600,28 @@ async function main() {
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() || '';
       for (const line of lines) {
-        if (line.startsWith('__AXIOM_PROGRESS__:')) {
+        if (line.startsWith('__AXIOM_LLM_METRIC__:')) {
+          try {
+            const m = JSON.parse(line.slice('__AXIOM_LLM_METRIC__:'.length));
+            if (m.mode === 'deterministic') {
+              llmTelemetry.deterministicFiles += 1;
+            } else {
+              llmTelemetry.totalLlmCalls += 1;
+              llmTelemetry.totalPromptTokens += Number(m.promptTokensEst || 0);
+              llmTelemetry.totalOutputTokens += Number(m.outputTokens || 0);
+              if (m.zone === 'safe') llmTelemetry.safeCount += 1;
+              else if (m.zone === 'borderline') llmTelemetry.borderlineCount += 1;
+              else if (m.zone === 'hallucination-risk') llmTelemetry.riskCount += 1;
+            }
+            llmTelemetry.files.push(m);
+            const llmEntries = llmTelemetry.files.filter((x) => x.mode !== 'deterministic');
+            const firstTryPassed = llmEntries.filter((x) => x.passedFirstTry).length;
+            llmTelemetry.firstTryPassRate = llmEntries.length
+              ? Math.round((firstTryPassed / llmEntries.length) * 100)
+              : 100;
+            updateState({ llmTelemetry });
+          } catch {}
+        } else if (line.startsWith('__AXIOM_PROGRESS__:')) {
           try {
             const p = JSON.parse(line.slice('__AXIOM_PROGRESS__:'.length));
             updateState({
@@ -638,6 +673,7 @@ async function main() {
     model: cfg.model,
     runnerExitCode: exitCode,
     durationSec,
+    llmTelemetry,
     verify,
     completedAt: new Date().toISOString(),
   };

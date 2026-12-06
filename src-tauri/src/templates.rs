@@ -969,12 +969,23 @@ pub fn render_root_layout(proj_dir: &Path, spec_desc: &str) -> String {
     let title_json = serde_json::to_string(&title).unwrap_or_else(|_| "\"Axiom App\"".to_string());
     let desc_json = serde_json::to_string(&desc).unwrap_or_else(|_| "\"Generated with Axiom Forge\"".to_string());
     let spec_low = spec_desc.to_lowercase();
+    let planned_files_blob = [
+        proj_dir.join(".axiom").join("generation_state.json"),
+        proj_dir.join(".axiom").join("live_builder_guide.json"),
+    ]
+    .iter()
+    .filter_map(|p| std::fs::read_to_string(p).ok())
+    .collect::<Vec<_>>()
+    .join("\n")
+    .to_lowercase();
     let has_navbar = spec_low.contains("navbar")
         || proj_dir.join("src/components/Navbar.tsx").is_file()
-        || proj_dir.join("components/Navbar.tsx").is_file();
+        || proj_dir.join("components/Navbar.tsx").is_file()
+        || planned_files_blob.contains("components/navbar.");
     let has_footer = spec_low.contains("footer")
         || proj_dir.join("src/components/Footer.tsx").is_file()
-        || proj_dir.join("components/Footer.tsx").is_file();
+        || proj_dir.join("components/Footer.tsx").is_file()
+        || planned_files_blob.contains("components/footer.");
 
     let comp_cfg = crate::compliance::load_compliance_config(proj_dir);
     let has_disclaimer_bar = comp_cfg

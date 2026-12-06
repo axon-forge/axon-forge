@@ -237,6 +237,120 @@ pub fn get_context_files_for(file_path: &str, proj_dir: &std::path::Path) -> Str
     get_context_files_for_with_desc(file_path, "", proj_dir)
 }
 
+/// Slices `prisma/schema.prisma` down to ONLY the models (plus 1-hop relation neighbors and
+/// referenced enums) relevant to a specific API route path & description, keeping 7B prompts in Safe zone.
+pub fn slice_prisma_schema_for_route(schema_src: &str, file_path: &str, file_desc: &str) -> String {
+    let mut models: Vec<(String, String)> = Vec::new();
+    let mut enums: Vec<(String, String)> = Vec::new();
+
+    let lines: Vec<&str> = schema_src.lines().collect();
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let trimmed = lines[idx].trim();
+        let kind_and_name = if let Some(rest) = trimmed.strip_prefix("model ") {
+            rest.split_whitespace().next().map(|n| ("model", n.trim_end_matches('{').to_string()))
+        } else if let Some(rest) = trimmed.strip_prefix("enum ") {
+            rest.split_whitespace().next().map(|n| ("enum", n.trim_end_matches('{').to_string()))
+        } else {
+            None
+        };
+        if let Some((kind, name)) = kind_and_name {
+            let mut block = String::new();
+            let mut depth: i32 = 0;
+            let mut started = false;
+            while idx < lines.len() {
+                let l = lines[idx];
+                block.push_str(l);
+                block.push('\n');
+                for ch in l.chars() {
+                    if ch == '{' {
+                        depth += 1;
+                        started = true;
+                    } else if ch == '}' {
+                        depth -= 1;
+                    }
+                }
+                idx += 1;
+                if started && depth <= 0 {
+                    break;
+                }
+            }
+            if kind == "model" {
+                models.push((name, block));
+            } else {
+                enums.push((name, block));
+            }
+            continue;
+        }
+        idx += 1;
+    }
+
+    if models.len() <= 2 {
+        return schema_src.to_string();
+    }
+
+    let haystack = format!("{} {}", file_path.replace('\\', "/"), file_desc).to_lowercase();
+    let mut selected_models: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    for (name, _) in &models {
+        let low = name.to_lowercase();
+        let stem = if low.ends_with("ies") && low.len() > 4 {
+            format!("{}y", &low[..low.len() - 3])
+        } else if low.ends_with('y') && low.len() > 3 {
+            format!("{}ies", &low[..low.len() - 1])
+        } else {
+            format!("{}s", low)
+        };
+        if haystack.contains(&low) || haystack.contains(&stem) {
+            selected_models.insert(name.clone());
+        }
+    }
+
+    if selected_models.is_empty() {
+        return schema_src.to_string();
+    }
+
+    // Add 1-hop related models referenced inside selected models (so FK creates/includes stay exact)
+    let mut expanded = selected_models.clone();
+    let all_model_names: Vec<String> = models.iter().map(|(n, _)| n.clone()).collect();
+    for (name, body) in &models {
+        if !selected_models.contains(name) {
+            continue;
+        }
+        for cand in &all_model_names {
+            if cand != name && body.contains(cand.as_str()) {
+                expanded.insert(cand.clone());
+            }
+        }
+    }
+
+    let mut out = String::new();
+    let combined_selected_bodies: String = models
+        .iter()
+        .filter(|(n, _)| expanded.contains(n))
+        .map(|(_, b)| b.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    for (ename, eblock) in &enums {
+        if combined_selected_bodies.contains(ename.as_str()) || haystack.contains(&ename.to_lowercase()) {
+            out.push_str(eblock);
+            out.push('\n');
+        }
+    }
+    for (mname, mblock) in &models {
+        if expanded.contains(mname) {
+            out.push_str(mblock);
+            out.push('\n');
+        }
+    }
+    if out.trim().is_empty() {
+        schema_src.to_string()
+    } else {
+        out
+    }
+}
+
 pub fn get_context_files_for_with_desc(file_path: &str, file_desc: &str, proj_dir: &std::path::Path) -> String {
     let mut context = String::new();
     let path_lower = file_path.to_lowercase().replace('\\', "/");
@@ -403,9 +517,17 @@ pub fn get_context_files_for_with_desc(file_path: &str, file_desc: &str, proj_di
         if let Some(p_path) = actual_prisma {
             if path_lower != "prisma/schema.prisma" && path_lower != "schema.prisma" {
                 if let Ok(content) = std::fs::read_to_string(&p_path) {
-                    context.push_str(&format!(
-                        "\nReference: Database Schema (schema.prisma):\n```prisma\n{}\n```\n",
+                    let is_api_like = path_lower.contains("/api/")
+                        || path_lower.ends_with("route.ts")
+                        || path_lower.ends_with("route.js");
+                    let schema_block = if is_api_like {
+                        slice_prisma_schema_for_route(&content, file_path, file_desc)
+                    } else {
                         content
+                    };
+                    context.push_str(&format!(
+                        "\nReference: Database Schema (schema.prisma — scoped slice):\n```prisma\n{}\n```\n",
+                        schema_block
                     ));
                 }
             }
@@ -7008,16 +7130,13 @@ pub fn get_expert_system_prompt_with_semantics(
         }
 
         if let Some(ref lbg) = lbg_val {
-            if let Some(db_contracts) = lbg.get("sharedContracts").and_then(|c| c.get("database")) {
-                let fmt_db = format_database_contract_prompt(db_contracts);
-                if !fmt_db.is_empty() {
-                    prompt.push_str(&format!("\n{}\n", fmt_db));
-                }
-            }
-            if let Some(api_contracts) = lbg.get("sharedContracts").and_then(|c| c.get("api")) {
-                let fmt_api = format_api_endpoints_prompt(api_contracts);
-                if !fmt_api.is_empty() {
-                    prompt.push_str(&format!("\n{}\n", fmt_api));
+            // Avoid duplicating the full DB schema contract when context_ref already carries a scoped schema slice
+            if !context_ref.contains("schema.prisma") {
+                if let Some(db_contracts) = lbg.get("sharedContracts").and_then(|c| c.get("database")) {
+                    let fmt_db = format_database_contract_prompt(db_contracts);
+                    if !fmt_db.is_empty() {
+                        prompt.push_str(&format!("\n{}\n", fmt_db));
+                    }
                 }
             }
             if let Some(specs) = lbg.get("softwareSpecs") {
@@ -9971,9 +10090,18 @@ pub async fn run_orchestrator_opt(
         let mut file_gen_success = false;
         let mut attempts = 0;
         let max_attempts = 3;
+        let file_started = std::time::Instant::now();
+        let mut was_deterministic = false;
+        let mut last_prompt_tokens_est: usize = 0;
+        let mut last_output_tokens: usize = 0;
+        let mut extra_prompt_tokens: usize = 0;
+        let mut extra_output_tokens: usize = 0;
+        let mut had_loop_or_stall = false;
+        let mut last_validation_err: Option<String> = None;
 
         // Deterministic templates (infra files + schema-derived contracts) bypass the LLM entirely.
         if let Some(det) = crate::templates::render_deterministic_file(&proj_dir, &project_type, file_path, desc) {
+            was_deterministic = true;
             for (side_path, side_content) in &det.side_files {
                 let side_full = proj_dir.join(side_path);
                 if let Some(parent) = side_full.parent() {
@@ -9988,10 +10116,131 @@ pub async fn run_orchestrator_opt(
             crate::templates::record_deterministic_file(&proj_dir, file_path);
             debug_log_to_file(format!("[Template] Deterministic file written without LLM: {}", file_path));
         }
-        let mut current_user_prompt = user_prompt.clone();
+
+        let monolithic_prompt_tokens_est = (system_prompt.len() + user_prompt.len()) / 4;
+        let is_expo_proj = crate::templates_expo::is_expo_project_dir(&proj_dir)
+            || crate::templates_expo::is_expo_project_type(&project_type.to_lowercase());
+        let scoped_passes = if was_deterministic {
+            0usize
+        } else {
+            select_scoped_generation_passes(file_path, monolithic_prompt_tokens_est, is_expo_proj)
+        };
+        let mut peak_pass_prompt_tokens: usize = monolithic_prompt_tokens_est;
+        let mut base_user_prompt = user_prompt.clone();
+
+        // Horizontal 2-3-Pass Scoped 7B Decomposition:
+        // Instead of feeding a 5k-7.2k token monolithic prompt into a 7B model (context rot zone),
+        // split heavy UI pages/components into narrow orthogonal micro-passes, each <= 2.6k tokens.
+        if !was_deterministic && scoped_passes >= 2 {
+            let norm_fp = file_path.replace('\\', "/").to_lowercase();
+            let is_dashboard_overview = norm_fp.ends_with("/dashboard/page.tsx") || norm_fp.ends_with("/dashboard/page.jsx");
+            let (slug_for_roles, prisma_roles) = if is_dashboard_overview {
+                crate::sanitizer::get_project_role_meta(&proj_dir)
+            } else {
+                (String::new(), Vec::new())
+            };
+            let role_hint = if is_dashboard_overview && prisma_roles.len() >= 2 {
+                format!(
+                    "\nMulti-Role Requirement: Support interactive role tabs for [{}] using `useState` + `useEffect` listening to `'axiom-role-change'` and `localStorage` key `'axiom_active_role_{}'` (never read localStorage during render), with distinct KPIs/panels per role.",
+                    prisma_roles.join(", "),
+                    slug_for_roles
+                )
+            } else {
+                String::new()
+            };
+
+            let short_desc: String = project_description.chars().take(280).collect();
+
+            // PASS 1: Architect / Frame (Layout sections, state & actions — NO schema/LBG bloat)
+            emit_progress(
+                "generate-files",
+                &format!("Scoped {}-pass (1/{} Architect Frame) - {}", scoped_passes, scoped_passes, file_path),
+                current_progress,
+            );
+            let p1_sys = "You are a concise Frontend UI Architect. Given a page or component specification, output a compact plain-text Blueprint (<= 22 lines) listing: 1) Layout sections & visual hierarchy, 2) React state variables, 3) Interactive actions/filters/forms, 4) Role tabs (if dashboard). Output ONLY the concise blueprint, NO TypeScript/JSX code.";
+            let p1_user = format!(
+                "Project: {} ({})\nTarget File: {}\nSpecification: {}{}{}{}",
+                name, short_desc, file_path, desc, assigned_features_block, ui_elements_block, role_hint
+            );
+            let p1_in_tok = (p1_sys.len() + p1_user.len()) / 4;
+            peak_pass_prompt_tokens = p1_in_tok;
+            let blueprint = match call_ollama_scoped_step(&client, &model_id, p1_sys, &p1_user, 0.2, 650).await {
+                Some((bp, out_tok)) if !bp.trim().is_empty() => {
+                    extra_prompt_tokens += p1_in_tok;
+                    extra_output_tokens += out_tok;
+                    bp.chars().take(1600).collect::<String>()
+                }
+                _ => format!("Sections: header, KPI summary, main interactive list/cards/form for {}.", desc),
+            };
+
+            let contracts_slice = build_scoped_contracts_slice(&proj_dir, file_path, desc, &routes_ref, 2600);
+
+            // PASS 2 (for 3-pass pages): Integration / Contracts & Wiring (imports, APIs, types)
+            let wiring_or_contracts = if scoped_passes == 3 {
+                emit_progress(
+                    "generate-files",
+                    &format!("Scoped 3-pass (2/3 Contracts & Wiring) - {}", file_path),
+                    current_progress,
+                );
+                let p2_sys = "You are a TypeScript Integration Engineer. Given a UI Blueprint and scoped project contracts, output a compact Wiring Spec (<= 28 lines): exact ES imports (next/link, react, recharts if needed, lucide-react, @/types, @/hooks/*), exact API endpoints (`fetch('/api/...')`) with JSON fields, exact Link hrefs, and mock item shape. Rules: NEVER import '@prisma/client' or '@/lib/prisma' in client UI; use plain string literals for union statuses (never TypeName.MEMBER). Output ONLY the concise wiring spec.";
+                let p2_user = format!(
+                    "Target File: {}\n\nBlueprint:\n{}\n\nScoped Project Contracts:\n{}",
+                    file_path, blueprint, contracts_slice
+                );
+                let p2_in_tok = (p2_sys.len() + p2_user.len()) / 4;
+                peak_pass_prompt_tokens = peak_pass_prompt_tokens.max(p2_in_tok);
+                match call_ollama_scoped_step(&client, &model_id, p2_sys, &p2_user, 0.15, 750).await {
+                    Some((ws, out_tok)) if !ws.trim().is_empty() => {
+                        extra_prompt_tokens += p2_in_tok;
+                        extra_output_tokens += out_tok;
+                        format!("Verified Wiring Spec (follow these exact imports, APIs & routes):\n{}", ws.chars().take(2000).collect::<String>())
+                    }
+                    _ => format!("Scoped Project Contracts:\n{}", contracts_slice),
+                }
+            } else {
+                format!("Scoped Project Contracts:\n{}", contracts_slice)
+            };
+
+            // FINAL PASS (Coder): Focused implementation inside Safe 7B token zone
+            emit_progress(
+                "generate-files",
+                &format!("Scoped {}-pass ({}/{} Focused Coder) - {}", scoped_passes, scoped_passes, scoped_passes, file_path),
+                current_progress,
+            );
+            system_prompt = format!(
+                "You are a Senior Next.js 14 & React 18 TypeScript UI Engineer. Output ONLY one complete, syntactically balanced `.tsx` file wrapped in a markdown code block. No prose.\n\n\
+                 FOCUSED CODER RULES:\n\
+                 - Start with `\"use client\";` and export a clean default React component (plus matching named export if component).\n\
+                 - ZERO PLACEHOLDERS & COMPLETE JSX: Never write `{{/* ... here */}}`, `TODO`, or truncated tags. Every `<div>`, `<section>`, `<form>`, `<ResponsiveContainer>` MUST be properly closed and balanced.\n\
+                 - CLIENT BOUNDARY: Never import `@prisma/client`, `@/lib/prisma`, or uninstalled UI packages (`@mui/*`, `@chakra-ui/*`, `@radix-ui/*`). Import shared types from `@/types` and use plain string literals for statuses.\n\
+                 - NO DUPLICATE CHROME: Never render a site-wide `<Navbar />` or `<Footer />` (RootLayout already mounts them).\n\
+                 - LIVE DATA + REALISTIC MOCKS: Initialize `useState` with 4-6 realistic domain items and fetch live API data in `useEffect` with `Array.isArray(...)` safe fallback. All buttons/forms/filters must work with live state.\n\
+                 - CLEAN TAILWIND UX: Responsive layout (`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6`), high-contrast text/cards (`rounded-xl border shadow-sm`), clear empty/loading states.{}\n",
+                role_hint
+            );
+            base_user_prompt = format!(
+                "Project: {}\nTarget File: {}\n\nArchitect Blueprint:\n{}\n\n{}\n\nWrite the complete, clean, balanced TypeScript React implementation for `{}` now.",
+                name, file_path, blueprint, wiring_or_contracts, file_path
+            );
+            let coder_in_tok = (system_prompt.len() + base_user_prompt.len()) / 4;
+            peak_pass_prompt_tokens = peak_pass_prompt_tokens.max(coder_in_tok);
+            debug_log_to_file(format!(
+                "[Scoped Multi-Pass] {} decomposed into {}-pass (monolithic={} tok -> peak_pass={} tok, coder={} tok)",
+                file_path, scoped_passes, monolithic_prompt_tokens_est, peak_pass_prompt_tokens, coder_in_tok
+            ));
+        }
+
+        let mut current_user_prompt = base_user_prompt.clone();
 
         while attempts < max_attempts && !file_gen_success {
             attempts += 1;
+            last_prompt_tokens_est = (system_prompt.len() + current_user_prompt.len()) / 4;
+            if scoped_passes >= 2 {
+                peak_pass_prompt_tokens = peak_pass_prompt_tokens.max(last_prompt_tokens_est);
+            } else {
+                peak_pass_prompt_tokens = last_prompt_tokens_est;
+            }
+            last_output_tokens = 0;
             if attempts > 1 {
                 debug_log_to_file(format!(
                     "[Orchestrator] Retrying file generation for {} (Attempt {}/{})",
@@ -10152,7 +10401,9 @@ pub async fn run_orchestrator_opt(
                 }
             }
 
+            last_output_tokens = token_count;
             if loop_detected || stream_stalled {
+                had_loop_or_stall = true;
                 continue;
             }
 
@@ -10178,6 +10429,7 @@ pub async fn run_orchestrator_opt(
                     file_gen_success = true;
                 }
                 Err(validation_error) => {
+                    last_validation_err = Some(validation_error.chars().take(160).collect());
                     debug_log_to_file(format!(
                         "[Validator] Validation failed for {} (Attempt {}/{}): {}. Retrying with feedback.",
                         file_path, attempts, max_attempts, validation_error
@@ -10185,7 +10437,7 @@ pub async fn run_orchestrator_opt(
                     if attempts < max_attempts {
                         current_user_prompt = format!(
                             "{}\n\nIMPORTANT: The previous attempt failed validation with the following error:\n{}\nPlease correct this error in your new implementation.",
-                            user_prompt, validation_error
+                            base_user_prompt, validation_error
                         );
                         file_gen_success = false;
                     } else if crate::ast_engine::detect_truncated_or_degenerate_ts_js(file_path, &processed_content).is_some() {
@@ -10227,6 +10479,50 @@ pub async fn run_orchestrator_opt(
         let _ = fs::write(&full_disk_path, &processed_content);
         harvest_file_contract_to_lbg(&proj_dir, file_path, &processed_content);
         harvest_file_to_axiom_contracts(&proj_dir, &project_id, file_path, &processed_content, &files_to_generate);
+
+        if std::env::var("AXIOM_E2E_HEADLESS").ok().as_deref() == Some("1") {
+            let effective_prompt_peak = if was_deterministic { 0 } else { peak_pass_prompt_tokens };
+            let strategy = if was_deterministic {
+                "deterministic"
+            } else if scoped_passes == 3 {
+                "3-pass-scoped"
+            } else if scoped_passes == 2 {
+                "2-pass-scoped"
+            } else {
+                "single-pass"
+            };
+            let zone = if was_deterministic {
+                "deterministic"
+            } else {
+                classify_llm_abstraction_zone(
+                    effective_prompt_peak,
+                    last_output_tokens,
+                    attempts,
+                    file_gen_success,
+                    had_loop_or_stall,
+                )
+            };
+            println!(
+                "__AXIOM_LLM_METRIC__:{}",
+                serde_json::json!({
+                    "file": file_path,
+                    "mode": if was_deterministic { "deterministic" } else { "llm" },
+                    "strategy": strategy,
+                    "passes": if was_deterministic { 0 } else { scoped_passes.max(1) },
+                    "model": model_id,
+                    "attempt": if was_deterministic { 0 } else { attempts },
+                    "promptTokensEst": effective_prompt_peak,
+                    "monolithicPromptTokensEst": if was_deterministic { 0 } else { monolithic_prompt_tokens_est },
+                    "cumulativePromptTokens": if was_deterministic { 0 } else { extra_prompt_tokens + last_prompt_tokens_est },
+                    "outputTokens": if was_deterministic { 0 } else { extra_output_tokens + last_output_tokens },
+                    "totalTokens": if was_deterministic { 0 } else { extra_prompt_tokens + last_prompt_tokens_est + extra_output_tokens + last_output_tokens },
+                    "zone": zone,
+                    "passedFirstTry": was_deterministic || (attempts == 1 && file_gen_success),
+                    "validationError": last_validation_err,
+                    "durationMs": file_started.elapsed().as_millis() as u64
+                })
+            );
+        }
 
         // Emit final live code preview with completed, fully processed code
         let preview = extract_live_code_preview(&processed_content);
@@ -12039,6 +12335,312 @@ export default function DashboardPage() {
         assert_eq!(loaded3.get("overlayDismissed").and_then(|v| v.as_bool()), Some(false));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_classify_llm_abstraction_zone() {
+        assert_eq!(classify_llm_abstraction_zone(1800, 600, 1, true, false), "safe");
+        assert_eq!(classify_llm_abstraction_zone(3000, 800, 1, true, false), "borderline");
+        assert_eq!(classify_llm_abstraction_zone(1800, 1600, 1, true, false), "borderline");
+        assert_eq!(classify_llm_abstraction_zone(1164, 900, 2, true, false), "borderline");
+        assert_eq!(classify_llm_abstraction_zone(4600, 500, 1, true, false), "hallucination-risk");
+        assert_eq!(classify_llm_abstraction_zone(2000, 500, 3, true, false), "hallucination-risk");
+        assert_eq!(classify_llm_abstraction_zone(2000, 500, 1, false, true), "hallucination-risk");
+        assert_eq!(classify_llm_abstraction_zone(1164, 500, 2, false, false), "hallucination-risk");
+    }
+
+    #[test]
+    fn test_scoped_multipass_selection_and_prisma_schema_slicing() {
+        assert_eq!(select_scoped_generation_passes("src/app/dashboard/page.tsx", 7200, false), 3);
+        assert_eq!(select_scoped_generation_passes("src/app/appointments/page.tsx", 6000, false), 3);
+        assert_eq!(select_scoped_generation_passes("src/app/page.tsx", 5900, false), 2);
+        assert_eq!(select_scoped_generation_passes("src/app/appointments/BookingForm.tsx", 4800, false), 2);
+        assert_eq!(select_scoped_generation_passes("src/app/dashboard/layout.tsx", 5000, false), 2);
+        assert_eq!(select_scoped_generation_passes("src/components/Navbar.tsx", 4900, false), 2);
+        assert_eq!(select_scoped_generation_passes("src/renderer/components/Dashboard.tsx", 4900, false), 2);
+        assert_eq!(select_scoped_generation_passes("src/app/dashboard/page.tsx", 2200, false), 1);
+        assert_eq!(select_scoped_generation_passes("src/app/layout.tsx", 4900, false), 1);
+        assert_eq!(select_scoped_generation_passes("app/index.tsx", 6000, true), 1);
+
+        let schema = r#"
+datasource db { provider = "postgresql" url = env("DATABASE_URL") }
+enum AppointmentStatus { SCHEDULED COMPLETED }
+enum InvoiceStatus { DRAFT PAID }
+model Doctor { id String @id name String }
+model Patient { id String @id name String }
+model Appointment {
+  id String @id
+  doctorId String
+  doctor Doctor @relation(fields: [doctorId], references: [id])
+  status AppointmentStatus
+}
+model Invoice { id String @id status InvoiceStatus }
+model AuditLog { id String @id action String }
+"#;
+        let sliced = slice_prisma_schema_for_route(schema, "src/app/api/appointments/route.ts", "CRUD for appointments");
+        assert!(sliced.contains("model Appointment") && sliced.contains("model Doctor"), "Must include matched model + 1-hop FK neighbor:\n{}", sliced);
+        assert!(sliced.contains("enum AppointmentStatus"), "Must include referenced enum:\n{}", sliced);
+        assert!(!sliced.contains("model Invoice") && !sliced.contains("model AuditLog") && !sliced.contains("enum InvoiceStatus"), "Must exclude unrelated models & enums:\n{}", sliced);
+    }
+}
+
+/// Decides whether a UI file should use horizontal 2-pass or 3-pass scoped 7B generation
+/// instead of a single monolithic prompt that exceeds the 7B effective context threshold (~3.5k tok).
+pub fn select_scoped_generation_passes(
+    file_path: &str,
+    monolithic_prompt_tokens: usize,
+    is_expo: bool,
+) -> usize {
+    if is_expo || monolithic_prompt_tokens <= 3500 {
+        return 1;
+    }
+    let norm = file_path.replace('\\', "/").to_lowercase();
+    if !(norm.ends_with(".tsx") || norm.ends_with(".jsx")) {
+        return 1;
+    }
+    if norm == "src/app/layout.tsx"
+        || norm == "src/app/layout.jsx"
+        || norm == "app/layout.tsx"
+        || norm == "app/layout.jsx"
+        || norm.contains("/login/")
+        || norm.contains("/register/")
+    {
+        return 1;
+    }
+    // Heavy interactive App Router pages (dashboard + feature/account pages) -> 3-pass (Architect -> Contracts -> Coder)
+    if norm.ends_with("/dashboard/page.tsx")
+        || norm.ends_with("/dashboard/page.jsx")
+        || ((norm.starts_with("src/app/") || norm.starts_with("app/"))
+            && (norm.ends_with("/page.tsx") || norm.ends_with("/page.jsx"))
+            && norm != "src/app/page.tsx"
+            && norm != "app/page.tsx")
+    {
+        return 3;
+    }
+    // All remaining heavy UI files (>3.5k tok.): root page.tsx, colocated src/app/** components,
+    // dashboard/layout.tsx, Navbar/Footer, src/components/**, and src/renderer/** -> 2-pass (Architect -> Coder)
+    if norm == "src/app/page.tsx"
+        || norm == "app/page.tsx"
+        || norm.starts_with("src/app/")
+        || norm.starts_with("app/")
+        || norm.starts_with("src/renderer/")
+        || norm.contains("/components/")
+        || norm.starts_with("components/")
+    {
+        return 2;
+    }
+    1
+}
+
+/// Builds a strictly bounded (<= `max_chars`) contracts slice (relevant API endpoints, hooks,
+/// shared types, and valid routes) for a single UI file so 7B passes stay inside Safe context.
+pub fn build_scoped_contracts_slice(
+    proj_dir: &std::path::Path,
+    file_path: &str,
+    file_desc: &str,
+    routes_ref: &str,
+    max_chars: usize,
+) -> String {
+    let mut out = String::new();
+    let haystack = format!("{} {}", file_path.replace('\\', "/"), file_desc).to_lowercase();
+
+    // 1. Valid routes (compact)
+    if !routes_ref.trim().is_empty() {
+        let r_trim: String = routes_ref.trim().chars().take(700).collect();
+        out.push_str(&format!("Valid App Routes:\n{}\n\n", r_trim));
+    }
+
+    // 2. Scoped API endpoints & hooks from `.axiom/live_builder_guide.json`
+    let lbg_path = proj_dir.join(".axiom/live_builder_guide.json");
+    if let Ok(raw) = std::fs::read_to_string(&lbg_path) {
+        if let Ok(lbg) = serde_json::from_str::<Value>(&raw) {
+            if let Some(endpoints) = lbg
+                .get("sharedContracts")
+                .and_then(|c| c.get("api"))
+                .and_then(|a| a.get("endpoints"))
+                .and_then(|e| e.as_object())
+            {
+                let mut matched_eps: Vec<String> = Vec::new();
+                let mut all_eps: Vec<String> = Vec::new();
+                for (ep, info) in endpoints {
+                    let methods = info
+                        .get("methods")
+                        .and_then(|m| m.as_array())
+                        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(","))
+                        .unwrap_or_else(|| "GET,POST".to_string());
+                    let line = format!("- {} [{}]", ep, methods);
+                    let slug = ep.trim_start_matches("/api/").split('/').next().unwrap_or("").to_lowercase();
+                    if !slug.is_empty() && (haystack.contains(&slug) || haystack.contains("dashboard")) {
+                        matched_eps.push(line.clone());
+                    }
+                    all_eps.push(line);
+                }
+                let chosen = if matched_eps.is_empty() {
+                    all_eps.into_iter().take(6).collect::<Vec<_>>()
+                } else {
+                    matched_eps.into_iter().take(8).collect::<Vec<_>>()
+                };
+                if !chosen.is_empty() {
+                    out.push_str(&format!("API Endpoints:\n{}\n\n", chosen.join("\n")));
+                }
+            }
+
+            if let Some(hooks) = lbg
+                .get("sharedContracts")
+                .and_then(|c| c.get("hooks"))
+                .and_then(|h| h.as_object())
+            {
+                let mut hook_lines = Vec::new();
+                for (hname, hinfo) in hooks {
+                    let hpath = hinfo.get("path").and_then(|p| p.as_str()).unwrap_or("");
+                    if haystack.contains(&hname.to_lowercase())
+                        || haystack.contains("dashboard")
+                        || hook_lines.len() < 3
+                    {
+                        hook_lines.push(format!("- {} (from '{}')", hname, hpath));
+                    }
+                }
+                if !hook_lines.is_empty() {
+                    out.push_str(&format!("Available Hooks:\n{}\n\n", hook_lines.into_iter().take(5).collect::<Vec<_>>().join("\n")));
+                }
+            }
+        }
+    }
+
+    // 3. Compact exported types/interfaces summary from `src/types/index.ts`
+    for types_rel in ["src/types/index.ts", "types/index.ts"] {
+        let tp = proj_dir.join(types_rel);
+        if let Ok(ts_src) = std::fs::read_to_string(&tp) {
+            let mut type_lines = Vec::new();
+            for line in ts_src.lines() {
+                let t = line.trim();
+                if t.starts_with("export interface ")
+                    || t.starts_with("export const ")
+                    || (t.starts_with("export type ") && !t.contains("CreateInput") && !t.contains("UpdateInput"))
+                {
+                    type_lines.push(t.to_string());
+                }
+            }
+            if !type_lines.is_empty() {
+                let summary: String = type_lines.into_iter().take(18).collect::<Vec<_>>().join("\n");
+                out.push_str(&format!("Shared Types (`@/types`):\n{}\n", summary));
+            }
+            break;
+        }
+    }
+
+    // 4. Sibling / Child UI components already on disk (so App.tsx & feature pages import real child components instead of placeholder comments)
+    let norm_fp = file_path.replace('\\', "/");
+    let mut sibling_dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(parent) = std::path::Path::new(&norm_fp).parent() {
+        let p_abs = proj_dir.join(parent);
+        if p_abs.is_dir() {
+            sibling_dirs.push(p_abs);
+        }
+    }
+    if norm_fp.to_lowercase().ends_with("renderer/app.tsx") || norm_fp.to_lowercase().ends_with("renderer/app.jsx") {
+        let rc = proj_dir.join("src/renderer/components");
+        if rc.is_dir() {
+            sibling_dirs.push(rc);
+        }
+    }
+    let mut sib_lines: Vec<String> = Vec::new();
+    for sdir in sibling_dirs {
+        if let Ok(entries) = std::fs::read_dir(&sdir) {
+            let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+            paths.sort();
+            for p in paths {
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if ext != "tsx" && ext != "jsx" {
+                    continue;
+                }
+                let rel = p.strip_prefix(proj_dir).ok().map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                if rel.eq_ignore_ascii_case(&norm_fp)
+                    || rel.ends_with("/page.tsx")
+                    || rel.ends_with("/layout.tsx")
+                {
+                    continue;
+                }
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let import_path = if let Some(rest) = rel.strip_prefix("src/") {
+                    format!("@/{}", rest.trim_end_matches(".tsx").trim_end_matches(".jsx"))
+                } else {
+                    format!("@/{}", rel.trim_end_matches(".tsx").trim_end_matches(".jsx"))
+                };
+                if !stem.is_empty() {
+                    sib_lines.push(format!("- `{}` from `'{}'`", stem, import_path));
+                }
+            }
+        }
+    }
+    if !sib_lines.is_empty() {
+        out.push_str(&format!(
+            "\nExisting Child/Sibling Components (import and render these real components instead of placeholders):\n{}\n",
+            sib_lines.into_iter().take(10).collect::<Vec<_>>().join("\n")
+        ));
+    }
+
+    out.chars().take(max_chars).collect()
+}
+
+/// Runs a lightweight non-streaming scoped 7B micro-pass (Architect Frame or Contract Wiring).
+async fn call_ollama_scoped_step(
+    client: &reqwest::Client,
+    model_id: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    temp: f64,
+    num_predict: u32,
+) -> Option<(String, usize)> {
+    let req_body = serde_json::json!({
+        "model": model_id,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ],
+        "stream": false,
+        "options": build_ollama_options(model_id, temp, Some(num_predict))
+    });
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        client.post("http://127.0.0.1:11434/api/chat").json(&req_body).send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val = resp.json::<Value>().await.ok()?;
+    let content = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())?
+        .trim()
+        .to_string();
+    let eval_tokens = val
+        .get("eval_count")
+        .and_then(|n| n.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or_else(|| content.len() / 4);
+    Some((content, eval_tokens))
+}
+
+/// Classifies a local LLM generation step into empirical 7B effective-context / hallucination zones
+/// (`safe`, `borderline`, `hallucination-risk`) based on peak prompt density, output length, retries, and stalls.
+pub fn classify_llm_abstraction_zone(
+    prompt_tokens_est: usize,
+    output_tokens: usize,
+    attempt: usize,
+    succeeded: bool,
+    loop_or_stall: bool,
+) -> &'static str {
+    if prompt_tokens_est > 4500 || attempt >= 3 || loop_or_stall || !succeeded {
+        "hallucination-risk"
+    } else if prompt_tokens_est > 2600 || output_tokens > 1400 || attempt == 2 {
+        "borderline"
+    } else {
+        "safe"
     }
 }
 

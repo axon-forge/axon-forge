@@ -1193,6 +1193,50 @@ pub fn has_named_export_symbol(content: &str, sym: &str) -> bool {
     false
 }
 
+/// Like `has_named_export_symbol`, but matches ONLY runtime value exports
+/// (`function|const|let|var|class|enum` and non-`type` braced exports) so
+/// dual-export synthesis never emits invalid `export default TypeOnly` (`TS1292`).
+pub fn has_named_value_export_symbol(content: &str, sym: &str) -> bool {
+    if sym.trim().is_empty() {
+        return false;
+    }
+    let esc = regex::escape(sym.trim());
+    let decl_pat = format!(
+        r"(?m)\bexport\s+(?:async\s+)?(?:function|const|let|var|class|enum)\s+{}\b",
+        esc
+    );
+    if regex::Regex::new(&decl_pat)
+        .map(|re| re.is_match(content))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let target = sym.trim();
+    if let Ok(braced_re) = regex::Regex::new(r"(?s)\bexport\s+(type\s+)?\{([^}]*)\}") {
+        for cap in braced_re.captures_iter(content) {
+            if cap.get(1).is_some() {
+                continue;
+            }
+            let inner = cap.get(2).map_or("", |m| m.as_str());
+            for raw_item in inner.split(',') {
+                let raw = raw_item.trim();
+                if raw.is_empty() || raw.starts_with("type ") {
+                    continue;
+                }
+                let exported_name = if let Some((_, alias)) = raw.split_once(" as ") {
+                    alias.trim()
+                } else {
+                    raw
+                };
+                if exported_name == target {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Strips explicit `.ts`/`.tsx`/`.js`/`.jsx` extensions from relative or `@/`/`~/` import/export specifiers
 /// so TypeScript without `allowImportingTsExtensions` (`TS5097`) compiles cleanly.
 pub fn strip_local_import_script_extensions(content: &str) -> String {
@@ -2820,6 +2864,81 @@ pub fn reconcile_server_prisma_create_fks(
                 if last > 0 {
                     next.push_str(&snap[last..]);
                     out = next;
+                }
+            }
+        }
+
+        // 7) Strip bare empty-array assignments `<rel>: []` for 1-to-many Prisma relation fields
+        //    inside `prisma.<del>.(create|update|upsert)({ data: { ... } })` (`TS2322: Type 'undefined[]' is not
+        //    assignable to type '<Rel>UncheckedCreateNestedManyWithout<Model>Input'`).
+        let list_rel_names: Vec<String> = m
+            .fields
+            .iter()
+            .filter(|f| f.is_relation && f.list)
+            .map(|f| f.name.clone())
+            .collect();
+        if !list_rel_names.is_empty() {
+            if let Ok(re_del_create) = regex::Regex::new(&format!(
+                r"\bprisma\s*\.\s*{}\s*\.\s*(?:create|update|upsert)\s*\(",
+                regex::escape(&del)
+            )) {
+                for _pass in 0..12 {
+                    let snap = out.clone();
+                    let mut changed_rel = false;
+                    for cap in re_del_create.captures_iter(&snap) {
+                        let Some(full_m) = cap.get(0) else { continue };
+                        let open_paren = full_m.end() - 1;
+                        let Some(close_paren) = find_matching_paren_byte(&snap, open_paren) else {
+                            continue;
+                        };
+                        let args_slice = &snap[open_paren + 1..close_paren - 1];
+                        let Some(rel_opts) = args_slice.find('{') else {
+                            continue;
+                        };
+                        let opts_open = open_paren + 1 + rel_opts;
+                        let Some(opts_end) = find_matching_brace_byte(&snap, opts_open) else {
+                            continue;
+                        };
+                        if opts_end > close_paren {
+                            continue;
+                        }
+                        let Some((_dk, data_open, data_end)) =
+                            find_top_level_object_prop_brace(&snap, opts_open, opts_end, "data")
+                        else {
+                            continue;
+                        };
+                        let data_slice = &snap[data_open + 1..data_end - 1];
+                        let mut patched_data = data_slice.to_string();
+                        for rname in &list_rel_names {
+                            if let Ok(re_empty_arr) = regex::Regex::new(&format!(
+                                r"(?m)^[ \t]*{}\s*:\s*\[\s*\]\s*,?[ \t]*\r?\n?",
+                                regex::escape(rname)
+                            )) {
+                                patched_data = re_empty_arr.replace_all(&patched_data, "").into_owned();
+                            }
+                            if let Ok(re_empty_arr_inline) = regex::Regex::new(&format!(
+                                r"(?:,\s*)?\b{}\s*:\s*\[\s*\]\s*,?",
+                                regex::escape(rname)
+                            )) {
+                                if re_empty_arr_inline.is_match(&patched_data) {
+                                    patched_data = re_empty_arr_inline.replace_all(&patched_data, "").into_owned();
+                                }
+                            }
+                        }
+                        if patched_data != data_slice {
+                            out = format!(
+                                "{}{}{}",
+                                &snap[..data_open + 1],
+                                patched_data,
+                                &snap[data_end - 1..]
+                            );
+                            changed_rel = true;
+                            break;
+                        }
+                    }
+                    if !changed_rel {
+                        break;
+                    }
                 }
             }
         }
@@ -6624,6 +6743,63 @@ pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
             let _ = std::fs::write(&ui_file, content);
         }
     }
+    ensure_use_toast_canonical_exports(proj_dir);
+}
+
+/// Guarantees that any generated `use-toast.{ts,tsx}` file exports canonical `toast`, `useToast`,
+/// `Toaster`, and `export default toast` alongside any LLM-generated `ToasterProvider` / `useToaster`,
+/// eliminating recurring `TS1192` / `TS2305` errors across UI forms.
+pub fn ensure_use_toast_canonical_exports(proj_dir: &std::path::Path) {
+    if crate::templates_expo::is_expo_project_dir(proj_dir) {
+        return;
+    }
+    for rel in [
+        "src/components/ui/use-toast.tsx",
+        "src/components/ui/use-toast.ts",
+        "components/ui/use-toast.tsx",
+        "components/ui/use-toast.ts",
+    ] {
+        let p = proj_dir.join(rel);
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(orig) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let mut out = orig.clone();
+        if !out.trim_start().starts_with("\"use client\"") && !out.trim_start().starts_with("'use client'") {
+            out = format!("\"use client\";\n\n{}", out);
+        }
+        if !has_named_export_symbol(&out, "toast") {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(
+                "\nexport const toast: ((opts?: any) => any) & { success: (msg?: any, opts?: any) => any; error: (msg?: any, opts?: any) => any; info: (msg?: any, opts?: any) => any; warning: (msg?: any, opts?: any) => any; warn: (msg?: any, opts?: any) => any; loading: (msg?: any, opts?: any) => any; dismiss: (id?: string) => void } = Object.assign((opts?: any) => { if (typeof window !== 'undefined') console.info('[toast]', opts?.title || opts?.description || opts); return { id: 'axiom-toast', dismiss: () => {}, update: () => {} }; }, { success: (msg?: any) => ({ id: 'axiom-toast', message: msg }), error: (msg?: any) => ({ id: 'axiom-toast', message: msg }), info: (msg?: any) => ({ id: 'axiom-toast', message: msg }), warning: (msg?: any) => ({ id: 'axiom-toast', message: msg }), warn: (msg?: any) => ({ id: 'axiom-toast', message: msg }), loading: (msg?: any) => ({ id: 'axiom-toast', message: msg }), dismiss: () => {} });\n",
+            );
+        }
+        if !has_named_export_symbol(&out, "useToast") {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("export const useToast = () => Object.assign(toast, { toast, toasts: [] as any[], dismiss: (_id?: string) => {} });\n");
+        }
+        if !has_named_export_symbol(&out, "Toaster") {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("export const Toaster = () => null;\n");
+        }
+        if !out.contains("export default") {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("export default toast;\n");
+        }
+        if out != orig {
+            let _ = std::fs::write(&p, out);
+        }
+    }
 }
 
 /// Emits or upgrades NextAuth TypeScript module augmentations (`axiom-env.d.ts`)
@@ -9919,22 +10095,82 @@ pub fn sanitize_expo_react_native_file(content: &str, rel_path: &str) -> String 
         out = re_touchable_onclick.replace_all(&out, "${1}onPress=").to_string();
     }
 
-    // Normalize expo-secure-store method names hallucinated on AsyncStorage
-    if out.contains("AsyncStorage") {
-        out = out
-            .replace("AsyncStorage.getItemAsync(", "AsyncStorage.getItem(")
-            .replace("AsyncStorage.setItemAsync(", "AsyncStorage.setItem(")
-            .replace("AsyncStorage.deleteItemAsync(", "AsyncStorage.removeItem(")
-            .replace("AsyncStorage.removeItemAsync(", "AsyncStorage.removeItem(");
-    }
-
-    // Convert namespace AsyncStorage import (`import * as AsyncStorage from ...`) to default import BEFORE auto-import check
-    if out.contains("@react-native-async-storage/async-storage") && out.contains("* as AsyncStorage") {
+    // Convert namespace AsyncStorage/SecureStore import (`import * as X from '@react-native-async-storage/async-storage'`)
+    // to default import FIRST, then normalize SecureStore methods (`*ItemAsync`) to AsyncStorage (`*Item`) on any alias.
+    if out.contains("@react-native-async-storage/async-storage") && out.contains("* as ") {
         if let Ok(re_ns_async) = regex::Regex::new(
-            r#"(?m)^[ \t]*import\s+\*\s+as\s+AsyncStorage\s+from\s+['"]@react-native-async-storage/async-storage['"]\s*;?"#,
+            r#"(?m)^[ \t]*import\s+\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"]@react-native-async-storage/async-storage['"]\s*;?"#,
         ) {
             out = re_ns_async
-                .replace_all(&out, "import AsyncStorage from '@react-native-async-storage/async-storage';")
+                .replace_all(&out, "import $1 from '@react-native-async-storage/async-storage';")
+                .to_string();
+        }
+    }
+
+    let mut async_aliases = vec!["AsyncStorage".to_string()];
+    if let Ok(re_async_imp) = regex::Regex::new(
+        r#"(?m)^[ \t]*import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"]@react-native-async-storage/async-storage['"]"#,
+    ) {
+        for cap in re_async_imp.captures_iter(&out) {
+            let alias = cap[1].to_string();
+            if !async_aliases.contains(&alias) {
+                async_aliases.push(alias);
+            }
+        }
+    }
+    for alias in &async_aliases {
+        if out.contains(alias) {
+            out = out
+                .replace(&format!("{}.getItemAsync(", alias), &format!("{}.getItem(", alias))
+                .replace(&format!("{}.setItemAsync(", alias), &format!("{}.setItem(", alias))
+                .replace(&format!("{}.deleteItemAsync(", alias), &format!("{}.removeItem(", alias))
+                .replace(&format!("{}.removeItemAsync(", alias), &format!("{}.removeItem(", alias));
+        }
+    }
+
+    // Rewrite `import { View, Text, ... } from '@/components/ui'` to `'react-native'` when only RN core primitives are imported
+    if (norm.ends_with(".tsx") || norm.ends_with(".jsx")) && out.contains("@/components/ui") {
+        if let Ok(re_rn_ui) = regex::Regex::new(
+            r#"(?m)^([ \t]*import\s+\{)([^}]+)(\}\s+from\s+['"])@/components/ui(['"]\s*;?)"#,
+        ) {
+            out = re_rn_ui
+                .replace_all(&out, |caps: &regex::Captures| {
+                    let prefix = &caps[1];
+                    let body = &caps[2];
+                    let mid = &caps[3];
+                    let suffix = &caps[4];
+                    let syms: Vec<&str> = body
+                        .split(',')
+                        .map(|s| s.split(" as ").next().unwrap_or("").trim())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let all_rn = !syms.is_empty()
+                        && syms.iter().all(|s| {
+                            matches!(
+                                *s,
+                                "View"
+                                    | "Text"
+                                    | "TouchableOpacity"
+                                    | "ScrollView"
+                                    | "Pressable"
+                                    | "TextInput"
+                                    | "StyleSheet"
+                                    | "SafeAreaView"
+                                    | "FlatList"
+                                    | "SectionList"
+                                    | "ActivityIndicator"
+                                    | "Image"
+                                    | "Switch"
+                                    | "Modal"
+                                    | "StatusBar"
+                            )
+                        });
+                    if all_rn {
+                        format!("{}{}{}react-native{}", prefix, body, mid, suffix)
+                    } else {
+                        caps[0].to_string()
+                    }
+                })
                 .to_string();
         }
     }
@@ -12155,6 +12391,14 @@ pub fn post_process_generated_file(
             }
         }
 
+        if !is_api_or_route
+            && (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+            && !path_lower.contains("/hooks/")
+            && !path_lower.starts_with("hooks/")
+        {
+            processed = ensure_undeclared_react_states(&processed);
+        }
+
         if path_lower.ends_with(".ts") || path_lower.ends_with(".tsx") || path_lower.ends_with(".js") || path_lower.ends_with(".jsx") {
             processed = ensure_zod_imports(&processed);
         }
@@ -12406,7 +12650,21 @@ pub fn post_process_generated_file(
                     }
                 }
 
-                if processed.contains("<SessionProvider>") && processed.contains("</SessionProvider>") {
+                if processed.contains("<Providers>") && processed.contains("</Providers>") {
+                    if processed.contains("<main") && processed.contains("</main>") {
+                        processed = processed.replace("<Providers>", "<Providers>\n        <Navbar />");
+                        processed = processed.replace("</Providers>", "        <Footer />\n      </Providers>");
+                    } else {
+                        processed = processed.replace(
+                            "<Providers>",
+                            "<Providers>\n        <Navbar />\n        <main className=\"flex-grow flex flex-col w-full\">",
+                        );
+                        processed = processed.replace(
+                            "</Providers>",
+                            "</main>\n        <Footer />\n      </Providers>",
+                        );
+                    }
+                } else if processed.contains("<SessionProvider>") && processed.contains("</SessionProvider>") {
                     processed = processed.replace(
                         "<SessionProvider>",
                         "<SessionProvider>\n        <Navbar />\n        <main className=\"flex-grow flex flex-col w-full\">"
@@ -12415,15 +12673,26 @@ pub fn post_process_generated_file(
                         "</SessionProvider>",
                         "</main>\n        <Footer />\n      </SessionProvider>"
                     );
-                } else if processed.contains("<body>") && processed.contains("</body>") {
-                    processed = processed.replace(
-                        "<body>",
-                        "<body>\n        <Navbar />\n        <main className=\"flex-grow flex flex-col w-full\">"
-                    );
-                    processed = processed.replace(
-                        "</body>",
-                        "</main>\n        <Footer />\n      </body>"
-                    );
+                } else if processed.contains("</body>") {
+                    if let Ok(re_body_tag) = regex::Regex::new(r"(<body\b[^>]*>)") {
+                        if processed.contains("<main") && processed.contains("</main>") {
+                            processed = re_body_tag
+                                .replace(&processed, "${1}\n        <Navbar />")
+                                .to_string();
+                            processed = processed.replace("</body>", "        <Footer />\n      </body>");
+                        } else {
+                            processed = re_body_tag
+                                .replace(
+                                    &processed,
+                                    "${1}\n        <Navbar />\n        <main className=\"flex-grow flex flex-col w-full\">",
+                                )
+                                .to_string();
+                            processed = processed.replace(
+                                "</body>",
+                                "</main>\n        <Footer />\n      </body>",
+                            );
+                        }
+                    }
                 }
             }
 
@@ -12590,6 +12859,12 @@ export const config = {
             }
         }
 
+        if (path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx"))
+            && (path_lower.ends_with("/page.tsx") || path_lower.ends_with("/page.jsx") || path_lower.contains("/components/"))
+        {
+            processed = fix_duplicate_prop_state_identifiers(&processed);
+        }
+
         // Dual-export synchronization (both named and default export) for components, UI primitives, and hooks
         // Prevents: Attempted import error: 'Button' is not exported from '@/components/ui/button'
         // Strictly NEVER apply to Next.js App Router route files (`page.tsx`, `layout.tsx`, `error.tsx`, etc.).
@@ -12629,13 +12904,13 @@ export const config = {
                         }
                     }
 
-                    // 2. If file has a named export matching pascal_name or stem (e.g. "export const Button", "export const Skeleton"), but NO default export
+                    // 2. If file has a named VALUE export matching pascal_name or stem (e.g. "export const Button", "export const Skeleton"), but NO default export
                     let target_names = vec![pascal_name.clone(), stem.to_string()];
                     for name in &target_names {
                         if !name.is_empty() {
-                            let has_named = has_named_export_symbol(&processed, name);
+                            let has_named_value = has_named_value_export_symbol(&processed, name);
                             let has_default = processed.contains("export default");
-                            if has_named && !has_default {
+                            if has_named_value && !has_default {
                                 processed.push_str(&format!("\nexport default {};\n", name));
                                 break;
                             }
@@ -12643,6 +12918,15 @@ export const config = {
                     }
                 }
             }
+        }
+
+        if path_lower.ends_with(".ts") || path_lower.ends_with(".tsx") {
+            processed = strip_type_only_default_exports(&processed);
+        }
+        if path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx") {
+            processed = widen_narrow_string_literal_unions_in_ui(&processed);
+            processed = widen_inferred_local_array_usestate_in_ui(&processed);
+            processed = sanitize_union_change_event_target_destructuring(&processed);
         }
 
         if normalized_path.contains("src/app/") || normalized_path.starts_with("app/") {
@@ -12856,6 +13140,10 @@ export default function Home() {
                 processed.push('\n');
             }
         }
+
+        // Redirect/strip forbidden imports targeting Next.js App Router route modules (`@/app/**/page`, `layout`, etc.)
+        // BEFORE validator 5b runs, so generated components import shared types from `@/types` instead of getting rejected.
+        processed = sanitize_forbidden_app_router_route_imports(&processed, &normalized_path);
 
         // Strip invalid named value exports on Next.js App Router route files (page/layout/error/loading/etc.)
         if is_app_router_route_file(&normalized_path) {
@@ -14991,7 +15279,540 @@ pub fn ensure_react_and_next_hook_imports(content: &str) -> String {
         }
     }
 
+    // 3. NextAuth client hooks (`useSession`, `signOut`)
+    let auth_hooks = ["useSession", "signOut"];
+    let mut missing_auth_hooks: Vec<&str> = Vec::new();
+    for hook in &auth_hooks {
+        let call_pattern = format!(r"(?m)(?:^|[^a-zA-Z0-9_.$]){}\s*\(", hook);
+        let is_called = regex::Regex::new(&call_pattern)
+            .map(|re| re.is_match(&code_body))
+            .unwrap_or(false);
+        if !is_called {
+            continue;
+        }
+        let import_pattern = format!(
+            r#"(?s)import\s+[^;]*?\b{}\b[^;]*?from\s*['"]next-auth/react['"]"#,
+            hook
+        );
+        let decl_pattern = format!(r"\b(?:function|const|let|var)\s+{}\b", hook);
+        let already_present = regex::Regex::new(&import_pattern)
+            .map(|re| re.is_match(&result))
+            .unwrap_or(false)
+            || regex::Regex::new(&decl_pattern)
+                .map(|re| re.is_match(&result))
+                .unwrap_or(false);
+        if !already_present {
+            missing_auth_hooks.push(hook);
+        }
+    }
+
+    if !missing_auth_hooks.is_empty() {
+        let named_auth_re = regex::Regex::new(
+            r#"(?m)^(\s*import\s+\{)([^}]*)(\}\s*from\s*['"]next-auth/react['"]\s*;?)"#,
+        )
+        .ok();
+        let mut handled = false;
+        if let Some(ref re) = named_auth_re {
+            if let Some(cap) = re.captures(&result) {
+                let prefix = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+                let existing = cap.get(2).map(|m| m.as_str()).unwrap_or("").trim();
+                let suffix = cap.get(3).map(|m| m.as_str()).unwrap_or("");
+                let combined = if existing.is_empty() {
+                    format!(" {} ", missing_auth_hooks.join(", "))
+                } else {
+                    format!(" {}, {} ", existing.trim_end_matches(','), missing_auth_hooks.join(", "))
+                };
+                let replacement = format!("{}{}{}", prefix, combined, suffix);
+                result = re.replace(&result, replacement.as_str()).to_string();
+                handled = true;
+            }
+        }
+        if !handled {
+            let import_stmt = format!("import {{ {} }} from 'next-auth/react';", missing_auth_hooks.join(", "));
+            result = insert_import_after_use_client(&result, &import_stmt);
+        }
+    }
+
     result
+}
+
+/// Strips `export default TypeName;` when `TypeName` is only imported via `import type { ... }`
+/// or declared purely as an interface/type alias with no runtime value declaration (`TS1292`).
+pub fn strip_type_only_default_exports(content: &str) -> String {
+    let Ok(re_def) = regex::Regex::new(r"(?m)^[ \t]*export\s+default\s+([A-Z][A-Za-z0-9_]*)\s*;?[ \t]*\r?\n?") else {
+        return content.to_string();
+    };
+    let mut out = content.to_string();
+    let mut to_remove: Vec<String> = Vec::new();
+    for cap in re_def.captures_iter(content) {
+        let sym = cap[1].to_string();
+        let has_value_decl = regex::Regex::new(&format!(
+            r"(?m)\b(?:const|let|var|function|class|enum)\s+{}\b",
+            regex::escape(&sym)
+        ))
+        .map(|re| re.is_match(content))
+        .unwrap_or(false);
+        if has_value_decl {
+            continue;
+        }
+        let re_sym_word = regex::Regex::new(&format!(r"\b{}\b", regex::escape(&sym))).ok();
+        let has_value_import = content.lines().any(|line| {
+            let t = line.trim_start();
+            t.starts_with("import ")
+                && !t.starts_with("import type ")
+                && re_sym_word.as_ref().map_or(false, |re| re.is_match(t))
+        });
+        let has_type_import = regex::Regex::new(&format!(
+            r#"(?m)^[ \t]*import\s+type\s+\{{[^}}]*\b{}\b"#,
+            regex::escape(&sym)
+        ))
+        .map(|re| re.is_match(content))
+        .unwrap_or(false)
+            || regex::Regex::new(&format!(
+                r"(?m)^[ \t]*(?:export\s+)?(?:interface|type)\s+{}\b",
+                regex::escape(&sym)
+            ))
+            .map(|re| re.is_match(content))
+            .unwrap_or(false);
+        // Also strip if NOT value-imported/declared AND either explicitly type-imported or missing completely
+        if has_type_import && !has_value_import {
+            to_remove.push(sym);
+        }
+    }
+    for sym in to_remove {
+        if let Ok(re_rm) = regex::Regex::new(&format!(
+            r"(?m)^[ \t]*export\s+default\s+{}\s*;?[ \t]*\r?\n?",
+            regex::escape(&sym)
+        )) {
+            out = re_rm.replace_all(&out, "").to_string();
+        }
+    }
+    out
+}
+
+/// Renames destructured component parameter bindings (`function Page({ items = [] })`) when the
+/// exact same identifier is also declared with `useState` at the top level of THAT SAME component's
+/// block body (`TS2300`). Scope-aware per component so sibling components (and expression-body
+/// arrow components like `const Hero = ({ msg }) => <h1>{msg}</h1>`) are never touched.
+pub fn fix_duplicate_prop_state_identifiers(content: &str) -> String {
+    if !content.contains("useState") {
+        return content.to_string();
+    }
+    let Ok(re_state) = regex::Regex::new(r"\bconst\s+\[\s*([a-z_$][A-Za-z0-9_$]*)\s*,") else {
+        return content.to_string();
+    };
+    let Ok(re_sig_start) = regex::Regex::new(
+        r"(?:export\s+default\s+|export\s+)?function\s+[A-Z][A-Za-z0-9_]*\s*(?:<[^>\n]*>)?\s*\(\s*\{|(?:export\s+)?const\s+[A-Z][A-Za-z0-9_]*\s*(?::[^=\n]+)?=\s*(?:async\s+)?\(\s*\{",
+    ) else {
+        return content.to_string();
+    };
+
+    /// Extracts `const [ident, ...]` bindings declared at brace depth 0 of `body_inner`
+    /// (i.e. top level of the component function body, respecting React's Rules of Hooks
+    /// and ignoring declarations inside nested helper functions/components).
+    fn collect_top_level_state_vars(body_inner: &str, re_state: &regex::Regex) -> Vec<String> {
+        let mut top_level_buf = String::with_capacity(body_inner.len());
+        let bytes = body_inner.as_bytes();
+        let mut i = 0usize;
+        let mut depth = 0usize;
+        let mut quote: Option<u8> = None;
+        let mut in_line_comment = false;
+        let mut in_block_comment = false;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_line_comment {
+                if b == b'\n' {
+                    in_line_comment = false;
+                    top_level_buf.push('\n');
+                }
+                i += 1;
+                continue;
+            }
+            if in_block_comment {
+                if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    in_block_comment = false;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(q) = quote {
+                if b == b'\\' && i + 1 < bytes.len() {
+                    if depth == 0 {
+                        top_level_buf.push(' ');
+                    }
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+                if depth == 0 {
+                    top_level_buf.push(' ');
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                in_line_comment = true;
+                i += 2;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+            if b == b'"' || b == b'\'' || b == b'`' {
+                quote = Some(b);
+                if depth == 0 {
+                    top_level_buf.push(' ');
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'{' {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            if b == b'}' {
+                depth = depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if depth == 0 {
+                if let Some(ch) = body_inner[i..].chars().next() {
+                    top_level_buf.push(ch);
+                    i += ch.len_utf8();
+                    continue;
+                }
+            }
+            i += 1;
+        }
+
+        let mut vars = Vec::new();
+        for cap in re_state.captures_iter(&top_level_buf) {
+            let v = cap[1].to_string();
+            if !vars.contains(&v) {
+                vars.push(v);
+            }
+        }
+        vars
+    }
+
+    let bytes = content.as_bytes();
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+
+    for m in re_sig_start.find_iter(content) {
+        let open_brace = m.end() - 1; // points to `{`
+        let Some(open_paren) = content[m.start()..open_brace].rfind('(').map(|off| m.start() + off) else {
+            continue;
+        };
+        let Some(close_brace) = find_balanced_delimiter_bytes(content, open_brace, b'{', b'}') else {
+            continue;
+        };
+        let Some(close_paren) = find_balanced_delimiter_bytes(content, open_paren, b'(', b')') else {
+            continue;
+        };
+
+        // Locate the function block body `{ ... }` right after the parameter list (skipping return type & `=>`).
+        // Expression-body arrows `({ x }) => (<div />)` have `(` or `<` after `=>`, never a `{` block body.
+        let mut p = close_paren + 1;
+        while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        // Skip optional TypeScript return type annotation `: ...` up to `{` or `=>`
+        if p < bytes.len() && bytes[p] == b':' {
+            p += 1;
+            let mut angle_or_paren: usize = 0;
+            let mut type_brace: usize = 0;
+            while p < bytes.len() {
+                let b = bytes[p];
+                if b == b'(' || b == b'<' || b == b'[' {
+                    angle_or_paren += 1;
+                } else if b == b')' || b == b']' {
+                    angle_or_paren = angle_or_paren.saturating_sub(1);
+                } else if b == b'>' {
+                    // Check for `=>` arrow
+                    if p > 0 && bytes[p - 1] == b'=' && angle_or_paren == 0 && type_brace == 0 {
+                        p += 1;
+                        break;
+                    }
+                    angle_or_paren = angle_or_paren.saturating_sub(1);
+                } else if b == b'{' {
+                    // For `function Foo({ a }): JSX.Element {`, top-level `{` starts the body
+                    // unless preceded by `=>` or inside an object return type.
+                    if angle_or_paren == 0 && type_brace == 0 {
+                        let before_brace = content[close_paren + 1..p].trim();
+                        if !before_brace.ends_with(':') && !before_brace.ends_with('|') && !before_brace.ends_with('&') {
+                            break;
+                        }
+                    }
+                    type_brace += 1;
+                } else if b == b'}' {
+                    type_brace = type_brace.saturating_sub(1);
+                }
+                p += 1;
+            }
+            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+        }
+        // Skip `=>` for arrow components
+        if p + 1 < bytes.len() && bytes[p] == b'=' && bytes[p + 1] == b'>' {
+            p += 2;
+            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+        }
+        if p >= bytes.len() || bytes[p] != b'{' {
+            // Expression-body arrow component (`=> (...)` or `=> <div/>`): cannot declare `useState`.
+            continue;
+        }
+        let body_open = p;
+        let Some(body_close) = find_balanced_delimiter_bytes(content, body_open, b'{', b'}') else {
+            continue;
+        };
+        let body_inner = &content[body_open + 1..body_close];
+        if !body_inner.contains("useState") {
+            continue;
+        }
+
+        let local_state_vars = collect_top_level_state_vars(body_inner, &re_state);
+        if local_state_vars.is_empty() {
+            continue;
+        }
+
+        let orig_params = &content[open_brace + 1..close_brace];
+        let mut params = orig_params.to_string();
+        for v in &local_state_vars {
+            // Only match bare parameter name `v` (optionally followed by `= ...`), never `orig: v`
+            if let Ok(re_param) = regex::Regex::new(&format!(
+                r"(^|[,\s])({})(\s*(?:=|,|$))",
+                regex::escape(v)
+            )) {
+                params = re_param
+                    .replace_all(&params, |pc: &regex::Captures| {
+                        let sep = &pc[1];
+                        let ident = &pc[2];
+                        let tail = &pc[3];
+                        format!("{}{}: _prop_{}{}", sep, ident, ident, tail)
+                    })
+                    .to_string();
+            }
+        }
+        if params != orig_params {
+            replacements.push((open_brace + 1, close_brace, params));
+        }
+    }
+
+    if replacements.is_empty() {
+        return content.to_string();
+    }
+    let mut out = String::with_capacity(content.len() + 32);
+    let mut cursor = 0usize;
+    for (start, end, repl) in replacements {
+        if start < cursor {
+            continue;
+        }
+        out.push_str(&content[cursor..start]);
+        out.push_str(&repl);
+        cursor = end;
+    }
+    out.push_str(&content[cursor..]);
+    out
+}
+
+/// Redirects or strips forbidden imports from Next.js App Router route modules
+/// (`@/app/**/page`, `layout`, `loading`, `error`, `not-found`, `template`, `default`, `global-error`, `route`)
+/// before `validate_file_with_abstract_rules` rule 5b runs:
+/// - Named / type imports (`import { Role } from '@/app/page'`) -> redirected to `'@/types'`
+/// - Mixed default + named imports (`import Home, { Role } from '@/app/page'`) -> `import { Role } from '@/types';`
+/// - Bare default / namespace imports (`import Home from '@/app/page'`) -> stripped cleanly.
+pub fn sanitize_forbidden_app_router_route_imports(content: &str, rel_path: &str) -> String {
+    let path_lower = rel_path.replace('\\', "/").to_lowercase();
+    if path_lower.contains(".test.") || path_lower.contains(".spec.") || path_lower.contains("__tests__") {
+        return content.to_string();
+    }
+
+    let is_app_router_route_import_spec = |spec: &str| -> bool {
+        let raw = spec.split(['?', '#']).next().unwrap_or(spec).trim().replace('\\', "/");
+        let s_low = raw.to_lowercase();
+        let resolved_opt = if let Some(sub) = s_low.strip_prefix("@/app/") {
+            Some(format!("src/app/{}", sub))
+        } else if let Some(sub) = s_low.strip_prefix("~/app/") {
+            Some(format!("src/app/{}", sub))
+        } else if s_low.starts_with("src/app/") || s_low.starts_with("app/") {
+            Some(s_low.clone())
+        } else if s_low.starts_with("./") || s_low.starts_with("../") {
+            let norm_cur = path_lower.trim_start_matches("./");
+            let parent = std::path::Path::new(norm_cur)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(""));
+            let joined = parent.join(&s_low);
+            let mut parts: Vec<String> = Vec::new();
+            for comp in joined.components() {
+                match comp {
+                    std::path::Component::Normal(c) => parts.push(c.to_string_lossy().to_string()),
+                    std::path::Component::ParentDir => {
+                        parts.pop();
+                    }
+                    _ => {}
+                }
+            }
+            let joined_str = parts.join("/");
+            if joined_str.starts_with("src/app/") || joined_str.starts_with("app/") {
+                Some(joined_str)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(resolved) = resolved_opt else {
+            return false;
+        };
+        let last_seg = resolved.rsplit('/').next().unwrap_or("");
+        let stem = last_seg
+            .strip_suffix(".tsx")
+            .or_else(|| last_seg.strip_suffix(".ts"))
+            .or_else(|| last_seg.strip_suffix(".jsx"))
+            .or_else(|| last_seg.strip_suffix(".js"))
+            .unwrap_or(last_seg);
+        matches!(
+            stem,
+            "page" | "layout" | "loading" | "error" | "not-found" | "template" | "default" | "global-error" | "route"
+        )
+    };
+
+    let raw_lines: Vec<&str> = content.lines().collect();
+    let mut out_lines: Vec<String> = Vec::with_capacity(raw_lines.len());
+    let mut changed = false;
+    let mut idx = 0usize;
+
+    while idx < raw_lines.len() {
+        let t = raw_lines[idx].trim();
+        if t.starts_with("import ") || t.starts_with("import{") || (t.starts_with("export ") && t.contains(" from ")) {
+            let mut end_l = idx;
+            let mut stmt = raw_lines[idx].to_string();
+            let is_side_effect = t.starts_with("import '") || t.starts_with("import \"");
+            if !is_side_effect {
+                while !stmt.contains(" from ")
+                    && !stmt.contains("from'")
+                    && !stmt.contains("from\"")
+                    && !stmt.trim_end().ends_with(';')
+                    && end_l + 1 < raw_lines.len()
+                {
+                    end_l += 1;
+                    stmt.push('\n');
+                    stmt.push_str(raw_lines[end_l]);
+                }
+            }
+            let flat = stmt.replace('\n', " ");
+            let flat_trim = flat.trim();
+            if let Some(spec) = extract_import_specifier(flat_trim) {
+                if is_app_router_route_import_spec(&spec) {
+                    changed = true;
+                    if flat_trim.starts_with("import") {
+                        if let (Some(ob), Some(cb)) = (flat_trim.find('{'), flat_trim.find('}')) {
+                            if ob < cb {
+                                let named_part = flat_trim[ob..=cb].trim();
+                                let is_type_kw = flat_trim.starts_with("import type ") || flat_trim.starts_with("import type{");
+                                if is_type_kw {
+                                    out_lines.push(format!("import type {} from '@/types';", named_part));
+                                } else {
+                                    out_lines.push(format!("import {} from '@/types';", named_part));
+                                }
+                            }
+                        }
+                        // Default/namespace-only imports from a route module are dropped cleanly.
+                    }
+                    idx = end_l + 1;
+                    continue;
+                }
+            }
+            for k in idx..=end_l {
+                out_lines.push(raw_lines[k].to_string());
+            }
+            idx = end_l + 1;
+            continue;
+        }
+        out_lines.push(raw_lines[idx].to_string());
+        idx += 1;
+    }
+
+    if !changed {
+        return content.to_string();
+    }
+    let mut joined = out_lines.join("\n");
+    if content.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
+/// Widens unannotated `useState(initialItems)` to `useState<any[]>(initialItems)` in UI files
+/// that also fetch API data, when `initialItems` is a local unannotated object-array literal
+/// (`const initialItems = [{ ... }]`). Prevents `TS2345` collisions with relaxed optional fields
+/// in `@/types` (`reconcile_model_and_type_contracts_in_project`).
+pub fn widen_inferred_local_array_usestate_in_ui(code: &str) -> String {
+    if !code.contains("useState(") || (!code.contains("fetch(") && !code.contains("axios.")) {
+        return code.to_string();
+    }
+    let Ok(re_arr_const) = regex::Regex::new(r"(?m)^\s*const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\[\s*\{") else {
+        return code.to_string();
+    };
+    let mut arr_idents: Vec<String> = Vec::new();
+    for cap in re_arr_const.captures_iter(code) {
+        let name = cap[1].to_string();
+        if !arr_idents.contains(&name) {
+            arr_idents.push(name);
+        }
+    }
+    if arr_idents.is_empty() {
+        return code.to_string();
+    }
+    let mut out = code.to_string();
+    for ident in arr_idents {
+        if let Ok(re_state) = regex::Regex::new(&format!(
+            r"\buseState\s*\(\s*{}\s*\)",
+            regex::escape(&ident)
+        )) {
+            out = re_state
+                .replace_all(&out, format!("useState<any[]>({})", ident))
+                .into_owned();
+        }
+    }
+    out
+}
+
+/// Fixes `TS2339: Property 'checked' does not exist on type 'EventTarget & (HTMLSelectElement | HTMLInputElement)'`
+/// when a union `React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>` handler
+/// destructures `checked` or `files` directly from `event.target`.
+pub fn sanitize_union_change_event_target_destructuring(code: &str) -> String {
+    if !code.contains("ChangeEvent<")
+        || (!code.contains("HTMLSelectElement") && !code.contains("HTMLTextAreaElement"))
+        || (!code.contains("checked") && !code.contains("files"))
+    {
+        return code.to_string();
+    }
+    let Ok(re_union_ev) = regex::Regex::new(r"ChangeEvent<[^>]*\|[^>]*>") else {
+        return code.to_string();
+    };
+    if !re_union_ev.is_match(code) {
+        return code.to_string();
+    }
+    let Ok(re_destr) = regex::Regex::new(
+        r"(?m)(const\s+\{[^}\n]*\b(?:checked|files)\b[^}\n]*\}\s*=\s*)([A-Za-z_$][A-Za-z0-9_$]*\.target)(\s*;)",
+    ) else {
+        return code.to_string();
+    };
+    re_destr
+        .replace_all(code, "${1}(${2} as any)${3}")
+        .into_owned()
 }
 
 /// Traverses all source files in `src/` and runs AST import sanitization
@@ -15363,6 +16184,149 @@ pub fn ensure_undeclared_toggle_states(content: &str) -> String {
         }
     }
 
+    result
+}
+
+/// Scope-aware general fallback for undeclared React `[state, setState]` pairs in UI components:
+/// when a component body calls a standalone `setFoo(...)` setter and neither `setFoo` nor `foo`
+/// is declared, imported, or passed as a prop, injects `const [foo, setFoo] = useState<any>(<default>);`
+/// at the top of THAT component's body and ensures `useState` is imported from `'react'`.
+pub fn ensure_undeclared_react_states(content: &str) -> String {
+    if !content.contains("set") {
+        return content.to_string();
+    }
+    let Ok(re_setter_call) = regex::Regex::new(r"(?:^|[^A-Za-z0-9_$.])(set([A-Z][A-Za-z0-9_]*))\s*\(") else {
+        return content.to_string();
+    };
+    let Ok(re_comp_start) = regex::Regex::new(
+        r"(?m)^(?:export\s+(?:default\s+)?)?(?:(?:async\s+)?function\s+[A-Z][A-Za-z0-9_]*\s*(?:<[^>\n]*>)?\s*\([^)]*\)(?:\s*:\s*[^={\n]+)?\s*\{|const\s+[A-Z][A-Za-z0-9_]*(?:\s*:\s*[^=\n]+)?\s*=\s*(?:async\s*)?\([^)]*\)(?:\s*:\s*[^={\n]+)?\s*=>\s*\{)",
+    ) else {
+        return content.to_string();
+    };
+
+    const DENYLIST: &[&str] = &[
+        "setTimeout",
+        "setInterval",
+        "setImmediate",
+        "setValue",
+        "setError",
+        "setFocus",
+        "setHeader",
+        "setCookie",
+        "setItem",
+        "setAttribute",
+        "setState",
+        "setSearchParams",
+        "setParams",
+        "setQueryData",
+        "setFieldValue",
+        "setFieldError",
+        "setFieldTouched",
+        "setSubmitting",
+        "setProperty",
+    ];
+
+    let mut insertions: Vec<(usize, String)> = Vec::new();
+    let mut needs_use_state_import = false;
+
+    for m in re_comp_start.find_iter(content) {
+        let body_open = m.end() - 1;
+        let Some(body_close) = find_balanced_delimiter_bytes(content, body_open, b'{', b'}') else {
+            continue;
+        };
+        let header_slice = &content[m.start()..body_open];
+        let body_slice = &content[body_open + 1..body_close];
+
+        let mut missing_in_comp: Vec<(String, String)> = Vec::new();
+        for cap in re_setter_call.captures_iter(body_slice) {
+            let setter_name = cap[1].to_string();
+            let suffix = &cap[2];
+            if DENYLIST.contains(&setter_name.as_str()) {
+                continue;
+            }
+            let var_name = format!("{}{}", suffix[..1].to_ascii_lowercase(), &suffix[1..]);
+            if missing_in_comp.iter().any(|(v, _)| v == &var_name) {
+                continue;
+            }
+            let setter_esc = regex::escape(&setter_name);
+            let var_esc = regex::escape(&var_name);
+
+            let setter_declared = regex::Regex::new(&format!(
+                r"(?:\[\s*[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*{s}\s*\]|\b(?:const|let|var|function)\s+{s}\b|\bimport\b[^;\n]*\b{s}\b|\bprops\.{s}\b)",
+                s = setter_esc
+            ))
+            .map(|r| r.is_match(content))
+            .unwrap_or(true);
+
+            let var_declared = regex::Regex::new(&format!(
+                r"(?:\b(?:const|let|var|function)\s+{v}\b|\[\s*{v}\s*,|\bimport\b[^;\n]*\b{v}\b|\bprops\.{v}\b)",
+                v = var_esc
+            ))
+            .map(|r| r.is_match(content))
+            .unwrap_or(true);
+
+            let in_header_props = regex::Regex::new(&format!(r"\b(?:{}|{})\b", setter_esc, var_esc))
+                .map(|r| r.is_match(header_slice))
+                .unwrap_or(true);
+
+            if !setter_declared && !var_declared && !in_header_props {
+                missing_in_comp.push((var_name, setter_name));
+            }
+        }
+
+        if !missing_in_comp.is_empty() {
+            let mut decl_block = String::new();
+            for (var_name, setter_name) in missing_in_comp {
+                let low = var_name.to_ascii_lowercase();
+                let is_array_used = body_slice.contains(&format!("{}.map(", var_name))
+                    || body_slice.contains(&format!("{}?.map(", var_name))
+                    || body_slice.contains(&format!("{}.filter(", var_name))
+                    || body_slice.contains(&format!("{}.length", var_name))
+                    || body_slice.contains(&format!("{}?.length", var_name))
+                    || body_slice.contains(&format!("Array.isArray({})", var_name))
+                    || low.ends_with("list")
+                    || low.ends_with("items")
+                    || low.ends_with("rows")
+                    || low.ends_with("entries")
+                    || low.ends_with("records")
+                    || low.ends_with("tabledata")
+                    || low.ends_with("chartdata")
+                    || low.ends_with("series");
+                let is_bool_used = body_slice.contains(&format!("{}(true)", setter_name))
+                    || body_slice.contains(&format!("{}(false)", setter_name));
+                let is_obj_used = body_slice.contains(&format!("{}.", var_name))
+                    || body_slice.contains(&format!("{}?.", var_name));
+
+                let default_init = if is_array_used {
+                    "[]"
+                } else if is_bool_used && !is_obj_used {
+                    "false"
+                } else if is_obj_used {
+                    "{}"
+                } else {
+                    "null"
+                };
+                decl_block.push_str(&format!(
+                    "\n  const [{}, {}] = useState<any>({});",
+                    var_name, setter_name, default_init
+                ));
+            }
+            insertions.push((body_open + 1, decl_block));
+            needs_use_state_import = true;
+        }
+    }
+
+    if insertions.is_empty() {
+        return content.to_string();
+    }
+
+    let mut result = content.to_string();
+    for (pos, decl) in insertions.into_iter().rev() {
+        result.insert_str(pos, &decl);
+    }
+    if needs_use_state_import {
+        result = ensure_react_and_next_hook_imports(&result);
+    }
     result
 }
 
@@ -19392,6 +20356,11 @@ fn build_industry_navbar_tsx(
         ""
     };
     let _ = nav_extra_imports;
+    let mut nav_hide_prefixes = collect_nested_layout_route_prefixes(proj_dir);
+    if !nav_hide_prefixes.iter().any(|p| p == "/dashboard") {
+        nav_hide_prefixes.insert(0, "/dashboard".to_string());
+    }
+    let nav_hide_guard = build_pathname_hide_guard_line("pathname", &nav_hide_prefixes);
 
     format!(
 r#""use client";
@@ -19413,7 +20382,7 @@ const Navbar: React.FC<NavbarProps> = () => {{
   const pathname = usePathname();
 {}  const [mobileOpen, setMobileOpen] = useState(false);
 
-  if (pathname?.startsWith('/dashboard')) return null;
+  {}
 
   return (
     <header className="sticky top-0 z-50 w-full backdrop-blur-md border-b shadow-sm {}">
@@ -19496,6 +20465,7 @@ export default Navbar;
         tier_only_import,
         links_js.join(",\n"),
         nav_state_hook,
+        nav_hide_guard.trim(),
         header_bg,
         logo_jsx,
         name_jsx,
@@ -21939,26 +22909,20 @@ export default function DynamicWorkspaceSubpage() {{
     // and `/<slug>/[id]/page.tsx` so Edit/Detail/Delete buttons work across every entity resource.
     ensure_api_item_crud_and_edit_pages(proj_dir, meta, schema_ir_opt.as_ref());
 
-    // 5. Repair empty Navbar / Footer / DashboardLayout shells so every generated page is reachable
-    let mut nav_links: Vec<(String, String)> = vec![("/dashboard".to_string(), "Dashboard".to_string())];
-    for (r, l) in meta.domain_routes.iter().take(3) {
-        nav_links.push((r.clone(), l.clone()));
-    }
-    if meta.include_pricing {
-        nav_links.push(("/pricing".to_string(), "Pricing".to_string()));
-    }
-    nav_links.push(("/about".to_string(), "About".to_string()));
-    if meta.include_blog {
-        nav_links.push(("/blog".to_string(), "Blog".to_string()));
-    }
+    // 5. Repair or synthesize Navbar / Footer / DashboardLayout shells so every generated page is reachable
+    let nav_links = build_default_nav_links(meta);
 
-    let comp_dir = if proj_dir.join("src/components").is_dir() {
+    let comp_dir = if proj_dir.join("src/components").is_dir() || proj_dir.join("src").is_dir() {
         proj_dir.join("src/components")
     } else {
         proj_dir.join("components")
     };
     let navbar_path = comp_dir.join("Navbar.tsx");
-    if navbar_path.is_file() {
+    let has_navbar_jsx = comp_dir.join("Navbar.jsx").is_file();
+    if !navbar_path.is_file() && !has_navbar_jsx {
+        let _ = std::fs::create_dir_all(&comp_dir);
+        let _ = std::fs::write(&navbar_path, build_industry_navbar_tsx(proj_dir, meta, &nav_links));
+    } else if navbar_path.is_file() {
         if let Ok(nav_src) = std::fs::read_to_string(&navbar_path) {
             let domain_hits = meta
                 .domain_routes
@@ -22056,7 +23020,11 @@ export default function DynamicWorkspaceSubpage() {{
     }
 
     let footer_path = comp_dir.join("Footer.tsx");
-    if footer_path.is_file() {
+    let has_footer_jsx = comp_dir.join("Footer.jsx").is_file();
+    if !footer_path.is_file() && !has_footer_jsx {
+        let _ = std::fs::create_dir_all(&comp_dir);
+        let _ = std::fs::write(&footer_path, build_industry_footer_tsx(meta));
+    } else if footer_path.is_file() {
         if let Ok(foot_src) = std::fs::read_to_string(&footer_path) {
             if (!foot_src.contains("<Link") && !foot_src.contains("href="))
                 || (!foot_src.contains("/legal/terms") && !foot_src.contains("/pricing"))
@@ -22368,9 +23336,448 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     let meta = detect_project_meta_and_profile(proj_dir);
     ensure_complete_service_pages_and_shell(proj_dir, &meta);
     ensure_marketing_chrome_hidden_in_workspace(proj_dir);
+    ensure_root_layout_mounts_navbar_footer(proj_dir);
+    reconcile_undeclared_jsx_components_in_project(proj_dir);
+    reconcile_type_only_enum_value_access_in_project(proj_dir);
+    ensure_use_toast_canonical_exports(proj_dir);
     reconcile_use_user_hook_session_fallback(proj_dir);
     reconcile_all_hooks_duplicate_shared_types(proj_dir);
     sync_src_app_into_root_app_if_present(proj_dir);
+}
+
+fn build_default_nav_links(meta: &ProjectServiceMeta) -> Vec<(String, String)> {
+    let mut nav_links: Vec<(String, String)> = vec![("/dashboard".to_string(), "Dashboard".to_string())];
+    for (r, l) in meta.domain_routes.iter().take(3) {
+        nav_links.push((r.clone(), l.clone()));
+    }
+    if meta.include_pricing {
+        nav_links.push(("/pricing".to_string(), "Pricing".to_string()));
+    }
+    nav_links.push(("/about".to_string(), "About".to_string()));
+    if meta.include_blog {
+        nav_links.push(("/blog".to_string(), "Blog".to_string()));
+    }
+    nav_links
+}
+
+/// Widens narrow inline string-literal unions inside React UI hooks, callback parameters, and
+/// non-exported local `type` aliases (`useState<'Dashboard' | 'Audits'>(...)` -> `useState<string>(...)`,
+/// `(page: 'Dashboard' | 'Audits') =>` -> `(page: string) =>`,
+/// `type View = 'Dashboard' | 'Audits';` -> `type View = 'Dashboard' | 'Audits' | string;`)
+/// so new tabs/links or `.map((v) => ...)` never trigger `TS2345`, while preserving `interface`
+/// and `export type` contracts.
+fn widen_narrow_string_literal_unions_in_ui(code: &str) -> String {
+    let Ok(re_state) = regex::Regex::new(
+        r#"\buseState\s*<\s*(?:'[^'\n]{1,40}'|"[^"\n]{1,40}")(?:\s*\|\s*(?:'[^'\n]{1,40}'|"[^"\n]{1,40}"))+\s*>\("#,
+    ) else {
+        return code.to_string();
+    };
+    let Ok(re_param) = regex::Regex::new(
+        r#"([(,]\s*[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*)(?:'[^'\n]{1,40}'|"[^"\n]{1,40}")(?:\s*\|\s*(?:'[^'\n]{1,40}'|"[^"\n]{1,40}"))+"#,
+    ) else {
+        return re_state.replace_all(code, "useState<string>(").into_owned();
+    };
+    let re_local_str_union_type = regex::Regex::new(
+        r#"^(\s*type\s+[A-Z][A-Za-z0-9_]*\s*=\s*(?:'[^'\n]{1,40}'|"[^"\n]{1,40}")(?:\s*\|\s*(?:'[^'\n]{1,40}'|"[^"\n]{1,40}"))+)(\s*;?\s*)$"#,
+    )
+    .ok();
+    let mut lines_out: Vec<String> = Vec::new();
+    for line in code.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("export type ")
+            || trimmed.starts_with("export interface ")
+            || trimmed.starts_with("interface ")
+        {
+            lines_out.push(line.to_string());
+            continue;
+        }
+        if trimmed.starts_with("type ") {
+            if let Some(ref re_lt) = re_local_str_union_type {
+                if !trimmed.contains("| string") && re_lt.is_match(line) {
+                    let widened = re_lt.replace(line, "${1} | string${2}").into_owned();
+                    lines_out.push(widened);
+                    continue;
+                }
+            }
+            lines_out.push(line.to_string());
+            continue;
+        }
+        let s1 = re_state.replace_all(line, "useState<string>(");
+        let s2 = re_param.replace_all(&s1, "${1}string");
+        lines_out.push(s2.into_owned());
+    }
+    let mut joined = lines_out.join("\n");
+    if code.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
+/// Eliminates TypeScript `TS2693` (`'FooStatus' only refers to a type, but is being used as a value here`)
+/// across the project: when a type-only `export type <Name> = ...` in `src/types/**` or `src/shared/models/**`
+/// is accessed as a runtime enum object (`<Name>.MEMBER`) in any source file, merges a matching runtime
+/// `export const <Name>: Record<string, any> = { ... };` alongside the type declaration.
+pub fn reconcile_type_only_enum_value_access_in_project(proj_dir: &std::path::Path) {
+    let Ok(re_export_type) = regex::Regex::new(r"(?m)^\s*export\s+type\s+([A-Z][A-Za-z0-9_]*)\s*=\s*([^;\r\n]+);?") else {
+        return;
+    };
+    let mut type_defs: std::collections::BTreeMap<String, (std::path::PathBuf, Vec<String>)> =
+        std::collections::BTreeMap::new();
+
+    for rel_dir in ["src/types", "types", "src/shared/models", "src/models"] {
+        let dir = proj_dir.join(rel_dir);
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut stack = vec![dir];
+        while let Some(cur) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&cur) else { continue };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if ext != "ts" && ext != "tsx" {
+                    continue;
+                }
+                let Ok(content) = std::fs::read_to_string(&p) else { continue };
+                for cap in re_export_type.captures_iter(&content) {
+                    let Some(name) = cap.get(1).map(|m| m.as_str()) else { continue };
+                    let rhs = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+                    let has_runtime_val = content.contains(&format!("export const {}", name))
+                        || content.contains(&format!("export let {}", name))
+                        || content.contains(&format!("export enum {}", name))
+                        || content.contains(&format!("export class {}", name))
+                        || content.contains(&format!("export function {}", name));
+                    if has_runtime_val {
+                        continue;
+                    }
+                    let mut union_members = Vec::new();
+                    for part in rhs.split('|') {
+                        let t = part.trim();
+                        if (t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2)
+                            || (t.starts_with('"') && t.ends_with('"') && t.len() >= 2)
+                        {
+                            let inner = &t[1..t.len() - 1];
+                            if !inner.is_empty()
+                                && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ')
+                            {
+                                union_members.push(inner.to_string());
+                            }
+                        }
+                    }
+                    type_defs
+                        .entry(name.to_string())
+                        .or_insert_with(|| (p.clone(), union_members));
+                }
+            }
+        }
+    }
+
+    if type_defs.is_empty() {
+        return;
+    }
+
+    let Ok(re_member_access) = regex::Regex::new(r"\b([A-Z][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\b") else {
+        return;
+    };
+    let mut observed_members: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+
+    for scan_root in ["src", "app", "components"] {
+        let root = proj_dir.join(scan_root);
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![root];
+        while let Some(cur) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&cur) else { continue };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    let dn = entry.file_name().to_string_lossy().to_string();
+                    if dn != "node_modules" && !dn.starts_with('.') {
+                        stack.push(p);
+                    }
+                    continue;
+                }
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if !matches!(ext, "ts" | "tsx" | "js" | "jsx") {
+                    continue;
+                }
+                let Ok(src) = std::fs::read_to_string(&p) else { continue };
+                for line in src.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("//")
+                        || trimmed.starts_with('*')
+                        || trimmed.starts_with("import ")
+                        || trimmed.starts_with("export type ")
+                        || trimmed.starts_with("type ")
+                    {
+                        continue;
+                    }
+                    for cap in re_member_access.captures_iter(line) {
+                        let Some(ty_name) = cap.get(1).map(|m| m.as_str()) else { continue };
+                        let Some(mem) = cap.get(2).map(|m| m.as_str()) else { continue };
+                        if type_defs.contains_key(ty_name) {
+                            observed_members
+                                .entry(ty_name.to_string())
+                                .or_default()
+                                .insert(mem.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (ty_name, members) in observed_members {
+        if members.is_empty() {
+            continue;
+        }
+        let Some((def_path, union_vals)) = type_defs.get(&ty_name) else { continue };
+        let Ok(mut orig) = std::fs::read_to_string(def_path) else { continue };
+        if orig.contains(&format!("export const {}", ty_name))
+            || orig.contains(&format!("export enum {}", ty_name))
+        {
+            continue;
+        }
+        let mut entries: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        for u in union_vals {
+            let key: String = u
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+                .collect();
+            if !key.is_empty() && key.chars().next().map_or(false, |c| c.is_ascii_alphabetic()) {
+                entries.insert(key, u.clone());
+            }
+        }
+        for m in members {
+            entries.entry(m.clone()).or_insert_with(|| m.clone());
+        }
+        let kv_lines: Vec<String> = entries
+            .into_iter()
+            .map(|(k, v)| format!("  {}: '{}',", k, esc_js_single(&v)))
+            .collect();
+        let const_block = format!(
+            "\nexport const {}: Record<string, any> = {{\n{}\n}};\n",
+            ty_name,
+            kv_lines.join("\n")
+        );
+        orig.push_str(&const_block);
+        let _ = std::fs::write(def_path, orig);
+    }
+}
+
+/// Ensures `src/app/layout.tsx` (or `app/layout.tsx`) actually mounts `<Navbar />` and `<Footer />`
+/// inside `<Providers>...</Providers>` / `<SessionProvider>...</SessionProvider>` / `<body>...</body>`,
+/// synthesizing missing `Navbar.tsx` / `Footer.tsx` when absent in Next.js/Electron projects.
+pub fn ensure_root_layout_mounts_navbar_footer(proj_dir: &std::path::Path) {
+    if crate::templates_expo::is_expo_project_dir(proj_dir) {
+        return;
+    }
+    let layout_candidates = ["src/app/layout.tsx", "src/app/layout.jsx", "app/layout.tsx", "app/layout.jsx"];
+    if !layout_candidates.iter().any(|r| proj_dir.join(r).is_file()) {
+        return;
+    }
+    let nav_candidates = [
+        "src/components/Navbar.tsx",
+        "src/components/Navbar.jsx",
+        "components/Navbar.tsx",
+        "components/Navbar.jsx",
+    ];
+    let foot_candidates = [
+        "src/components/Footer.tsx",
+        "src/components/Footer.jsx",
+        "components/Footer.tsx",
+        "components/Footer.jsx",
+    ];
+    let mut has_nav_comp = nav_candidates.iter().any(|r| proj_dir.join(r).is_file());
+    let mut has_foot_comp = foot_candidates.iter().any(|r| proj_dir.join(r).is_file());
+
+    if (!has_nav_comp || !has_foot_comp) && proj_dir.join("package.json").is_file() {
+        let meta = detect_project_meta_and_profile(proj_dir);
+        let nav_links = build_default_nav_links(&meta);
+        if meta.include_pricing {
+            ensure_user_tier_hook(proj_dir, &meta);
+        }
+        let comp_dir = if proj_dir.join("src/components").is_dir() || proj_dir.join("src").is_dir() {
+            proj_dir.join("src/components")
+        } else {
+            proj_dir.join("components")
+        };
+        let _ = std::fs::create_dir_all(&comp_dir);
+        if !has_nav_comp {
+            let _ = std::fs::write(
+                comp_dir.join("Navbar.tsx"),
+                build_industry_navbar_tsx(proj_dir, &meta, &nav_links),
+            );
+        }
+        if !has_foot_comp {
+            let _ = std::fs::write(
+                comp_dir.join("Footer.tsx"),
+                build_industry_footer_tsx(&meta),
+            );
+        }
+        ensure_marketing_chrome_hidden_in_workspace(proj_dir);
+        has_nav_comp = nav_candidates.iter().any(|r| proj_dir.join(r).is_file());
+        has_foot_comp = foot_candidates.iter().any(|r| proj_dir.join(r).is_file());
+    }
+
+    if !has_nav_comp && !has_foot_comp {
+        return;
+    }
+
+    for lay_rel in layout_candidates {
+        let fp = proj_dir.join(lay_rel);
+        let Ok(raw) = std::fs::read_to_string(&fp) else { continue };
+        let mut out = raw.clone();
+
+        if has_nav_comp && !out.contains("<Navbar") {
+            if !out.contains("Navbar from") && !out.contains("Navbar } from") {
+                out = insert_import_after_use_client(&out, "import Navbar from '@/components/Navbar';");
+            }
+            if out.contains("<Providers>") {
+                out = out.replace("<Providers>", "<Providers>\n          <Navbar />");
+            } else if out.contains("<SessionProvider>") {
+                out = out.replace("<SessionProvider>", "<SessionProvider>\n          <Navbar />");
+            } else if let Ok(re_body) = regex::Regex::new(r"(<body\b[^>]*>)") {
+                out = re_body.replace(&out, "${1}\n        <Navbar />").to_string();
+            }
+        }
+
+        if has_foot_comp && !out.contains("<Footer") {
+            if !out.contains("Footer from") && !out.contains("Footer } from") {
+                out = insert_import_after_use_client(&out, "import Footer from '@/components/Footer';");
+            }
+            if out.contains("</Providers>") {
+                out = out.replace("</Providers>", "          <Footer />\n        </Providers>");
+            } else if out.contains("</SessionProvider>") {
+                out = out.replace("</SessionProvider>", "          <Footer />\n        </SessionProvider>");
+            } else if out.contains("</body>") {
+                out = out.replace("</body>", "        <Footer />\n      </body>");
+            }
+        }
+
+        if out != raw {
+            let _ = std::fs::write(&fp, out);
+        }
+    }
+}
+
+/// Scans Next.js App Router pages (`src/app/**/page.tsx`, `app/**/page.tsx`) for PascalCase JSX components
+/// (like `<AuditCard />`) that are used in JSX without any import or declaration, and either imports a
+/// matching local component file or appends an SSR-safe fallback component definition (`ReferenceError` guard).
+pub fn reconcile_undeclared_jsx_components_in_project(proj_dir: &std::path::Path) {
+    if crate::templates_expo::is_expo_project_dir(proj_dir) {
+        return;
+    }
+    let Ok(re_jsx_tag) = regex::Regex::new(r"(?:^|[^A-Za-z0-9_$.])<([A-Z][A-Za-z0-9_]*)(?:[\s/>])") else {
+        return;
+    };
+
+    fn collect_pages(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if name != "api" && !name.starts_with('.') {
+                    collect_pages(&p, out);
+                }
+            } else if p.is_file() {
+                let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if matches!(fname, "page.tsx" | "page.jsx") {
+                    out.push(p);
+                }
+            }
+        }
+    }
+
+    let mut page_files = Vec::new();
+    for root in ["src/app", "app"] {
+        let p = proj_dir.join(root);
+        if p.is_dir() {
+            collect_pages(&p, &mut page_files);
+        }
+    }
+
+    for page_path in page_files {
+        let Ok(raw) = std::fs::read_to_string(&page_path) else { continue };
+        let mut updated = raw.clone();
+        let mut missing_tags: Vec<String> = Vec::new();
+
+        for cap in re_jsx_tag.captures_iter(&raw) {
+            let tag = cap[1].to_string();
+            if matches!(
+                tag.as_str(),
+                "React"
+                    | "Fragment"
+                    | "Suspense"
+                    | "StrictMode"
+                    | "ErrorBoundary"
+                    | "Error"
+                    | "Link"
+                    | "Image"
+                    | "Script"
+                    | "Head"
+                    | "SessionProvider"
+                    | "Providers"
+            ) || missing_tags.contains(&tag)
+            {
+                continue;
+            }
+            let is_imported = regex::Regex::new(&format!(
+                r"(?s)\bimport\s+[^;]*\b{}\b",
+                regex::escape(&tag)
+            ))
+            .map(|re| re.is_match(&raw))
+            .unwrap_or(false);
+            let is_declared = regex::Regex::new(&format!(
+                r"(?m)\b(?:function|const|let|var|class)\s+{}\b",
+                regex::escape(&tag)
+            ))
+            .map(|re| re.is_match(&raw))
+            .unwrap_or(false);
+            if !is_imported && !is_declared {
+                missing_tags.push(tag);
+            }
+        }
+
+        if missing_tags.is_empty() {
+            continue;
+        }
+
+        for tag in missing_tags {
+            let local_import = [
+                (format!("src/components/{}.tsx", tag), format!("@/components/{}", tag)),
+                (format!("src/components/{}.jsx", tag), format!("@/components/{}", tag)),
+                (format!("src/renderer/components/{}.tsx", tag), format!("@/renderer/components/{}", tag)),
+                (format!("components/{}.tsx", tag), format!("@/components/{}", tag)),
+            ]
+            .into_iter()
+            .find(|(disk_rel, _)| proj_dir.join(disk_rel).is_file())
+            .map(|(_, imp)| imp);
+
+            if let Some(imp_path) = local_import {
+                updated = insert_import_after_use_client(
+                    &updated,
+                    &format!("import {} from '{}';", tag, imp_path),
+                );
+            } else {
+                updated.push_str(&format!(
+                    "\nfunction {name}(props: any) {{\n  const obj = Object.values(props || {{}}).find((v: any) => v && typeof v === 'object' && !Array.isArray(v)) || props || {{}};\n  const heading = (obj as any).title || (obj as any).name || (obj as any).label || (obj as any).id || '{name}';\n  const detail = (obj as any).description || (obj as any).status || (obj as any).summary || '';\n  return (\n    <div className=\"rounded-xl border border-slate-200/80 bg-white/95 p-5 shadow-sm text-slate-900 space-y-1.5\">\n      <div className=\"font-semibold text-base\">{{String(heading)}}</div>\n      {{detail ? <p className=\"text-sm text-slate-600\">{{String(detail)}}</p> : null}}\n      {{props?.children}}\n    </div>\n  );\n}}\n",
+                    name = tag
+                ));
+            }
+        }
+
+        if updated != raw {
+            let _ = std::fs::write(&page_path, updated);
+        }
+    }
 }
 
 /// Deduplicates locally re-declared entity types/interfaces across ALL hooks (`src/hooks/*`, `hooks/*`)
@@ -22551,17 +23958,145 @@ pub fn reconcile_use_user_hook_session_fallback(proj_dir: &std::path::Path) {
     }
 }
 
-/// When a project defines its own nested workspace shell (`src/app/dashboard/layout.tsx` or
-/// `app/dashboard/layout.tsx`), guards marketing `Navbar.tsx` and `Footer.tsx` via `usePathname()`
-/// so they auto-hide on `/dashboard/**` routes (avoiding duplicate navbars/footers without using
-/// Next.js Route Groups or touching `src/app/layout.tsx`).
-pub fn ensure_marketing_chrome_hidden_in_workspace(proj_dir: &std::path::Path) {
-    let has_dashboard_layout = proj_dir.join("src/app/dashboard/layout.tsx").is_file()
-        || proj_dir.join("src/app/dashboard/layout.jsx").is_file()
-        || proj_dir.join("app/dashboard/layout.tsx").is_file()
-        || proj_dir.join("app/dashboard/layout.jsx").is_file();
-    if !has_dashboard_layout {
+const AUTH_ONBOARDING_CHROME_ROUTES: &[&str] = &[
+    "/login",
+    "/register",
+    "/signin",
+    "/signup",
+    "/forgot-password",
+    "/reset-password",
+    "/auth",
+    "/onboarding",
+];
+
+fn walk_nested_layout_dirs(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut Vec<String>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().to_string();
+        if dir_name == "api" || dir_name.starts_with('.') || dir_name == "node_modules" {
+            continue;
+        }
+        let has_layout = path.join("layout.tsx").is_file() || path.join("layout.jsx").is_file();
+        if has_layout {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let mut segs: Vec<String> = Vec::new();
+                for comp in rel.components() {
+                    let s = comp.as_os_str().to_string_lossy().to_string();
+                    // Strip Next.js route-group wrappers `(portal)`
+                    if s.starts_with('(') && s.ends_with(')') {
+                        continue;
+                    }
+                    if s.starts_with('[') && s.ends_with(']') {
+                        break;
+                    }
+                    segs.push(s);
+                }
+                if !segs.is_empty() {
+                    let prefix = format!("/{}", segs.join("/"));
+                    if !out.contains(&prefix) {
+                        out.push(prefix);
+                    }
+                }
+            }
+        }
+        walk_nested_layout_dirs(root, &path, out);
+    }
+}
+
+/// Scans `src/app/**/layout.{tsx,jsx}` and `app/**/layout.{tsx,jsx}` (excluding root layout)
+/// and returns normalized route prefixes such as `["/admin", "/dashboard", "/workspace"]`.
+pub(crate) fn collect_nested_layout_route_prefixes(proj_dir: &std::path::Path) -> Vec<String> {
+    let mut prefixes = Vec::new();
+    for app_rel in ["src/app", "app"] {
+        let app_dir = proj_dir.join(app_rel);
+        if app_dir.is_dir() {
+            walk_nested_layout_dirs(&app_dir, &app_dir, &mut prefixes);
+        }
+    }
+    prefixes.sort();
+    prefixes
+}
+
+fn has_auth_or_onboarding_route_dirs(proj_dir: &std::path::Path) -> bool {
+    for app_rel in ["src/app", "app"] {
+        let app_dir = proj_dir.join(app_rel);
+        if !app_dir.is_dir() {
+            continue;
+        }
+        for route in AUTH_ONBOARDING_CHROME_ROUTES {
+            let trimmed = route.trim_start_matches('/');
+            if app_dir.join(trimmed).is_dir() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn build_pathname_hide_guard_line(path_var: &str, prefixes: &[String]) -> String {
+    if prefixes.is_empty() {
+        return String::new();
+    }
+    let has_dash = prefixes.iter().any(|p| p == "/dashboard");
+    let others: Vec<String> = prefixes
+        .iter()
+        .filter(|p| *p != "/dashboard")
+        .map(|p| format!("'{}'", esc_js_single(p)))
+        .collect();
+    if has_dash && others.is_empty() {
+        format!("  if ({}?.startsWith('/dashboard')) return null;\n", path_var)
+    } else if has_dash {
+        format!(
+            "  if ({}?.startsWith('/dashboard') || [{}].some((p) => {} === p || {}?.startsWith(p + '/'))) return null;\n",
+            path_var,
+            others.join(", "),
+            path_var,
+            path_var
+        )
+    } else {
+        format!(
+            "  if ([{}].some((p) => {} === p || {}?.startsWith(p + '/'))) return null;\n",
+            others.join(", "),
+            path_var,
+            path_var
+        )
+    }
+}
+
+/// Guards marketing `Navbar.tsx` and `Footer.tsx` via `usePathname()` so they auto-hide on all
+/// routes defining a nested `app/**/layout.{tsx,jsx}` workspace shell (e.g. `/dashboard`, `/admin`,
+/// `/workspace`), and automatically hides `Footer.tsx` on auth/onboarding routes as well.
+pub fn ensure_marketing_chrome_hidden_in_workspace(proj_dir: &std::path::Path) {
+    if crate::templates_expo::is_expo_project_dir(proj_dir) {
+        return;
+    }
+    let nested_prefixes = collect_nested_layout_route_prefixes(proj_dir);
+    let include_footer_auth = proj_dir.join("package.json").is_file()
+        || !nested_prefixes.is_empty()
+        || has_auth_or_onboarding_route_dirs(proj_dir);
+
+    if nested_prefixes.is_empty() && !include_footer_auth {
+        return;
+    }
+
+    let mut footer_prefixes = nested_prefixes.clone();
+    if include_footer_auth {
+        for r in AUTH_ONBOARDING_CHROME_ROUTES {
+            let s = r.to_string();
+            if !footer_prefixes.contains(&s) {
+                footer_prefixes.push(s);
+            }
+        }
     }
 
     let Ok(re_comp_body) = regex::Regex::new(
@@ -22585,13 +24120,37 @@ pub fn ensure_marketing_chrome_hidden_in_workspace(proj_dir: &std::path::Path) {
         if !p.is_file() {
             continue;
         }
+        let is_footer = rel.ends_with("Footer.tsx");
+        let target_prefixes = if is_footer { &footer_prefixes } else { &nested_prefixes };
+        if target_prefixes.is_empty() {
+            continue;
+        }
         let Ok(orig) = std::fs::read_to_string(&p) else {
             continue;
         };
+        let guard_line = build_pathname_hide_guard_line("__axiomWorkspacePath", target_prefixes);
+
+        // Upgrade single-prefix /dashboard guard if new prefixes (e.g. /admin or auth routes) exist.
         if orig.contains("startsWith('/dashboard')")
             || orig.contains("startsWith(\"/dashboard\")")
             || orig.contains("__axiomWorkspacePath")
         {
+            if let Ok(re_legacy_dash) = regex::Regex::new(
+                r"(?m)^[ \t]*if\s*\(\s*(__axiomWorkspacePath|pathname)\??\.startsWith\(['\x22]/dashboard['\x22]\)\s*\)\s*return\s+null;\r?\n?",
+            ) {
+                if let Some(cap) = re_legacy_dash.captures(&orig) {
+                    let var_name = cap.get(1).map_or("__axiomWorkspacePath", |m| m.as_str());
+                    let upgraded_line = build_pathname_hide_guard_line(var_name, target_prefixes);
+                    let m_full = cap.get(0).unwrap();
+                    let mut cand = orig.clone();
+                    cand.replace_range(m_full.start()..m_full.end(), &upgraded_line);
+                    if cand != orig {
+                        if let Some(verified) = crate::ast_engine::verified_rewrite(rel, &orig, cand) {
+                            let _ = std::fs::write(&p, verified);
+                        }
+                    }
+                }
+            }
             continue;
         }
         let Some(m) = re_comp_body.find(&orig) else {
@@ -22701,10 +24260,7 @@ pub fn ensure_marketing_chrome_hidden_in_workspace(proj_dir: &std::path::Path) {
 
         let mut cand = orig.clone();
         // Insert conditional return right before final JSX return FIRST (higher byte offset)
-        cand.insert_str(
-            ret_abs_pos,
-            "  if (__axiomWorkspacePath?.startsWith('/dashboard')) return null;\n",
-        );
+        cand.insert_str(ret_abs_pos, &guard_line);
         // Insert unconditional hook call at top of component body SECOND (lower byte offset)
         cand.insert_str(
             m.end(),
@@ -25088,6 +26644,468 @@ export async function POST(req: NextRequest) {
             layout_auth
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_p0_p1_navbar_layout_hooks_ts1292_ts2300_expo_and_undeclared_jsx() {
+        let dir = std::env::temp_dir().join(format!("axiom_p0_p1_suite_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/components")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app")).unwrap();
+
+        // 1. P0-1: RootLayout mounts Navbar & Footer inside <Providers>...</Providers>
+        std::fs::write(dir.join("src/components/Navbar.tsx"), "export default function Navbar(){ return <nav />; }").unwrap();
+        std::fs::write(dir.join("src/components/Footer.tsx"), "export default function Footer(){ return <footer />; }").unwrap();
+        std::fs::write(
+            dir.join("src/app/layout.tsx"),
+            "import './globals.css';\nimport { Providers } from '@/components/Providers';\nexport default function RootLayout({ children }: { children: React.ReactNode }) {\n  return (<html><body><Providers><main>{children}</main></Providers></body></html>);\n}\n",
+        )
+        .unwrap();
+        ensure_root_layout_mounts_navbar_footer(&dir);
+        let lay_out = std::fs::read_to_string(dir.join("src/app/layout.tsx")).unwrap();
+        assert!(lay_out.contains("<Navbar />") && lay_out.contains("<Footer />") && lay_out.contains("import Navbar"));
+
+        // 2. P1-1: Auto-import useSession from next-auth/react
+        let mm = serde_json::json!({ "framework": "nextjs" });
+        let dash_in = "\"use client\";\nexport default function Dash() { const s = useSession(); return <div>{String(!!s)}</div>; }\n";
+        let dash_out = post_process_generated_file("src/app/dashboard/page.tsx", dash_in, &mm, true);
+        assert!(dash_out.contains("from 'next-auth/react'") && dash_out.contains("useSession"));
+
+        // 3. P1-2: Strip TS1292 export default TypeOnly
+        let model_in = "import type { User } from '@/types';\nexport type { User };\nexport default User;\n";
+        let model_out = post_process_generated_file("src/shared/models/User.ts", model_in, &mm, true);
+        assert!(!model_out.contains("export default User"), "Type-only default export must be stripped: {}", model_out);
+
+        // 4. P1-3: Rename duplicate destructured prop vs useState (TS2300)
+        let dup_in = "\"use client\";\nimport { useState } from 'react';\nexport default function AdminDash({ products = [], orders = [] }: any) {\n  const [products, setProducts] = useState([]);\n  const [orders, setOrders] = useState([]);\n  return <div>{products.length + orders.length}</div>;\n}\n";
+        let dup_out = post_process_generated_file("src/app/admin-dashboard/page.tsx", dup_in, &mm, true);
+        assert!(dup_out.contains("products: _prop_products") && dup_out.contains("orders: _prop_orders"), "Duplicate prop must be aliased: {}", dup_out);
+
+        // 5. P1-4: Expo SecureStore alias on AsyncStorage + '@/components/ui' -> 'react-native'
+        let expo_auth = "import * as SecureStore from '@react-native-async-storage/async-storage';\nasync function f(){ await SecureStore.setItemAsync('k','v'); await SecureStore.removeItemAsync('k'); }\n";
+        let expo_auth_out = sanitize_expo_react_native_file(expo_auth, "hooks/useAuth.ts");
+        assert!(expo_auth_out.contains("import SecureStore from '@react-native-async-storage/async-storage';"));
+        assert!(expo_auth_out.contains("SecureStore.setItem('k','v')") && expo_auth_out.contains("SecureStore.removeItem('k')"));
+
+        let expo_ui = "import { View, Text } from '@/components/ui';\nexport default function S(){ return <View><Text>Hi</Text></View>; }\n";
+        let expo_ui_out = sanitize_expo_react_native_file(expo_ui, "app/settings/index.tsx");
+        assert!(expo_ui_out.contains("from 'react-native'"));
+
+        // 6. P1-5: Undeclared JSX <AuditCard /> in page.tsx
+        std::fs::write(
+            dir.join("src/app/page.tsx"),
+            "\"use client\";\nexport default function Home() { return <section>{[{id:'1',title:'Test'}].map((x) => <AuditCard key={x.id} audit={x} />)}</section>; }\n",
+        )
+        .unwrap();
+        reconcile_undeclared_jsx_components_in_project(&dir);
+        let page_fixed = std::fs::read_to_string(dir.join("src/app/page.tsx")).unwrap();
+        assert!(page_fixed.contains("function AuditCard("), "Missing AuditCard component must be reconciled: {}", page_fixed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_missing_navbar_and_footer_synthesized_and_mounted_for_electron_and_web() {
+        let dir = std::env::temp_dir().join(format!("axiom_nav_foot_synth_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/app/dashboard")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/audits")).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"auditx","description":"Desktop Compliance Software","dependencies":{"next":"14.2.35","react":"^18","electron":"^30"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/layout.tsx"),
+            "import './globals.css';\nimport { Providers } from '@/components/Providers';\nexport default function RootLayout({ children }: { children: React.ReactNode }) {\n  return (<html><body><Providers><main>{children}</main></Providers></body></html>);\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/dashboard/layout.tsx"),
+            "export default function DashLayout({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/audits/page.tsx"),
+            "export default function AuditsPage() { return <div>Audits</div>; }\n",
+        )
+        .unwrap();
+
+        ensure_root_layout_mounts_navbar_footer(&dir);
+
+        let nav = std::fs::read_to_string(dir.join("src/components/Navbar.tsx")).expect("Navbar.tsx must be synthesized");
+        let foot = std::fs::read_to_string(dir.join("src/components/Footer.tsx")).expect("Footer.tsx must be synthesized");
+        let lay = std::fs::read_to_string(dir.join("src/app/layout.tsx")).unwrap();
+
+        assert!(
+            nav.contains("__axiomWorkspacePath") || nav.contains("startsWith('/dashboard')"),
+            "Navbar.tsx must hide on /dashboard workspace routes: {}",
+            nav
+        );
+        assert!(
+            foot.contains("__axiomWorkspacePath") || foot.contains("startsWith('/dashboard')"),
+            "Footer.tsx must hide on /dashboard workspace routes: {}",
+            foot
+        );
+        assert!(
+            lay.contains("import Navbar from '@/components/Navbar'")
+                && lay.contains("import Footer from '@/components/Footer'")
+                && lay.contains("<Navbar />")
+                && lay.contains("<Footer />"),
+            "RootLayout must import and mount Navbar and Footer: {}",
+            lay
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_dynamic_nested_layout_and_auth_chrome_hiding() {
+        let dir = std::env::temp_dir().join(format!("axiom_dyn_chrome_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/components")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/dashboard")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/admin")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/(portal)/workspace")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/login")).unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"name":"dyn-chrome"}"#).unwrap();
+
+        for lay in [
+            "src/app/dashboard/layout.tsx",
+            "src/app/admin/layout.tsx",
+            "src/app/(portal)/workspace/layout.tsx",
+        ] {
+            std::fs::write(dir.join(lay), "export default function L({ children }: any) { return <div>{children}</div>; }\n").unwrap();
+        }
+        std::fs::write(
+            dir.join("src/components/Navbar.tsx"),
+            "\"use client\";\nimport React from 'react';\nexport default function Navbar() { return <nav>Nav</nav>; }\n",
+        ).unwrap();
+        std::fs::write(
+            dir.join("src/components/Footer.tsx"),
+            "import React from 'react';\nexport default function Footer() { return <footer>Foot</footer>; }\n",
+        ).unwrap();
+
+        ensure_marketing_chrome_hidden_in_workspace(&dir);
+
+        let nav = std::fs::read_to_string(dir.join("src/components/Navbar.tsx")).unwrap();
+        let foot = std::fs::read_to_string(dir.join("src/components/Footer.tsx")).unwrap();
+
+        assert!(
+            nav.contains("startsWith('/dashboard')") && nav.contains("'/admin'") && nav.contains("'/workspace'"),
+            "Navbar must hide on all nested layout routes (/dashboard, /admin, /workspace):\n{}",
+            nav
+        );
+        assert!(
+            !nav.contains("'/login'"),
+            "Navbar should NOT auto-hide on /login by default:\n{}",
+            nav
+        );
+        for expected in ["startsWith('/dashboard')", "'/admin'", "'/workspace'", "'/login'", "'/register'", "'/auth'", "'/onboarding'"] {
+            assert!(
+                foot.contains(expected),
+                "Footer must hide on nested layouts + auth/onboarding routes (missing {}):\n{}",
+                expected,
+                foot
+            );
+        }
+
+        // Idempotent second run
+        ensure_marketing_chrome_hidden_in_workspace(&dir);
+        assert_eq!(std::fs::read_to_string(dir.join("src/components/Footer.tsx")).unwrap(), foot);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reconcile_type_only_enum_value_access_eliminates_ts2693() {
+        let dir = std::env::temp_dir().join(format!("axiom_ts2693_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/types")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app")).unwrap();
+        std::fs::write(
+            dir.join("src/types/ComplianceDossier.ts"),
+            "export interface ComplianceDossier { id?: any; status?: 'Draft' | 'Approved'; }\nexport type ComplianceDossierStatus = ComplianceDossier['status'];\n",
+        ).unwrap();
+        std::fs::write(
+            dir.join("src/app/page.tsx"),
+            "\"use client\";\nimport { ComplianceDossierStatus } from '@/types';\nconst x = ComplianceDossierStatus.COMPLETED;\nconst y = ComplianceDossierStatus.PENDING;\n",
+        ).unwrap();
+
+        reconcile_type_only_enum_value_access_in_project(&dir);
+        let updated = std::fs::read_to_string(dir.join("src/types/ComplianceDossier.ts")).unwrap();
+        assert!(
+            updated.contains("export const ComplianceDossierStatus: Record<string, any>")
+                && updated.contains("COMPLETED: 'COMPLETED'")
+                && updated.contains("PENDING: 'PENDING'"),
+            "Type-only status accessed as value must gain runtime const object:\n{}",
+            updated
+        );
+
+        // Idempotent on second call
+        reconcile_type_only_enum_value_access_in_project(&dir);
+        assert_eq!(std::fs::read_to_string(dir.join("src/types/ComplianceDossier.ts")).unwrap(), updated);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_use_toast_canonical_exports_and_narrow_union_widening_ts2345() {
+        let dir = std::env::temp_dir().join(format!("axiom_toast_ts2345_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/components/ui")).unwrap();
+        std::fs::write(
+            dir.join("src/components/ui/use-toast.tsx"),
+            "\"use client\";\nimport React from 'react';\nexport const ToasterProvider = ({ children }: any) => <>{children}</>;\n",
+        )
+        .unwrap();
+
+        ensure_use_toast_canonical_exports(&dir);
+        let toast_out = std::fs::read_to_string(dir.join("src/components/ui/use-toast.tsx")).unwrap();
+        assert!(
+            toast_out.contains("export const toast")
+                && toast_out.contains("export const useToast")
+                && toast_out.contains("export const Toaster")
+                && toast_out.contains("export default toast"),
+            "use-toast.tsx must export toast, useToast, Toaster, and default toast:\n{}",
+            toast_out
+        );
+
+        let mm = serde_json::json!({ "framework": "nextjs" });
+        let app_in = r#""use client";
+import { useState } from 'react';
+interface AuditSpec {
+  status?: 'Draft' | 'Approved';
+}
+export default function App() {
+  const [currentPage, setCurrentPage] = useState<'Dashboard' | 'Audits' | 'CAPA'>('Dashboard');
+  const handlePageChange = (page: 'Dashboard' | 'Audits' | 'CAPA') => {
+    setCurrentPage(page);
+  };
+  return <button onClick={() => handlePageChange('Account')}>{currentPage}</button>;
+}
+"#;
+        let app_out = post_process_generated_file("src/renderer/App.tsx", app_in, &mm, true);
+        assert!(
+            app_out.contains("useState<string>('Dashboard')")
+                && app_out.contains("(page: string) =>"),
+            "Narrow UI state/param string-literal unions must widen to string:\n{}",
+            app_out
+        );
+        assert!(
+            app_out.contains("status?: 'Draft' | 'Approved';"),
+            "Interface property unions must stay intact:\n{}",
+            app_out
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_conflict_free_rule_interactions_scope_route_imports_and_form_types() {
+        let mm = serde_json::json!({ "framework": "nextjs" });
+
+        // 1. Scope-aware fix_duplicate_prop_state_identifiers: sibling expression/block component
+        //    props MUST NOT be renamed when useState exists only in a DIFFERENT component (web_2 Run 3).
+        let multi_comp = r#""use client";
+import { useState } from "react";
+const HeroSection = ({ heroMessage }: { heroMessage: string }) => (
+  <section><h1>{heroMessage}</h1></section>
+);
+const SubPanel = ({ clinicInfo }: { clinicInfo: string }) => {
+  return <p>{clinicInfo}</p>;
+};
+const CollidingComp = ({ items = [] }: any) => {
+  const [items, setItems] = useState([]);
+  return <div>{items.length}</div>;
+};
+const Page = () => {
+  const [heroMessage] = useState("Welcome");
+  const [clinicInfo] = useState("About");
+  return <main><HeroSection heroMessage={heroMessage} /><SubPanel clinicInfo={clinicInfo} /><CollidingComp /></main>;
+};
+export default Page;
+"#;
+        let multi_out = post_process_generated_file("src/app/page.tsx", multi_comp, &mm, true);
+        assert!(
+            multi_out.contains("const HeroSection = ({ heroMessage }: { heroMessage: string })"),
+            "Expression-body sibling component prop must NOT be renamed:\n{}",
+            multi_out
+        );
+        assert!(
+            multi_out.contains("const SubPanel = ({ clinicInfo }: { clinicInfo: string })"),
+            "Block-body sibling component without its own useState must NOT be renamed:\n{}",
+            multi_out
+        );
+        assert!(
+            multi_out.contains("items: _prop_items = []"),
+            "True same-scope prop/useState collision must still be aliased:\n{}",
+            multi_out
+        );
+
+        // 2. Forbidden App Router route imports redirected cleanly to `@/types` (desktop_medguard_iso Run 3)
+        let route_imp = r#""use client";
+import React from "react";
+import type { Role } from "@/app/page";
+import { AuditSummary } from "../app/dashboard/page";
+import HomePage from "@/app/page";
+export default function CAPATable({ role }: { role?: Role }) {
+  return <div>{String(role || '')}</div>;
+}
+"#;
+        let route_imp_out = post_process_generated_file("src/components/CAPATable.tsx", route_imp, &mm, true);
+        assert!(
+            route_imp_out.contains("import type { Role } from '@/types';")
+                && route_imp_out.contains("import { AuditSummary } from '@/types';")
+                && !route_imp_out.contains("@/app/page")
+                && !route_imp_out.contains("../app/dashboard/page"),
+            "App Router route imports must be redirected to @/types or stripped:\n{}",
+            route_imp_out
+        );
+
+        // 3. Value-only dual-export: `export interface` / `export type` must NOT trigger `export default`
+        let type_only_mod = "export interface RegulatoryAlert { id: string; title?: string; }\n";
+        let type_only_out = post_process_generated_file("src/shared/models/RegulatoryAlert.ts", type_only_mod, &mm, true);
+        assert!(
+            !type_only_out.contains("export default RegulatoryAlert"),
+            "Type-only interface file must never get a default value export:\n{}",
+            type_only_out
+        );
+
+        // 4. Unannotated useState(initialLocalArray) widened to useState<any[]>(...) when fetching API data
+        let arr_state = r#""use client";
+import { useState, useEffect } from "react";
+const initialChecklistItems = [
+  { id: "1", description: "Device Identification", completed: false },
+];
+export default function AuditMgr() {
+  const [items, setItems] = useState(initialChecklistItems);
+  useEffect(() => {
+    fetch("/api/audit").then((r) => r.json()).then((d) => setItems(d));
+  }, []);
+  return <div>{items.length}</div>;
+}
+"#;
+        let arr_state_out = post_process_generated_file("src/renderer/components/DeviceAuditManager.tsx", arr_state, &mm, true);
+        assert!(
+            arr_state_out.contains("useState<any[]>(initialChecklistItems)"),
+            "Inferred local object-array useState must widen to any[] when fetching API data:\n{}",
+            arr_state_out
+        );
+
+        // 5. Union ChangeEvent target destructuring of `checked` casts `(event.target as any)`
+        let ev_code = r#""use client";
+import React from "react";
+export default function DossierExporter() {
+  const handleInputChange = (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+    const { name, type, checked, value } = event.target;
+    console.log(name, type, checked, value);
+  };
+  return <input onChange={handleInputChange} />;
+}
+"#;
+        let ev_out = post_process_generated_file("src/renderer/components/DossierExporter.tsx", ev_code, &mm, true);
+        assert!(
+            ev_out.contains("const { name, type, checked, value } = (event.target as any);"),
+            "Union ChangeEvent target destructuring of checked must cast target as any:\n{}",
+            ev_out
+        );
+    }
+
+    #[test]
+    fn test_three_general_rules_local_union_undeclared_states_and_prisma_rel_empty_array() {
+        let mm = serde_json::json!({ "framework": "nextjs" });
+
+        // Rule A: Non-exported local UI string-literal union type widens, while export type stays intact
+        let app_in = r#""use client";
+import React, { useState } from "react";
+export type Role = 'ADMIN' | 'USER';
+type View = 'Dashboard' | 'Audits';
+export default function App() {
+  const [currentView, setCurrentView] = useState<View>('Dashboard');
+  return <>{['Dashboard', 'Audits'].map((v) => <button key={v} onClick={() => setCurrentView(v)}>{currentView}</button>)}</>;
+}
+"#;
+        let app_out = post_process_generated_file("src/renderer/App.tsx", app_in, &mm, true);
+        assert!(
+            app_out.contains("type View = 'Dashboard' | 'Audits' | string;")
+                && app_out.contains("export type Role = 'ADMIN' | 'USER';"),
+            "Local string-literal union type must widen while export type remains intact:\n{}",
+            app_out
+        );
+
+        // Rule B: Scope-aware undeclared React [state, setState] pair injection + smart defaults
+        let dash_in = r#""use client";
+import { useEffect } from "react";
+const DashboardPage = () => {
+  const [activeRole, setActiveRole] = useState("ADMIN");
+  useEffect(() => {
+    setTimeout(() => {}, 0);
+    fetch("/api/kpis").then((r) => r.json()).then((d) => setKpiData(d));
+    fetch("/api/charts").then((r) => r.json()).then((c) => setChartData(c));
+    fetch("/api/appointments").then((r) => r.json()).then((t) => setDataTableData(t));
+  }, [activeRole]);
+  return (
+    <div>
+      <span>{kpiData.total}</span>
+      <span>{chartData.length}</span>
+      {dataTableData.map((row: any) => <div key={row.id}>{row.id}</div>)}
+    </div>
+  );
+};
+export default DashboardPage;
+"#;
+        let dash_out = post_process_generated_file("src/app/dashboard/page.tsx", dash_in, &mm, true);
+        assert!(
+            dash_out.contains("const [kpiData, setKpiData] = useState<any>({});")
+                && dash_out.contains("const [chartData, setChartData] = useState<any>([]);")
+                && dash_out.contains("const [dataTableData, setDataTableData] = useState<any>([]);")
+                && dash_out.contains("useState")
+                && !dash_out.contains("setTimeout,")
+                && dash_out.matches("setActiveRole").count() == 1,
+            "Undeclared React state setters must get smart useState<any>(...) declarations:\n{}",
+            dash_out
+        );
+
+        // Rule C: Strip empty-array `[]` on 1-to-many Prisma relation fields inside prisma.*.create
+        let dir = std::env::temp_dir().join(format!("axiom_prisma_rel_arr_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("prisma")).unwrap();
+        std::fs::write(
+            dir.join("prisma/schema.prisma"),
+            r#"
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  doctors Doctor[]
+}
+model Doctor {
+  id String @id @default(cuid())
+  userId String
+  user User @relation(fields: [userId], references: [id])
+  availability TimeSlot[]
+}
+model TimeSlot {
+  id String @id @default(cuid())
+  doctorId String
+  doctor Doctor @relation(fields: [doctorId], references: [id])
+}
+"#,
+        )
+        .unwrap();
+        let route_in = r#"import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+export async function POST() {
+  const doctor = await prisma.doctor.create({
+    data: {
+      userId: 'u1',
+      availability: [],
+    },
+  });
+  return NextResponse.json(doctor);
+}
+"#;
+        let route_out = reconcile_server_prisma_create_fks(&dir, "src/app/api/doctors/route.ts", route_in);
+        assert!(
+            !route_out.contains("availability: []") && route_out.contains("userId:"),
+            "Bare empty-array 1-to-many Prisma relation must be stripped from create data:\n{}",
+            route_out
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
