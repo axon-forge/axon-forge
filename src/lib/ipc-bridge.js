@@ -609,6 +609,15 @@ window.electronAPI = {
         return { isRunning: false };
       }
     },
+    launchNativeTauri: async (projectId) => {
+      const pid = projectId || activeProjectId;
+      if (!pid) return { success: false, error: 'Missing projectId' };
+      try {
+        return await invoke('server_launch_native_tauri', { projectId: pid });
+      } catch (error) {
+        return { success: false, error: error.toString() };
+      }
+    },
     getCdpWsUrl: async () => null,
     onLog: (callback) => {
       return registerGlobalListener('server:log', callback);

@@ -225,6 +225,7 @@ function Settings() {
     expo: '',
     rust: ''
   });
+  const [desktopRuntime, setDesktopRuntime] = useState('electron');
   const [localTools, setLocalTools] = useState(null);
   const [compatibilityWarnings, setCompatibilityWarnings] = useState([]);
   const [appVersion, setAppVersion] = useState('...');
@@ -275,8 +276,22 @@ function Settings() {
       if (settings && settings.techOverrides) {
         setTechOverrides(settings.techOverrides);
       }
+      if (settings && (settings.desktopRuntime === 'tauri' || settings.desktopRuntime === 'electron')) {
+        setDesktopRuntime(settings.desktopRuntime);
+      }
     } catch (e) {
       console.error('[Settings] Error loading tech overrides:', e);
+    }
+  };
+
+  const handleDesktopRuntimeChange = async (rt) => {
+    setDesktopRuntime(rt);
+    try {
+      const settings = (await window.electronAPI.app.getSettings()) || {};
+      settings.desktopRuntime = rt;
+      await window.electronAPI.app.saveSettings(settings);
+    } catch (e) {
+      console.error('[Settings] Error saving desktop runtime:', e);
     }
   };
 
@@ -970,6 +985,18 @@ function Settings() {
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
+          <div className="md:col-span-2">
+            <label className="label">Default Desktop Engine</label>
+            <select
+              value={desktopRuntime}
+              onChange={(e) => handleDesktopRuntimeChange(e.target.value)}
+              className="input"
+            >
+              <option value="electron">Electron (Node.js) — Default</option>
+              <option value="tauri">Rust (Tauri v2)</option>
+            </select>
+          </div>
+
           <div>
             <label className="label">Next.js Version</label>
             <select

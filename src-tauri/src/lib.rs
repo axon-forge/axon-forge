@@ -17,6 +17,7 @@ pub mod self_healing;
 pub mod orchestrator;
 pub mod templates;
 pub mod templates_expo;
+pub mod templates_tauri;
 pub mod copilot;
 pub mod publish;
 pub mod brand_logo;
@@ -364,6 +365,7 @@ pub fn run() {
             server_start,
             server_stop,
             server_status,
+            server_launch_native_tauri,
             project_locate_error_file,
             project_heal_compile_error,
             project_install_package,

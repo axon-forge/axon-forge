@@ -606,6 +606,15 @@ export default function EditorPage() {
       || hasExpoFiles;
   }, [project, projectDependencies, files]);
 
+  const isTauriDesktop = useMemo(() => {
+    const pType = (project?.projectType || project?.manifest?.projectType || '').toLowerCase();
+    const hasCargo = Array.isArray(files) && files.some(f => {
+      const p = (f?.path || '').replace(/\\/g, '/').toLowerCase();
+      return p === 'src-tauri/cargo.toml';
+    });
+    return ['tauri', 'rust', 'rust-desktop', 'rust_desktop', 'tauri-v2', 'tauri2'].includes(pType) || hasCargo;
+  }, [project, files]);
+
   // Dev Server State
   const [serverRunning, setServerRunning] = useState(false);
 
@@ -932,15 +941,16 @@ export default function EditorPage() {
         }, 100);
       }
 
-      // If server logs indicate ready or real route compile completion (never Next.js internal /_error or /_not-found error pages), clear stale compileError
+      // If server logs indicate ready or real route compile completion (never Next.js internal /_error or /_not-found or bare 500-overlay `Compiled in 347ms`), clear stale compileError
       const isInternalErrorPageLog = text.includes('/_error') || text.includes('/_not-found');
-      if (!isInternalErrorPageLog && (
+      const isBareOverlayCompile = /Compiled\s+in\s+\d+/i.test(text) && !/Compiled\s+\//.test(text);
+      if (!isInternalErrorPageLog && !isBareOverlayCompile && (
         text.includes('Ready in')
         || text.includes('Local:')
         || text.includes('ready on')
         || text.includes('compiled successfully')
         || text.includes('Compiled /')
-        || text.includes('✓ Compiled')
+        || text.includes('✓ Compiled /')
         || text.includes('Waiting on http://')
         || text.includes('Web is waiting on')
         || text.includes('Web Bundled')
@@ -997,7 +1007,7 @@ export default function EditorPage() {
         const rollingWindow = recentServerLines.join('\n');
         const extractLogSourceFile = (blob) => {
           if (!blob) return null;
-          const srcMatch = blob.match(/(?:^|[\s(>])((?:src[\\/])?(?:app|components|renderer|pages|hooks|lib)[\\/][^\s():"'`]+\.(?:tsx|ts|jsx|js))\s*(?:\(\d+:\d+\)|:\d+:\d+)/);
+          const srcMatch = blob.match(/(?:^|[\s(>])(?:\.[\\/])?((?:src[\\/])?(?:app|components|renderer|pages|hooks|lib)[\\/][^\s():"'`]+\.(?:tsx|ts|jsx|js))\s*(?:\(\d+:\d+\)|:\d+:\d+)/);
           if (srcMatch) {
             let norm = srcMatch[1].replace(/\\/g, '/').replace(/^\.\//, '');
             if (!norm.startsWith('src/') && (norm.startsWith('app/') || norm.startsWith('components/') || norm.startsWith('renderer/') || norm.startsWith('pages/') || norm.startsWith('hooks/') || norm.startsWith('lib/'))) {
@@ -1012,41 +1022,59 @@ export default function EditorPage() {
           return null;
         };
 
-        const isSsrRuntimeErr =
-          text.includes('Event handlers cannot be passed to Client Component props') ||
-          text.includes('Element type is invalid:') ||
-          text.includes('Application error: a server-side exception') ||
-          text.includes('Unhandled Runtime Error') ||
-          /\b(ReferenceError|TypeError|SyntaxError):/.test(text);
+        const isBenignLogLine = (line) => {
+          const t = String(line || '').trim();
+          if (!t) return true;
+          if (/\b(?:0 errors?|no errors?|errors?\s*:\s*0|error:\s*(?:null|undefined|false|""|''))\b/i.test(t)) return true;
+          if (/\b(?:errorRate|error_rate)\b/i.test(t) && !/[⨯✖]|\bError:/.test(t)) return true;
+          if (/^[○✓]\s*(?:Compiled|Ready)\b/.test(t)) return true;
+          if (/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/[^\s]*\s+(?:200|201|204|304|307|308)\b/.test(t)) return true;
+          return false;
+        };
+
+        const looksLikeErrorLine = (line) => {
+          if (isBenignLogLine(line)) return false;
+          return (
+            /[⨯✖]\s+\S/.test(line) ||
+            /(?:^|[\s⨯✖])(?:[A-Za-z0-9_]*Error|Exception|Invariant|FATAL):\s+\S/.test(line) ||
+            line.includes('Unhandled Runtime Error') ||
+            line.includes('Application error: a server-side exception') ||
+            line.includes('Event handlers cannot be passed to Client Component props') ||
+            line.includes('Element type is invalid:') ||
+            line.includes('Hydration failed') ||
+            line.includes('Failed to compile')
+          );
+        };
+
+        const rawLines = text.split('\n');
+        const matchedErrLine = rawLines.find(looksLikeErrorLine);
+        const hasHttp500 = /\b(?:GET|POST|PUT|PATCH|DELETE)\s+\/[^\s]*\s+500\b/.test(text);
+        const rollingLines = rollingWindow.split('\n');
+        const rollingErrLine = rollingLines.find(looksLikeErrorLine);
+        const hasStackInWindow = /\bat\s+[^\n]*\([^\n]+:\d+:\d+\)/.test(rollingWindow);
+        const isSsrRuntimeErr = Boolean(matchedErrLine) || (hasHttp500 && (Boolean(rollingErrLine) || hasStackInWindow));
 
         if (isSsrRuntimeErr) {
-          const cleanLine = text
-            .split('\n')
-            .find(l =>
-              l.includes('Event handlers cannot be passed') ||
-              l.includes('Element type is invalid:') ||
-              l.includes('Unhandled Runtime Error') ||
-              /\b(ReferenceError|TypeError|SyntaxError):/.test(l) ||
-              l.includes('Error:')
-            )
-            ?.trim() || 'Next.js runtime error';
-          const detectedSourceFile = extractLogSourceFile(rollingWindow) || resolveRouteToFile(lastPreviewRouteRef.current)?.path || null;
+          const cleanLine = (matchedErrLine || rollingErrLine || 'Next.js server/runtime error').trim();
+          const extractedFromStack = extractLogSourceFile(rollingWindow);
+          const detectedSourceFile = extractedFromStack || resolveRouteToFile(lastPreviewRouteRef.current)?.path || null;
           setPreviewRuntimeError(prev => {
             if (prev && Date.now() - prev.time < 3000 && prev.message === cleanLine) return prev;
             return {
               message: cleanLine,
               details: rollingWindow.slice(-1000),
               sourceFile: detectedSourceFile,
+              sourceFromStack: Boolean(extractedFromStack),
               path: lastPreviewRouteRef.current || '/',
               time: Date.now()
             };
           });
         } else {
-          const lateSourceFile = extractLogSourceFile(text);
+          const lateSourceFile = extractLogSourceFile(text) || extractLogSourceFile(rollingWindow);
           if (lateSourceFile) {
             setPreviewRuntimeError(prev => {
-              if (prev && !prev.sourceFile && Date.now() - prev.time < 4000) {
-                return { ...prev, sourceFile: lateSourceFile, details: rollingWindow.slice(-1000) };
+              if (prev && (!prev.sourceFile || !prev.sourceFromStack) && Date.now() - prev.time < 4000) {
+                return { ...prev, sourceFile: lateSourceFile, sourceFromStack: true, details: rollingWindow.slice(-1000) };
               }
               return prev;
             });
@@ -1478,18 +1506,25 @@ export default function EditorPage() {
     tracker.inFlight = false;
   }, [projectId]);
 
-  // Bounded autonomous preview runtime self-healing (max 2 attempts per unique error signature)
+  // Bounded autonomous preview & compile self-healing (max 2 attempts per unique error signature)
   useEffect(() => {
     const tracker = autoHealTrackerRef.current;
     if (tracker.timer) {
       clearTimeout(tracker.timer);
       tracker.timer = null;
     }
-    if (!previewRuntimeError || healingInProgress || tracker.inFlight) {
+    if (healingInProgress || tracker.inFlight) {
       return;
     }
-    const sig = `${previewRuntimeError.sourceFile || previewRuntimeError.path || '/'}::${previewRuntimeError.message}`;
-    const prevAttempts = tracker.attemptsBySig[sig] || 0;
+    const activeSig = previewRuntimeError
+      ? `${previewRuntimeError.sourceFile || previewRuntimeError.path || '/'}::${previewRuntimeError.message}`
+      : (compileError?.filePath
+          ? `${compileError.filePath}::${String(compileError.errorMessage || '').split('\n')[0]}`
+          : null);
+    if (!activeSig) {
+      return;
+    }
+    const prevAttempts = tracker.attemptsBySig[activeSig] || 0;
     if (prevAttempts >= 2) {
       return;
     }
@@ -1498,7 +1533,7 @@ export default function EditorPage() {
       tracker.timer = null;
       if (tracker.inFlight) return;
       tracker.inFlight = true;
-      tracker.attemptsBySig[sig] = prevAttempts + 1;
+      tracker.attemptsBySig[activeSig] = prevAttempts + 1;
       setHealStatus(`⚡ Automatska AI popravka (${prevAttempts + 1}/2)...`);
       try {
         await handleAIFixCurrentPage();
@@ -1515,7 +1550,7 @@ export default function EditorPage() {
         tracker.timer = null;
       }
     };
-  }, [previewRuntimeError, healingInProgress, handleAIFixCurrentPage]);
+  }, [previewRuntimeError, compileError, healingInProgress, handleAIFixCurrentPage]);
 
   const handleInstallPackage = async () => {
     if (!missingPackage) return;
@@ -3003,6 +3038,23 @@ export default function EditorPage() {
                         </>
                       )}
                     </button>
+                    {isTauriDesktop && window.electronAPI?.server?.launchNativeTauri && (
+                      <button
+                        onClick={async () => {
+                          setShowTerminal(true);
+                          setStatusMsg('Pokrećem native Rust/Tauri prozor...');
+                          const res = await window.electronAPI.server.launchNativeTauri(projectId);
+                          if (!res?.success && res?.error) {
+                            setStatusMsg(`Tauri greška: ${res.error}`);
+                          }
+                        }}
+                        className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-semibold text-amber-100 bg-amber-600 hover:bg-amber-500 rounded shadow-sm transition-all shrink-0 ml-1"
+                        title="Pokreni native Rust / Tauri v2 desktop prozor (sa deljenim Cargo kešom)"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>Run Native Rust</span>
+                      </button>
+                    )}
                   </div>
                   
                   {/* Premium Warning Box */}
@@ -3106,13 +3158,21 @@ export default function EditorPage() {
                     </div>
                   ) : (
                     <div className="flex-1 w-full relative flex flex-col bg-slate-950">
-                      {/* Runtime Error Banner in Preview */}
-                      {previewRuntimeError && (
+                      {/* Runtime / Compile Error Banner in Preview */}
+                      {(previewRuntimeError || compileError) && (
                         <div className="z-30 flex items-center justify-between px-3 py-2 bg-rose-950/95 border-b border-rose-800 text-xs text-rose-200 shrink-0 shadow-md">
                           <div className="flex items-center gap-2 truncate">
                             <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
                             <span className="truncate font-medium">
-                              Runtime greška na ruti <code className="bg-rose-900/60 px-1 py-0.5 rounded text-rose-300 font-mono">{previewRuntimeError.path || currentPreviewRoute}</code>: {previewRuntimeError.message}
+                              {previewRuntimeError ? (
+                                <>
+                                  Runtime greška na ruti <code className="bg-rose-900/60 px-1 py-0.5 rounded text-rose-300 font-mono">{previewRuntimeError.path || currentPreviewRoute}</code>: {previewRuntimeError.message}
+                                </>
+                              ) : (
+                                <>
+                                  Greška u <code className="bg-rose-900/60 px-1 py-0.5 rounded text-rose-300 font-mono">{compileError.filePath}</code>: {String(compileError.errorMessage || '').split('\n')[0]}
+                                </>
+                              )}
                             </span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0 ml-3">

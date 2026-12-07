@@ -157,13 +157,16 @@ pub fn get_generation_phase(file_path: &str, project_type: &str) -> GenerationPh
                 GenerationPhase::PagesOrUi
             }
         }
-        "nextjs" | "mern" | "electron" => {
+        "nextjs" | "mern" | "electron" | "tauri" | "rust" | "rust-desktop" | "rust_desktop" | "tauri-v2" | "tauri2" => {
             if path_lower == "package.json"
                 || path_lower == "tsconfig.json"
                 || path_lower == "components.json"
                 || path_lower == "tailwind.config.js"
                 || path_lower == "postcss.config.js"
                 || path_lower == "next.config.js"
+                || path_lower.ends_with("cargo.toml")
+                || path_lower.ends_with("tauri.conf.json")
+                || path_lower.ends_with("build.rs")
                 || is_config_location
                 || is_root_json
             {
@@ -176,6 +179,8 @@ pub fn get_generation_phase(file_path: &str, project_type: &str) -> GenerationPh
                 || path_lower.contains("main/index.")
                 || path_lower.contains("preload.js")
                 || path_lower.contains("preload.ts")
+                || path_lower.ends_with(".rs")
+                || path_lower.contains("commands")
                 || (!is_app_route && !is_api_path && (path_lower.contains("models/") || path_lower.contains("types/")))
             {
                 GenerationPhase::DatabaseOrMain
@@ -198,15 +203,6 @@ pub fn get_generation_phase(file_path: &str, project_type: &str) -> GenerationPh
                 || path_lower.contains("navigation")
             {
                 GenerationPhase::ShellOrWidgets
-            } else {
-                GenerationPhase::PagesOrUi
-            }
-        }
-        "rust" => {
-            if path_lower == "package.json" || path_lower == "cargo.toml" || is_config_location || is_root_json {
-                GenerationPhase::Config
-            } else if path_lower.contains("main.rs") || path_lower.contains("commands") {
-                GenerationPhase::DatabaseOrMain
             } else {
                 GenerationPhase::PagesOrUi
             }
@@ -3947,13 +3943,59 @@ pub fn compile_feature_ledger(
         }
         if let Some(ci) = specs.get("customInstructions").and_then(|v| v.as_str()) {
             extra_spec_chars += ci.chars().count();
+            let before_ci_len = items.len();
+            let is_markdown_noise_line = |line: &str| -> bool {
+                let t = line.trim();
+                if t.is_empty() || t == "$$" || t.starts_with("$$") && t.ends_with("$$") {
+                    return true;
+                }
+                if t.chars().all(|c| matches!(c, '-' | '*' | '_' | '=' | '|' | ' ')) {
+                    return true;
+                }
+                if t.starts_with('|') && t.contains("---") {
+                    return true;
+                }
+                if t.starts_with('|') {
+                    let cells: Vec<&str> = t
+                        .trim_matches('|')
+                        .split('|')
+                        .map(|c| c.trim())
+                        .filter(|c| !c.is_empty())
+                        .collect();
+                    if !cells.is_empty() && cells.iter().all(|c| c.split_whitespace().count() <= 2 && c.chars().count() <= 18) {
+                        return true;
+                    }
+                }
+                let cleaned_heading = t.trim_start_matches(|c: char| c == '#' || c == ' ');
+                if t.starts_with('#') && cleaned_heading.split_whitespace().count() < 3 {
+                    return true;
+                }
+                false
+            };
+            let clean_ledger_markdown_line = |raw: &str| -> String {
+                raw.trim()
+                    .trim_start_matches(|c: char| matches!(c, '#' | '*' | '-' | '|' | ' '))
+                    .replace("**", "")
+                    .trim_end_matches('|')
+                    .trim()
+                    .to_string()
+            };
             for line in ci.lines() {
+                if items.len().saturating_sub(before_ci_len) >= 24 {
+                    break;
+                }
                 let trimmed = line.trim();
-                if trimmed.is_empty() {
+                if is_markdown_noise_line(trimmed) {
                     continue;
                 }
                 for part in trimmed.split(';') {
-                    push_unique_ledger_feature(&mut items, &mut seen, part, "custom_instruction");
+                    if items.len().saturating_sub(before_ci_len) >= 24 {
+                        break;
+                    }
+                    let cleaned = clean_ledger_markdown_line(part);
+                    if cleaned.chars().count() >= 14 {
+                        push_unique_ledger_feature(&mut items, &mut seen, &cleaned, "custom_instruction");
+                    }
                 }
             }
         }
@@ -6664,13 +6706,54 @@ pub fn format_software_specs_prompt(specs: &Value, scope: &str) -> String {
     }
 
     if !custom_instructions.is_empty() {
-        out.push_str(&format!(
-            "- Custom Functional Instructions (WHAT & HOW):\n{}\n",
-            custom_instructions
-        ));
+        let distilled = distill_custom_instructions_for_scope(&custom_instructions, scope);
+        if !distilled.is_empty() {
+            out.push_str(&format!(
+                "- Custom Functional Instructions (WHAT & HOW):\n{}\n",
+                distilled
+            ));
+        }
     }
 
     out
+}
+
+/// Compresses large Markdown/LaTeX `customInstructions` into a high-signal, 7B-safe budget
+/// so expansion and per-file coder prompts keep core domain semantics without flooding context.
+pub fn distill_custom_instructions_for_scope(raw: &str, scope: &str) -> String {
+    let budget: usize = match scope {
+        "expansion" | "prisma" => 2200,
+        _ => 1100,
+    };
+    let mut kept_lines: Vec<String> = Vec::new();
+    let mut prev_blank = false;
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            if !prev_blank && !kept_lines.is_empty() {
+                kept_lines.push(String::new());
+            }
+            prev_blank = true;
+            continue;
+        }
+        // Drop pure horizontal rules and Markdown table separator rows (`| --- | --- |`)
+        if t.chars().all(|c| matches!(c, '-' | '*' | '_' | '=' | '|' | ' '))
+            || (t.starts_with('|') && t.contains("---"))
+            || t == "$$"
+        {
+            continue;
+        }
+        prev_blank = false;
+        kept_lines.push(t.to_string());
+    }
+
+    let joined = kept_lines.join("\n");
+    if joined.chars().count() <= budget {
+        return joined;
+    }
+    let truncated: String = joined.chars().take(budget.saturating_sub(4)).collect();
+    format!("{} ...", truncated.trim_end())
 }
 
 /// Merges Ollama-expanded manifest files with original server-curated files without losing rich
@@ -7283,7 +7366,9 @@ pub fn get_expert_system_prompt_with_semantics(
             .iter()
             .any(|p| fs::read_to_string(proj_dir.join(p)).map_or(false, |s| s.contains("--primary:")))
             || (crate::templates::templates_enabled()
-                && (proj_type_lower == "nextjs" || proj_type_lower == "electron"));
+                && (proj_type_lower == "nextjs"
+                    || proj_type_lower == "electron"
+                    || crate::templates_tauri::is_tauri_project_type(&proj_type_lower)));
         if has_semantic_tokens {
             prompt.push_str(
                 "SEMANTIC THEME TOKENS (Preferred for Global Re-Theming):\n\
@@ -8610,6 +8695,67 @@ export default function RootLayout({
                 "targetCssFiles": ["globals.css", "styles.css"]
             }
         })
+    } else if crate::templates_tauri::is_tauri_project_type(project_type) {
+        let tauri_pkg = crate::templates_tauri::tauri_default_package_merge();
+        serde_json::json!({
+            "rootFiles": ["package.json", "tsconfig.json", "next.config.js", "tailwind.config.js", "postcss.config.js", "next-env.d.ts"],
+            "rootFilesMoveFromSrc": true,
+            "requiredFilesTemplates": [
+                {
+                    "path": "package.json",
+                    "description": "Package settings for Tauri v2 (Rust backend) + Next.js desktop application.",
+                    "language": "json",
+                    "mergeDependencies": tauri_pkg
+                },
+                {
+                    "path": "tsconfig.json",
+                    "description": "TypeScript compiler settings for Tauri v2 + Next.js.",
+                    "language": "json",
+                    "defaultContent": "{\n  \"compilerOptions\": {\n    \"lib\": [\"dom\", \"dom.iterable\", \"esnext\"],\n    \"allowJs\": true,\n    \"skipLibCheck\": true,\n    \"strict\": false,\n    \"noEmit\": true,\n    \"esModuleInterop\": true,\n    \"module\": \"esnext\",\n    \"moduleResolution\": \"bundler\",\n    \"resolveJsonModule\": true,\n    \"isolatedModules\": true,\n    \"jsx\": \"preserve\",\n    \"incremental\": true,\n    \"plugins\": [{ \"name\": \"next\" }],\n    \"paths\": {\n      \"@/*\": [\"./src/*\", \"./*\"]\n    }\n  },\n  \"include\": [\"next-env.d.ts\", \"**/*.ts\", \"**/*.tsx\", \".next/types/**/*.ts\"],\n  \"exclude\": [\"node_modules\", \"src-tauri\"]\n}"
+                },
+                {
+                    "path": "tailwind.config.js",
+                    "description": "Configuration file for Tailwind CSS.",
+                    "language": "javascript",
+                    "defaultContent": "/** @type {import('tailwindcss').Config} */\nmodule.exports = {\n  content: [\n    \"./src/**/*.{js,ts,jsx,tsx,mdx}\",\n    \"./app/**/*.{js,ts,jsx,tsx,mdx}\",\n    \"./components/**/*.{js,ts,jsx,tsx,mdx}\"\n  ],\n  theme: {\n    extend: {},\n  },\n  plugins: [],\n}"
+                },
+                {
+                    "path": "postcss.config.js",
+                    "description": "Configuration file for PostCSS.",
+                    "language": "javascript",
+                    "defaultContent": "module.exports = {\n  plugins: {\n    tailwindcss: {},\n    autoprefixer: {},\n  },\n}"
+                },
+                {
+                    "path": "next.config.js",
+                    "description": "Next.js configuration.",
+                    "language": "javascript",
+                    "defaultContent": "/** @type {import('next').NextConfig} */\nconst nextConfig = {\n  reactStrictMode: true,\n  swcMinify: true,\n};\nmodule.exports = nextConfig;"
+                },
+                {
+                    "path": "src/app/globals.css",
+                    "description": "Global CSS file containing Tailwind directives.",
+                    "language": "css",
+                    "defaultContent": "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\n"
+                },
+                {
+                    "path": "src/lib/prisma.ts",
+                    "description": "PrismaClient singleton generator.",
+                    "language": "typescript",
+                    "defaultContent": "import { PrismaClient } from \"@prisma/client\";\n\nconst globalForPrisma = globalThis as unknown as { prisma: PrismaClient | undefined };\n\nexport const prisma =\n  globalForPrisma.prisma ??\n  new PrismaClient({\n    log: [\"query\"],\n  });\n\nif (process.env.NODE_ENV !== \"production\") globalForPrisma.prisma = prisma;\n\nexport default prisma;"
+                },
+                nextauth_route_template_entry(),
+                register_route_template_entry(),
+                {
+                    "path": "src/app/layout.tsx",
+                    "description": "Root layout for Tauri v2 Next.js renderer.",
+                    "language": "typescript",
+                    "defaultContent": "\"use client\";\n\nimport React from \"react\";\nimport { SessionProvider } from \"next-auth/react\";\nimport \"./globals.css\";\n\nexport default function RootLayout({ children }: { children: React.ReactNode }) {\n  return (\n    <html lang=\"en\">\n      <body className=\"flex flex-col min-h-screen bg-slate-50 text-slate-900 antialiased\">\n        <SessionProvider>\n          <main className=\"flex-1 flex flex-col w-full\">{children}</main>\n        </SessionProvider>\n      </body>\n    </html>\n  );\n}"
+                }
+            ],
+            "injectTailwindDirectives": {
+                "targetCssFiles": ["globals.css", "styles.css"]
+            }
+        })
     } else if crate::templates_expo::is_expo_project_type(project_type) {
         let expo_pkg = crate::templates_expo::expo_default_dependencies();
         serde_json::json!({
@@ -9136,7 +9282,7 @@ pub async fn run_orchestrator_opt(
         .unwrap_or_else(|| {
             if crate::templates_expo::is_expo_project_type(&project_type) {
                 "mobile".to_string()
-            } else if project_type == "electron" {
+            } else if project_type == "electron" || crate::templates_tauri::is_tauri_project_type(&project_type) {
                 "desktop".to_string()
             } else {
                 "web".to_string()
@@ -9366,6 +9512,8 @@ pub async fn run_orchestrator_opt(
              - SHARED TYPES PLACEMENT: Keep shared TypeScript interfaces, types, and enums in `src/types/...` or `src/models/...`, NEVER exported from `src/app/**/page.tsx`.\n\
              - COMPONENT-FIRST UI DEPTH: NEVER cram an entire rich dashboard or complex operational screen into a single thin `page.tsx`! Decompose complex pages into 3-5 focused, custom flat component files under `src/components/<section>/<ComponentName>.tsx` (e.g. `src/components/dashboard/KpiOverview.tsx`, `src/components/dashboard/TrendChart.tsx`, `src/components/dashboard/OperationsTable.tsx` — prefer flat `.tsx` filenames over `Folder/index.tsx`) so `page.tsx` composes them cleanly into a production-grade UI.\n\
              - WORKSPACE LAYOUT (NO ROUTE GROUPS): If the app has a `/dashboard` workspace surface, include `src/app/dashboard/layout.tsx` (categorized left sidebar + sticky top command bar) for a true multi-view app shell. NEVER use Next.js Route Group folders with parentheses like `(workspace)/` or `(public)/`. If the app has user accounts/profiles, also include `src/app/account/page.tsx` tailored to this domain's real user settings.\n\
+             - DEEP-TECH / ALGORITHMIC LOGIC RULE: When the specification describes domain engines, rule evaluators, scoring formulas, parsers, or audit pipelines, plan dedicated pure TypeScript modules under `src/lib/engine/*.ts` AND real `src/app/api/<resource>/route.ts` endpoints wired to them (never leave UI calling unimplemented `/api/*` paths).\n\
+             - NO CROSS-STACK MIXING: For `electron` projects, NEVER include `src-tauri/*`, `Cargo.toml`, or `.rs` files in the manifest; keep desktop code strictly in Electron (`main.js`, `preload.js`) + Next.js/TypeScript (`src/`).\n\
              - ELASTIC ARCHITECTURE SCOPE (Complexity Tier: {}): Plan a cohesive, feature-complete architecture proportional to the requested features (recommended range: {}-{} files; scale cleanly to cover EVERY feature in the Feature Ledger above without artificial caps and without empty boilerplate).\n\
              Output a JSON array containing the expanded, complete list of files. For each file, provide 'path', 'description' (concise, 1-2 sentences), 'language', and optionally: 'semanticRole' (one of: 'operational_overview', 'data_management_view', 'interactive_canvas', 'consumer_storefront', 'complex_form_workflow', 'workspace_shell', 'domain_component', 'marketing_page', 'api_crud', 'data_layer'), 'capabilities' (optional array of tags such as 'kpi_metrics', 'interactive_charts', 'actionable_data_table', 'multi_step_form', 'form_drawer', 'custom_viz'), 'implementsFeatures' (optional array of Feature IDs from the ledger, e.g. ['F01', 'F04']), and for UI pages/components 'uiElements' (array of 4-7 concrete, domain-specific interactive UI elements that THIS file should render — chosen naturally for the user's business domain, e.g. search/filter controls, charts, tables, forms, drawers, canvas tools, status actions).\n\
              Keep each file description concise (1-2 sentences) so the manifest generates quickly.\n\
@@ -9398,6 +9546,30 @@ pub async fn run_orchestrator_opt(
     });
 
     let mut expansion_success = files_to_generate_from_cp.is_some();
+    if !expansion_success && !crate::templates_expo::is_expo_project_type(&project_type) {
+        if let Some(scoped_planned) = run_scoped_manifest_planning(
+            &client,
+            &model_id,
+            name,
+            project_description,
+            &project_type,
+            &resolved_platform,
+            &software_specs_expansion_block,
+            &files,
+            &mut feature_ledger,
+            &proj_dir,
+        )
+        .await
+        {
+            files_to_generate = scoped_planned;
+            expansion_success = true;
+            emit_progress(
+                "manifest-expansion",
+                &format!("3-korak Safe-zone arhitektura spremna ({} fajlova).", files_to_generate.len()),
+                14.0,
+            );
+        }
+    }
     let mut expansion_attempts = 0;
     let max_expansion_attempts = 2;
     let mut last_accumulated_response = String::new();
@@ -9598,7 +9770,10 @@ pub async fn run_orchestrator_opt(
 
     normalize_project_structure(&mut files_to_generate, &metamanifest, &project_type);
 
-    if project_type == "nextjs" || project_type == "electron" {
+    if project_type == "nextjs"
+        || project_type == "electron"
+        || crate::templates_tauri::is_tauri_project_type(&project_type)
+    {
         let _service_intent = decide_optional_service_pages_with_llm(
             &client,
             &proj_dir,
@@ -9643,7 +9818,10 @@ pub async fn run_orchestrator_opt(
                 "description": format!("Primary mobile Home screen for '{}'. Built with React Native View, Text, ScrollView, Pressable, StyleSheet, Ionicons, and theme tokens.", name)
             }));
         }
-    } else if project_type == "nextjs" || project_type == "electron" {
+    } else if project_type == "nextjs"
+        || project_type == "electron"
+        || crate::templates_tauri::is_tauri_project_type(&project_type)
+    {
         let has_root_page = files_to_generate.iter().any(|f| {
             if let Some(p) = f.get("path").and_then(|path| path.as_str()) {
                 let p_lower = p.to_lowercase().replace('\\', "/");
@@ -10619,6 +10797,13 @@ pub async fn run_orchestrator_opt(
     // Resolve any broken local imports in generated JS/TS code
     repair_broken_imports(&proj_dir, &model_id).await;
 
+    // Auto-synthesize missing App Router `/api/*` handlers referenced by client/hook `fetch()` or `axios.*()` calls
+    if !crate::templates_expo::is_expo_project_type(&project_type)
+        && !crate::templates_expo::is_expo_project_dir(&proj_dir)
+    {
+        crate::self_healing::synthesize_missing_api_routes_in_project(&proj_dir);
+    }
+
     // Repair package.json dependencies based on actual source code imports
     repair_package_json_dependencies(&proj_dir);
 
@@ -10757,6 +10942,14 @@ pub async fn run_orchestrator_opt(
         }
     }
 
+    // Ensure Tauri v2 deterministic scaffold + command registration BEFORE hygiene & compile checks
+    if crate::templates_tauri::is_tauri_project_type(&project_type)
+        || crate::templates_tauri::is_tauri_project_dir(&proj_dir)
+    {
+        crate::templates_tauri::ensure_tauri_v2_scaffold(&proj_dir, name);
+        crate::templates_tauri::reconcile_tauri_commands_in_project(&proj_dir);
+    }
+
     // Run pre-build hygiene pass (tsconfig, package.json, bare imports, CSS dedup, UI primitives, App Router route exports)
     emit_progress("compile-check", "Running static hygiene & contract validation...", 80.0);
     crate::self_healing::run_hygiene_pass_on_project(&proj_dir);
@@ -10773,13 +10966,20 @@ pub async fn run_orchestrator_opt(
 
     // Run self-healing compiler loop to automatically correct any compilation or syntax errors
     let progress_ctx = window.as_ref().map(|w| (w, task_id.as_str(), project_id.as_str()));
-    let heal_warnings = perform_self_healing_loop(
+    let mut heal_warnings = perform_self_healing_loop(
         &proj_dir,
         &model_id,
         &files_to_generate,
         progress_ctx,
     )
     .await;
+
+    if crate::templates_tauri::is_tauri_project_type(&project_type)
+        || crate::templates_tauri::is_tauri_project_dir(&proj_dir)
+    {
+        let cargo_warnings = crate::self_healing::run_tauri_cargo_check_and_heal(&proj_dir, &model_id).await;
+        heal_warnings.extend(cargo_warnings);
+    }
 
     // Run automated post-generation static, import, hook, and Prisma checks
     emit_progress("auto-testing", if is_expo { "Verifying Expo routes and React Native syntax..." } else { "Verifying routes, imports, and Prisma schema..." }, 97.0);
@@ -12382,6 +12582,69 @@ model AuditLog { id String @id action String }
         assert!(sliced.contains("enum AppointmentStatus"), "Must include referenced enum:\n{}", sliced);
         assert!(!sliced.contains("model Invoice") && !sliced.contains("model AuditLog") && !sliced.contains("enum InvoiceStatus"), "Must exclude unrelated models & enums:\n{}", sliced);
     }
+
+    #[test]
+    fn test_deeptech_custom_instructions_ledger_cleaning_and_scope_budget() {
+        let noisy_md = format!(
+            "# Axon-Onto-Core\n---\n| Sloj | Uloga |\n| --- | --- |\n| **Sloj 0** | Deterministički Rust Ustav sa 7 nepromenljivih aksioma i BLAKE3 zaštitom |\n$$\nC_act = W * max(S, R)\n$$\n- Pre-Decode Veto petlja sa AST parserom i postojanjem\n{}",
+            "Detaljno objasnjenje arhitekture sistema sa pravilima.\n".repeat(120)
+        );
+        let manifest = serde_json::json!({
+            "softwareSpecs": {
+                "customInstructions": noisy_md
+            }
+        });
+        let (ledger, _plan) = compile_feature_ledger(
+            &manifest,
+            "Axon-Onto-Core",
+            "Neuro-symbolic local AI firewall",
+            8192,
+            "gpu",
+        );
+        assert!(
+            ledger.items.iter().all(|it| it.title != "| --- | --- |" && it.title != "---" && it.title != "$$"),
+            "Feature ledger must skip pure Markdown table separators & delimiters: {:?}",
+            ledger.items.iter().map(|i| &i.title).collect::<Vec<_>>()
+        );
+        assert!(
+            ledger.items.iter().any(|it| it.title.contains("Pre-Decode Veto")),
+            "Meaningful domain line must be preserved in ledger"
+        );
+        assert!(ledger.items.len() <= 30, "Custom instruction ledger items must remain bounded, got {}", ledger.items.len());
+
+        let specs = manifest.get("softwareSpecs").unwrap();
+        let exp_prompt = format_software_specs_prompt(specs, "expansion");
+        let ui_prompt = format_software_specs_prompt(specs, "ui");
+        assert!(!exp_prompt.contains("| --- | --- |"), "Expansion prompt must strip table separators");
+        assert!(exp_prompt.chars().count() <= 2400, "Expansion specs prompt exceeded 7B budget: {}", exp_prompt.chars().count());
+        assert!(ui_prompt.chars().count() <= 1300, "UI specs prompt exceeded 7B budget: {}", ui_prompt.chars().count());
+    }
+
+    #[test]
+    fn test_scoped_manifest_planner_json_and_stack_isolation() {
+        let p1 = parse_json_object_robust("```json\n{\"features\": [\"Rule firewall\"], \"entities\": [\"Policy\"]}\n```");
+        assert!(p1.is_some());
+        let p2 = parse_json_array_robust("[{\"path\":\"src-tauri/src/commands.rs\"},{\"path\":\"main.js\"},{\"path\":\"src/app/api/policies/route.ts\"}]").unwrap();
+
+        let electron_clean = sanitize_planned_files_for_stack(p2.clone(), "electron");
+        let electron_paths: Vec<&str> = electron_clean.iter().filter_map(|v| v.get("path").and_then(|s| s.as_str())).collect();
+        assert!(!electron_paths.contains(&"src-tauri/src/commands.rs"), "Electron must strip src-tauri files");
+        assert!(electron_paths.contains(&"main.js"));
+
+        let tauri_clean = sanitize_planned_files_for_stack(p2, "tauri");
+        let tauri_paths: Vec<&str> = tauri_clean.iter().filter_map(|v| v.get("path").and_then(|s| s.as_str())).collect();
+        assert!(tauri_paths.contains(&"src-tauri/src/commands.rs"));
+        assert!(!tauri_paths.contains(&"main.js"), "Tauri must strip Electron main.js");
+
+        assert_eq!(
+            detect_project_type(&serde_json::json!({ "platform": "desktop", "desktopRuntime": "tauri", "projectType": "electron" })),
+            "tauri"
+        );
+        assert_eq!(
+            detect_project_type(&serde_json::json!({ "platform": "desktop", "desktopRuntime": "electron", "resolvedStack": "Tauri + React" })),
+            "electron"
+        );
+    }
 }
 
 /// Decides whether a UI file should use horizontal 2-pass or 3-pass scoped 7B generation
@@ -12641,6 +12904,288 @@ pub fn classify_llm_abstraction_zone(
         "borderline"
     } else {
         "safe"
+    }
+}
+
+pub fn parse_json_object_robust(raw: &str) -> Option<Value> {
+    let cleaned = extract_code_content(raw);
+    if let Ok(v) = serde_json::from_str::<Value>(cleaned.trim()) {
+        if v.is_object() {
+            return Some(v);
+        }
+    }
+    if let (Some(s), Some(e)) = (cleaned.find('{'), cleaned.rfind('}')) {
+        if e > s {
+            if let Ok(v) = serde_json::from_str::<Value>(&cleaned[s..=e]) {
+                if v.is_object() {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_json_array_robust(raw: &str) -> Option<Vec<Value>> {
+    let cleaned = extract_code_content(raw);
+    if let Ok(arr) = serde_json::from_str::<Vec<Value>>(cleaned.trim()) {
+        return Some(arr);
+    }
+    if let (Some(s), Some(e)) = (cleaned.find('['), cleaned.rfind(']')) {
+        if e > s {
+            if let Ok(arr) = serde_json::from_str::<Vec<Value>>(&cleaned[s..=e]) {
+                return Some(arr);
+            }
+        }
+    }
+    None
+}
+
+/// Filters cross-stack leakage (`src-tauri/*`/`*.rs` out of Electron, `main.js`/`preload.js` out of Tauri)
+/// and deduplicates file entries by normalized path while preserving order.
+pub fn sanitize_planned_files_for_stack(files: Vec<Value>, project_type: &str) -> Vec<Value> {
+    let is_tauri = crate::templates_tauri::is_tauri_project_type(project_type);
+    let is_electron = project_type.eq_ignore_ascii_case("electron");
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in files {
+        let Some(p_raw) = item.get("path").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let norm = normalize_manifest_rel_path(p_raw);
+        let low = norm.to_ascii_lowercase();
+        if low.is_empty() {
+            continue;
+        }
+        if is_electron && (low.starts_with("src-tauri/") || low == "cargo.toml" || low.ends_with(".rs")) {
+            continue;
+        }
+        if is_tauri && (low == "main.js" || low == "preload.js" || low == "src/main.js" || low == "src/preload.js") {
+            continue;
+        }
+        if seen.insert(low) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn emit_manifest_planner_metric(
+    label: &str,
+    model_id: &str,
+    prompt_chars: usize,
+    output_tokens: usize,
+    duration_ms: u64,
+    succeeded: bool,
+) {
+    let prompt_tok = (prompt_chars + 3) / 4;
+    let zone = classify_llm_abstraction_zone(prompt_tok, output_tokens, 1, succeeded, false);
+    println!(
+        "__AXIOM_LLM_METRIC__:{}",
+        serde_json::json!({
+            "file": label,
+            "mode": "llm",
+            "strategy": "3-pass-manifest-planner",
+            "passes": 1,
+            "model": model_id,
+            "attempt": 1,
+            "promptTokensEst": prompt_tok,
+            "monolithicPromptTokensEst": prompt_tok,
+            "cumulativePromptTokens": prompt_tok,
+            "outputTokens": output_tokens,
+            "totalTokens": prompt_tok + output_tokens,
+            "zone": zone,
+            "passedFirstTry": succeeded,
+            "durationMs": duration_ms,
+            "validationError": if succeeded { Value::Null } else { serde_json::json!("planner step parse failed") }
+        })
+    );
+}
+
+/// Safe-zone 3-step manifest analysis & architecture planner (P1 semantics -> P2 backend/engine -> P3 UI/hooks).
+/// Keeps every 7B prompt under ~1,800 tokens (`safe` zone) and replaces noisy Markdown-line feature ledgers
+/// with clean LLM-extracted semantic features. Falls back cleanly (`None`) to monolithic expansion if Ollama fails.
+#[allow(clippy::too_many_arguments)]
+async fn run_scoped_manifest_planning(
+    client: &reqwest::Client,
+    model_id: &str,
+    name: &str,
+    project_description: &str,
+    project_type: &str,
+    resolved_platform: &str,
+    software_specs_block: &str,
+    orig_files: &[Value],
+    feature_ledger: &mut FeatureLedger,
+    proj_dir: &Path,
+) -> Option<Vec<Value>> {
+    let distilled_desc: String = project_description.chars().take(1100).collect();
+    let distilled_specs: String = software_specs_block.chars().take(1600).collect();
+
+    // ── Step P1: Semantic Feature, Entity & Domain Engine Extractor (Safe zone) ──
+    let t_p1 = std::time::Instant::now();
+    let p1_sys = "You are a Senior Domain Analyst. Respond ONLY with a single raw JSON object. No markdown fences.";
+    let p1_usr = format!(
+        "Project: {} ({} / {})\nDescription: {}\n{}\n\nExtract the concrete product architecture as JSON:\n{{\n  \"features\": [\"8 to 14 crisp functional capabilities\"],\n  \"entities\": [\"3 to 7 domain Prisma model names in PascalCase\"],\n  \"engines\": [\"1 to 4 domain logic modules, e.g. src/lib/engine/evaluator.ts or src-tauri/src/commands.rs\"],\n  \"apiEndpoints\": [\"/api/<resource> endpoints needed by UI\"]\n}}",
+        name, resolved_platform, project_type, distilled_desc, distilled_specs
+    );
+    let p1_chars = p1_sys.chars().count() + p1_usr.chars().count();
+    let p1_res = call_ollama_scoped_step(client, model_id, p1_sys, &p1_usr, 0.1, 900).await;
+    let (p1_json, p1_out_tok) = match p1_res {
+        Some((raw, tok)) => match parse_json_object_robust(&raw) {
+            Some(obj) => {
+                emit_manifest_planner_metric("manifest:p1-semantics", model_id, p1_chars, tok, t_p1.elapsed().as_millis() as u64, true);
+                (obj, tok)
+            }
+            None => {
+                emit_manifest_planner_metric("manifest:p1-semantics", model_id, p1_chars, tok, t_p1.elapsed().as_millis() as u64, false);
+                return None;
+            }
+        },
+        None => {
+            emit_manifest_planner_metric("manifest:p1-semantics", model_id, p1_chars, 0, t_p1.elapsed().as_millis() as u64, false);
+            return None;
+        }
+    };
+    let _ = p1_out_tok;
+
+    let sem_features: Vec<String> = p1_json
+        .get("features")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| s.chars().count() >= 6)
+                .take(16)
+                .collect()
+        })
+        .unwrap_or_default();
+    if sem_features.len() >= 3 {
+        feature_ledger.items = sem_features
+            .iter()
+            .enumerate()
+            .map(|(i, title)| FeatureLedgerItem {
+                id: format!("F{:02}", i + 1),
+                title: title.clone(),
+                source: "semantic_p1".to_string(),
+                status: "planned".to_string(),
+                mapped_files: Vec::new(),
+            })
+            .collect();
+        feature_ledger.total_features = feature_ledger.items.len();
+        feature_ledger.mapped_features = 0;
+        feature_ledger.implemented_features = 0;
+        feature_ledger.coverage_pct = 0.0;
+        save_feature_ledger(proj_dir, feature_ledger);
+    }
+
+    let entities_json = p1_json.get("entities").cloned().unwrap_or_else(|| serde_json::json!([]));
+    let engines_json = p1_json.get("engines").cloned().unwrap_or_else(|| serde_json::json!([]));
+    let apis_json = p1_json.get("apiEndpoints").cloned().unwrap_or_else(|| serde_json::json!([]));
+
+    // ── Step P2: Backend, Data, Engine & API File Planner (Safe zone) ──
+    let is_tauri = crate::templates_tauri::is_tauri_project_type(project_type);
+    let backend_rules = if is_tauri {
+        "Target is RUST DESKTOP (TAURI v2 + Next.js):\n\
+         - Include `src-tauri/src/commands.rs` (Tauri v2 Rust commands), `src/lib/tauriBridge.ts`, `prisma/schema.prisma`, `src/types/index.ts`, `src/app/api/register/route.ts`, and real `src/app/api/<resource>/route.ts` fallback routes.\n\
+         - NEVER include `main.js` or `preload.js`."
+    } else if project_type.eq_ignore_ascii_case("electron") {
+        "Target is ELECTRON DESKTOP (Node.js + Next.js):\n\
+         - Include `prisma/schema.prisma`, `src/types/index.ts`, pure TypeScript domain modules `src/lib/engine/*.ts`, `src/app/api/register/route.ts`, and `src/app/api/<resource>/route.ts` for EVERY endpoint.\n\
+         - NEVER include `src-tauri/*`, `Cargo.toml`, or `.rs` files."
+    } else {
+        "Target is NEXT.JS WEB:\n\
+         - Include `prisma/schema.prisma`, `src/types/index.ts`, `src/lib/engine/*.ts`, `src/app/api/register/route.ts`, and `src/app/api/<resource>/route.ts` for EVERY endpoint."
+    };
+
+    let t_p2 = std::time::Instant::now();
+    let p2_sys = "You are a Senior Backend & Data Architect. Output ONLY a JSON array of objects `{path, description, language}`. No markdown.";
+    let p2_usr = format!(
+        "Project: {} ({})\nEntities: {}\nDomain Engines: {}\nAPI Endpoints: {}\n{}\n\nReturn ONLY backend, schema, types, engine, and `/api/**/route.ts` files (6 to 14 files).",
+        name, project_type, entities_json, engines_json, apis_json, backend_rules
+    );
+    let p2_chars = p2_sys.chars().count() + p2_usr.chars().count();
+    let mut p2_files = match call_ollama_scoped_step(client, model_id, p2_sys, &p2_usr, 0.1, 1400).await {
+        Some((raw, tok)) => match parse_json_array_robust(&raw) {
+            Some(arr) => {
+                emit_manifest_planner_metric("manifest:p2-backend", model_id, p2_chars, tok, t_p2.elapsed().as_millis() as u64, true);
+                arr
+            }
+            None => {
+                emit_manifest_planner_metric("manifest:p2-backend", model_id, p2_chars, tok, t_p2.elapsed().as_millis() as u64, false);
+                return None;
+            }
+        },
+        None => {
+            emit_manifest_planner_metric("manifest:p2-backend", model_id, p2_chars, 0, t_p2.elapsed().as_millis() as u64, false);
+            return None;
+        }
+    };
+
+    let p2_paths: Vec<String> = p2_files
+        .iter()
+        .filter_map(|f| f.get("path").and_then(|p| p.as_str()).map(|s| s.to_string()))
+        .collect();
+
+    // ── Step P3: UI Pages, Hooks & Components Planner (Safe zone) ──
+    let t_p3 = std::time::Instant::now();
+    let orig_paths: Vec<String> = orig_files
+        .iter()
+        .filter_map(|f| f.get("path").and_then(|p| p.as_str()).map(|s| s.to_string()))
+        .take(20)
+        .collect();
+    let ui_rules = if is_tauri || project_type.eq_ignore_ascii_case("electron") {
+        "- Include `src/app/page.tsx`, `src/app/dashboard/layout.tsx`, `src/app/dashboard/page.tsx`, `src/app/account/page.tsx`, `src/app/login/page.tsx`, `src/app/register/page.tsx`, domain hooks `src/hooks/*.ts`, and flat components under `src/renderer/components/*.tsx` + `src/renderer/App.tsx`.\n\
+         - Components must call ONLY the exact API endpoints or backend paths from P2."
+    } else {
+        "- Include `src/app/page.tsx`, `src/app/dashboard/layout.tsx`, `src/app/dashboard/page.tsx`, domain routes `src/app/<section>/page.tsx`, `src/app/account/page.tsx`, `src/app/login/page.tsx`, `src/app/register/page.tsx`, hooks `src/hooks/*.ts`, and 3-5 focused domain components under `src/components/<section>/<Name>.tsx`.\n\
+         - NEVER use route group folders with parentheses like `(workspace)/`."
+    };
+
+    let p3_sys = "You are a Senior Frontend Product Architect. Output ONLY a JSON array of objects `{path, description, language}`. No markdown.";
+    let p3_usr = format!(
+        "Project: {} ({})\nFeatures: {}\nAvailable Backend/API Paths: {}\nAPI Endpoints: {}\nOriginal Skeleton Paths: {}\n{}\n\nReturn ONLY UI pages, layouts, hooks, and components (10 to 18 files) covering every feature.",
+        name,
+        project_type,
+        serde_json::to_string(&sem_features).unwrap_or_default(),
+        serde_json::to_string(&p2_paths).unwrap_or_default(),
+        apis_json,
+        serde_json::to_string(&orig_paths).unwrap_or_default(),
+        ui_rules
+    );
+    let p3_chars = p3_sys.chars().count() + p3_usr.chars().count();
+    let mut p3_files = match call_ollama_scoped_step(client, model_id, p3_sys, &p3_usr, 0.15, 1800).await {
+        Some((raw, tok)) => match parse_json_array_robust(&raw) {
+            Some(arr) => {
+                emit_manifest_planner_metric("manifest:p3-ui", model_id, p3_chars, tok, t_p3.elapsed().as_millis() as u64, true);
+                arr
+            }
+            None => {
+                emit_manifest_planner_metric("manifest:p3-ui", model_id, p3_chars, tok, t_p3.elapsed().as_millis() as u64, false);
+                return None;
+            }
+        },
+        None => {
+            emit_manifest_planner_metric("manifest:p3-ui", model_id, p3_chars, 0, t_p3.elapsed().as_millis() as u64, false);
+            return None;
+        }
+    };
+
+    let mut combined = Vec::with_capacity(orig_files.len() + p2_files.len() + p3_files.len());
+    combined.extend(orig_files.iter().cloned());
+    combined.append(&mut p2_files);
+    combined.append(&mut p3_files);
+
+    let merged = merge_expanded_manifest_files(orig_files, combined);
+    let sanitized = sanitize_planned_files_for_stack(merged, project_type);
+    if sanitized.len() >= 4 {
+        debug_log_to_file(format!(
+            "[Orchestrator] 3-Step Safe-Zone Manifest Planner succeeded: {} files ({} semantic features).",
+            sanitized.len(),
+            sem_features.len()
+        ));
+        Some(sanitized)
+    } else {
+        None
     }
 }
 

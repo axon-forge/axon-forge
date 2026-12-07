@@ -497,6 +497,55 @@ async function verifyProject(projDir, projectId) {
     }
   }
 
+  // 7. Tauri v2 Rust verification when src-tauri/Cargo.toml is present
+  result.tauriCargoCheck = null;
+  const cargoToml = path.join(projDir, 'src-tauri', 'Cargo.toml');
+  if (fs.existsSync(cargoToml)) {
+    let cargoAvailable = true;
+    try {
+      execSync('cargo --version', { stdio: 'pipe', timeout: 10000 });
+    } catch {
+      cargoAvailable = false;
+      result.tauriCargoCheck = { skipped: true, reason: 'cargo not on PATH' };
+    }
+    if (cargoAvailable) {
+      const sharedTargetDir =
+        process.env.CARGO_TARGET_DIR ||
+        path.join(process.env.LOCALAPPDATA || path.dirname(PROJECTS_ROOT), 'axiom-forge', 'tauri-target');
+      fs.mkdirSync(sharedTargetDir, { recursive: true });
+      try {
+        const stdout = execSync(`cargo check --manifest-path "${cargoToml}" --message-format=json`, {
+          cwd: projDir,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          encoding: 'utf8',
+          timeout: 180000,
+          env: { ...process.env, CARGO_TARGET_DIR: sharedTargetDir },
+        });
+        result.tauriCargoCheck = { ok: true, errorCount: 0, errors: [], skipped: false };
+      } catch (e) {
+        const rawOut = String(e.stdout || '') + '\n' + String(e.stderr || '');
+        const errors = [];
+        for (const line of rawOut.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('{')) continue;
+          try {
+            const msg = JSON.parse(trimmed);
+            if (msg.reason === 'compiler-message' && msg.message?.level === 'error') {
+              errors.push((msg.message.rendered || msg.message.message || '').slice(0, 300));
+            }
+          } catch {}
+        }
+        result.tauriCargoCheck = {
+          ok: false,
+          errorCount: errors.length || 1,
+          errors: errors.slice(0, 5),
+          rawError: errors.length ? undefined : rawOut.slice(0, 500),
+          skipped: false,
+        };
+      }
+    }
+  }
+
   return result;
 }
 
@@ -721,6 +770,7 @@ async function main() {
     routesFailed: verify?.routesFailed,
     failedRoutes: (verify?.routes || []).filter(r => !r.ok),
     electronFiles: verify?.electronFiles || [],
+    tauriCargoCheck: verify?.tauriCargoCheck || null,
     generationWarnings: verify?.generationWarnings,
     reportPath,
   }, null, 2));

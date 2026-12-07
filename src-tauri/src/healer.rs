@@ -2716,6 +2716,86 @@ pub fn project_locate_error_file(
     )
 }
 
+/// Step 1 of universal 2-step runtime/compile repair: asks the local LLM strictly
+/// what the error means and what minimal change resolves it, keeping a compact ~45-line
+/// code window so even a 7B model stays in its Safe reasoning zone before editing.
+async fn diagnose_error_root_cause_and_fix(
+    client: &reqwest::Client,
+    model: &str,
+    rel_file_path: &str,
+    error_context: &str,
+    file_content: &str,
+) -> Option<String> {
+    let err_line_num: Option<usize> = regex::Regex::new(r"(?::|Line\s+|line\s+)(\d{1,5})\b")
+        .ok()
+        .and_then(|re| re.captures(error_context))
+        .and_then(|c| c[1].parse::<usize>().ok());
+
+    let lines: Vec<&str> = file_content.lines().collect();
+    let snippet = if lines.is_empty() {
+        String::new()
+    } else if let Some(ln) = err_line_num {
+        let idx = ln.saturating_sub(1).min(lines.len().saturating_sub(1));
+        let start = idx.saturating_sub(22);
+        let end = (idx + 23).min(lines.len());
+        lines[start..end]
+            .iter()
+            .enumerate()
+            .map(|(off, l)| format!("{:>4} | {}", start + off + 1, l))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        lines
+            .iter()
+            .take(60)
+            .enumerate()
+            .map(|(idx, l)| format!("{:>4} | {}", idx + 1, l))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let err_excerpt: String = error_context.chars().take(700).collect();
+    let sys = "You are a concise TypeScript / Next.js / React diagnostics specialist. Respond in plain text with ONLY two short lines:\nCAUSE: <1 sentence explaining what this error means in this code>\nOPTIMAL_FIX: <1-2 sentences describing the smallest exact change in this file to fix it without removing UI>";
+    let usr = format!(
+        "File: {}\n\nError:\n{}\n\nRelevant Code Window:\n```tsx\n{}\n```",
+        rel_file_path, err_excerpt, snippet
+    );
+
+    let req = serde_json::json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": sys },
+            { "role": "user", "content": usr }
+        ],
+        "stream": false,
+        "options": build_ollama_options(model, 0.0, Some(220))
+    });
+
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        client.post("http://127.0.0.1:11434/api/chat").json(&req).send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val = resp.json::<serde_json::Value>().await.ok()?;
+    let raw = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())?
+        .trim()
+        .to_string();
+    if raw.is_empty() {
+        None
+    } else {
+        let capped: String = raw.chars().take(650).collect();
+        Some(capped)
+    }
+}
+
 #[tauri::command]
 pub async fn project_heal_compile_error(
     project_id: String,
@@ -3363,6 +3443,28 @@ pub async fn project_heal_compile_error(
     } else {
         String::new()
     };
+
+    let _ = window.emit("server:heal-status", serde_json::json!({
+        "status": "Dijagnostika uzroka greške..."
+    }));
+    if let Some(diagnosis_plan) = diagnose_error_root_cause_and_fix(
+        &client,
+        &model,
+        &rel_file_path,
+        &current_error_context,
+        &file_content,
+    )
+    .await
+    {
+        base_system_prompt.push_str("\n\n--- DIAGNOSIS & OPTIMAL FIX PLAN ---\n");
+        base_system_prompt.push_str(&diagnosis_plan);
+        base_system_prompt.push('\n');
+        let summary_line = diagnosis_plan.lines().take(2).collect::<Vec<_>>().join(" | ");
+        let _ = window.emit("server:log", serde_json::json!({
+            "text": format!("> [AI Diagnosis] {}\n", summary_line),
+            "type": "info"
+        }));
+    }
 
     const MAX_AI_ATTEMPTS: usize = 3;
     let mut attempt_feedback = String::new();

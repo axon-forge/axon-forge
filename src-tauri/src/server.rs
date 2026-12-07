@@ -1237,6 +1237,7 @@ pub async fn server_start(
         crate::sanitizer::ensure_root_layout_mounts_navbar_footer(&proj_dir);
         crate::sanitizer::reconcile_undeclared_jsx_components_in_project(&proj_dir);
         crate::sanitizer::reconcile_type_only_enum_value_access_in_project(&proj_dir);
+        crate::sanitizer::reconcile_next_router_imports_in_project(&proj_dir);
 
         // Auto-resolve route collisions between Pages Router and App Router
         if proj_dir.join("src/app/api").exists() && proj_dir.join("src/pages/api").exists() {
@@ -1465,8 +1466,10 @@ pub async fn server_start(
                         run_args = vec!["run".to_string(), "start".to_string()];
                     }
                 } else if platform_str == "desktop" {
-                    if scripts.contains_key("tauri") {
-                        run_args = vec!["run".to_string(), "tauri".to_string(), "dev".to_string()];
+                    // Live Preview inside Editor uses the web dev server (`npm run dev` on port 3000)
+                    // with `tauriBridge.ts` HTTP fallback; native window runs separately via `server_launch_native_tauri`.
+                    if scripts.contains_key("dev") {
+                        run_args = vec!["run".to_string(), "dev".to_string()];
                     } else if scripts.contains_key("desktop") {
                         run_args = vec!["run".to_string(), "desktop".to_string()];
                     }
@@ -1641,5 +1644,83 @@ pub async fn server_stop(
 pub async fn server_status(project_id: String, state: State<'_, ServerState>) -> Result<bool, String> {
     let servers = state.0.lock().unwrap();
     Ok(servers.contains_key(&project_id))
+}
+
+#[tauri::command]
+pub async fn server_launch_native_tauri(
+    project_id: String,
+    window: tauri::Window,
+) -> Result<serde_json::Value, String> {
+    let proj_dir = get_project_path(&project_id);
+    if !crate::templates_tauri::is_tauri_project_dir(&proj_dir) {
+        return Err("Projekat nije konfigurisan kao Rust/Tauri v2 desktop aplikacija.".to_string());
+    }
+    let cargo_ok = std::process::Command::new("cargo")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !cargo_ok {
+        return Err("Rust toolchain (cargo) nije instaliran na ovom računaru.".to_string());
+    }
+
+    crate::templates_tauri::reconcile_tauri_commands_in_project(&proj_dir);
+    let shared_target = crate::templates_tauri::shared_tauri_target_dir();
+    let _ = std::fs::create_dir_all(&shared_target);
+    let enriched_path = crate::ensure_node_toolchain_ready(Some(&window), "server:log").await;
+
+    let _ = window.emit("server:log", serde_json::json!({
+        "text": format!("\n> [Tauri Native] Pokrećem native Rust desktop prozor (`npm run tauri:dev`, cache: {:?})...\n", shared_target),
+        "type": "info"
+    }));
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = Command::new("cmd");
+    #[cfg(target_os = "windows")]
+    {
+        cmd.args(["/C", "npm", "run", "tauri:dev"]);
+        cmd.creation_flags(0x08000000);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = Command::new("npm");
+    #[cfg(not(target_os = "windows"))]
+    {
+        cmd.args(["run", "tauri:dev"]);
+    }
+
+    cmd.current_dir(&proj_dir)
+        .env("PATH", &enriched_path)
+        .env("CARGO_TARGET_DIR", &shared_target)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    match cmd.spawn() {
+        Ok(mut child) => {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let win_out = window.clone();
+            if let Some(stdout) = child.stdout.take() {
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stdout).lines();
+                    while let Ok(Some(line)) = reader.next_line().await {
+                        let _ = win_out.emit("server:log", serde_json::json!({ "text": format!("{}\n", line), "type": "info" }));
+                    }
+                });
+            }
+            let win_err = window.clone();
+            if let Some(stderr) = child.stderr.take() {
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = reader.next_line().await {
+                        let _ = win_err.emit("server:log", serde_json::json!({ "text": format!("{}\n", line), "type": "stderr" }));
+                    }
+                });
+            }
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+            Ok(serde_json::json!({ "success": true }))
+        }
+        Err(e) => Err(format!("Neuspelo pokretanje `npm run tauri:dev`: {}", e)),
+    }
 }
 

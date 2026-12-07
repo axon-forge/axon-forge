@@ -197,9 +197,18 @@ fn match_api_segments(cur_dir: &Path, remaining: &[&str]) -> bool {
     false
 }
 
-/// Scans client/hook files under `src/` (and `app/`) for `fetch('/api/...')` and `axios.<verb>('/api/...')`
-/// calls whose backend route handler does not exist on disk.
-pub fn scan_missing_api_endpoints(proj_dir: &Path) -> Vec<(String, String)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingApiCall {
+    pub caller: String,
+    pub endpoint: String,
+    pub methods: Vec<String>,
+}
+
+/// Scans client/hook files under `src/` (and `app/`) for static AND template-literal
+/// (`fetch(`/api/.../${id}/...`)`, `axios.<verb>(...)`) calls whose backend route handler
+/// does not exist on disk, returning normalized endpoints (`[id]` for template segments)
+/// along with inferred HTTP methods.
+pub fn scan_missing_api_endpoints_detailed(proj_dir: &Path) -> Vec<MissingApiCall> {
     let mut files = Vec::new();
     for root in ["src", "app", "hooks", "components"] {
         let d = proj_dir.join(root);
@@ -209,13 +218,20 @@ pub fn scan_missing_api_endpoints(proj_dir: &Path) -> Vec<(String, String)> {
     }
 
     let Ok(re_api_call) = regex::Regex::new(
-        r#"(?:fetch|axios(?:\.[a-z]+)?)\s*\(\s*['"`](/api/[A-Za-z0-9_/\-\[\].]+)['"`]"#,
+        r#"(fetch|axios(?:\.([a-z]+))?)\s*\(\s*(['"`])(/api/[^'"`\r\n)]+)(['"`])"#,
     ) else {
         return Vec::new();
     };
+    let Ok(re_interp) = regex::Regex::new(r"\$\{[^}]+\}") else {
+        return Vec::new();
+    };
+    let Ok(re_method_opt) = regex::Regex::new(r#"(?i)\bmethod\s*:\s*['"]([A-Z]+)['"]"#) else {
+        return Vec::new();
+    };
 
-    let mut missing = Vec::new();
-    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut missing: Vec<MissingApiCall> = Vec::new();
+    let mut index_by_key: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
 
     for abs in files {
         let rel = abs
@@ -228,19 +244,69 @@ pub fn scan_missing_api_endpoints(proj_dir: &Path) -> Vec<(String, String)> {
         }
         let Ok(content) = std::fs::read_to_string(&abs) else { continue };
         for cap in re_api_call.captures_iter(&content) {
-            let endpoint = cap[1].to_string();
-            let norm_ep = endpoint
-                .split('?')
-                .next()
-                .unwrap_or(&endpoint)
-                .trim_end_matches('/')
-                .to_string();
-            if !api_route_exists(proj_dir, &norm_ep) && seen.insert((rel.clone(), norm_ep.clone())) {
-                missing.push((rel.clone(), norm_ep));
+            let Some(m0) = cap.get(0) else { continue };
+            let axios_verb = cap.get(2).map(|m| m.as_str().to_ascii_uppercase());
+            let quote = cap.get(3).map_or("", |m| m.as_str());
+            let raw_ep = cap.get(4).map_or("", |m| m.as_str());
+            let no_query = raw_ep.split('?').next().unwrap_or(raw_ep);
+            let normalized = if quote == "`" && no_query.contains("${") {
+                re_interp.replace_all(no_query, "[id]").into_owned()
+            } else {
+                no_query.to_string()
+            };
+            let norm_ep = normalized.trim_end_matches('/').to_string();
+            if norm_ep.is_empty() || norm_ep == "/api" {
+                continue;
+            }
+            if api_route_exists(proj_dir, &norm_ep) {
+                continue;
+            }
+
+            let method = if let Some(verb) = axios_verb {
+                match verb.as_str() {
+                    "GET" | "POST" | "PUT" | "PATCH" | "DELETE" => verb,
+                    _ => "GET".to_string(),
+                }
+            } else {
+                let win_end = (m0.end() + 180).min(content.len());
+                // Find char boundary safely
+                let mut safe_end = win_end;
+                while safe_end > m0.end() && !content.is_char_boundary(safe_end) {
+                    safe_end -= 1;
+                }
+                let lookahead = &content[m0.end()..safe_end];
+                re_method_opt
+                    .captures(lookahead)
+                    .and_then(|mc| mc.get(1).map(|m| m.as_str().to_ascii_uppercase()))
+                    .filter(|m| matches!(m.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE"))
+                    .unwrap_or_else(|| "GET".to_string())
+            };
+
+            let key = (rel.clone(), norm_ep.clone());
+            if let Some(&idx) = index_by_key.get(&key) {
+                if !missing[idx].methods.contains(&method) {
+                    missing[idx].methods.push(method);
+                }
+            } else {
+                index_by_key.insert(key, missing.len());
+                missing.push(MissingApiCall {
+                    caller: rel.clone(),
+                    endpoint: norm_ep,
+                    methods: vec![method],
+                });
             }
         }
     }
     missing
+}
+
+/// Scans client/hook files under `src/` (and `app/`) for `fetch('/api/...')` and `axios.<verb>('/api/...')`
+/// calls whose backend route handler does not exist on disk.
+pub fn scan_missing_api_endpoints(proj_dir: &Path) -> Vec<(String, String)> {
+    scan_missing_api_endpoints_detailed(proj_dir)
+        .into_iter()
+        .map(|c| (c.caller, c.endpoint))
+        .collect()
 }
 
 pub fn detect_bug_loops_from_ledger(
@@ -1161,6 +1227,28 @@ export async function load() {
         let missing = scan_missing_api_endpoints(&dir);
         assert_eq!(missing.len(), 1, "Only unimplemented /api/financial-transactions must be flagged: {:?}", missing);
         assert_eq!(missing[0].1, "/api/financial-transactions");
+
+        std::fs::write(
+            dir.join("src/hooks/useProcessCtrl.ts"),
+            r#"
+export async function ctrl(id: string) {
+  await fetch(`/api/processes/${id}/start`, { method: 'POST' });
+  await axios.get('/api/firewall/rules');
+}
+"#,
+        )
+        .unwrap();
+        let detailed = scan_missing_api_endpoints_detailed(&dir);
+        assert!(
+            detailed.iter().any(|c| c.endpoint == "/api/processes/[id]/start" && c.methods.contains(&"POST".to_string())),
+            "Template literal dynamic path + POST method must be detected: {:?}",
+            detailed
+        );
+        assert!(
+            detailed.iter().any(|c| c.endpoint == "/api/firewall/rules" && c.methods.contains(&"GET".to_string())),
+            "Static axios GET endpoint must be detected: {:?}",
+            detailed
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

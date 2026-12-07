@@ -1,0 +1,300 @@
+{
+  "manifestId": "desktop_medguard_tauri",
+  "platform": "desktop",
+  "projectType": "tauri",
+  "category": "ai",
+  "resolvedStack": "Tauri v2 + Rust + Next.js 14 + TypeScript + Tailwind CSS + Prisma + SQLite + NextAuth",
+  "name": "Desktop Compliance Software — MedGuard ISO-13485 Medical Device Auditor",
+  "description": "MedGuard ISO is a desktop compliance workbench designed for medical device manufacturers to streamline ISO-13485 audits, CAPA corrective action workflows, AI-assisted dossier reviews, and EU MDR regulatory update tracking.",
+  "metadata": {
+    "name": "Desktop Compliance Software — MedGuard ISO-13485 Medical Device Auditor",
+    "description": "MedGuard ISO is a desktop compliance workbench designed for medical device manufacturers to streamline ISO-13485 audits, CAPA corrective action workflows, AI-assisted dossier reviews, and EU MDR regulatory update tracking."
+  },
+  "compliance": {
+    "ageGate": {
+      "enabled": false,
+      "minAge": 18,
+      "mode": "confirm",
+      "reason": "Age-restricted platform"
+    },
+    "cookieConsent": true,
+    "registerConsentCheckbox": true,
+    "disclaimers": [],
+    "jurisdiction": "EU",
+    "legalPages": [
+      "privacy",
+      "terms",
+      "cookies"
+    ],
+    "contactEmail": null,
+    "source": "manifest"
+  },
+  "softwareSpecs": {
+    "services": [
+      "prisma"
+    ],
+    "customPackages": [],
+    "dataViews": [],
+    "customInstructions": "MedGuard ISO is a desktop compliance workbench designed for medical device manufacturers to streamline ISO-13485 audits, CAPA corrective action workflows, AI-assisted dossier reviews, and EU MDR regulatory update tracking."
+  },
+  "files": [
+    {
+      "path": "src-tauri/src/commands.rs",
+      "language": "rust",
+      "description": "Tauri v2 Rust backend commands exposing ISO-13485 compliance checks and dossier export helpers."
+    },
+    {
+      "path": "src/lib/tauriBridge.ts",
+      "language": "typescript",
+      "description": "Dual-mode Tauri v2 invoke bridge with Next.js API fallback."
+    },
+    {
+      "description": "Next.js configuration.",
+      "language": "javascript",
+      "path": "next.config.js"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines project metadata, dependencies, and scripts for building and running the MedGuard ISO desktop application.",
+      "internalDependencies": [],
+      "language": "json",
+      "path": "package.json"
+    },
+    {
+      "description": "Configuration file for PostCSS.",
+      "language": "javascript",
+      "path": "postcss.config.js"
+    },
+    {
+      "description": "Configuration file for Tailwind CSS.",
+      "language": "javascript",
+      "path": "tailwind.config.js"
+    },
+    {
+      "description": "TypeScript compiler settings for Tauri v2 + Next.js.",
+      "language": "json",
+      "path": "tsconfig.json"
+    },
+    {
+      "description": "Prisma schema defining User, DeviceAudit, CapaRecord, RegulatoryAlert, and ComplianceDossier models.",
+      "language": "prisma",
+      "path": "prisma/schema.prisma"
+    },
+    {
+      "description": "PrismaClient singleton generator.",
+      "language": "typescript",
+      "path": "src/lib/prisma.ts"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines the DeviceAudit entity for tracking ISO-13485 device audits, inspection status, and non-conformity findings.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/models/DeviceAudit.ts"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines the CapaRecord entity for Corrective and Preventive Action tracking linked to device audits.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/models/CapaRecord.ts"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines the ComplianceDossier entity storing AI-generated ISO-13485 & EU MDR submission dossiers.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/models/ComplianceDossier.ts"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines the RegulatoryAlert entity for EU MDR and FDA regulatory bulletin notifications.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/models/RegulatoryAlert.ts"
+    },
+    {
+      "dependencies": [],
+      "description": "Defines the User entity containing auditor profiles, roles, and authentication fields.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/models/User.ts"
+    },
+    {
+      "description": "Shared TypeScript types and enums used across the MedGuard ISO desktop application.",
+      "language": "typescript",
+      "path": "src/types/index.ts"
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Handles auditor login, role selection, and session status inside the desktop renderer.",
+      "internalDependencies": [
+        "src/shared/models/User.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/UserAuthentication.tsx"
+    },
+    {
+      "description": "NextAuth App Router route handler.",
+      "language": "typescript",
+      "path": "src/app/api/auth/[...nextauth]/route.ts"
+    },
+    {
+      "description": "Handles new auditor registration using bcryptjs.",
+      "language": "typescript",
+      "path": "src/app/api/register/route.ts"
+    },
+    {
+      "description": "Categorized left sidebar + sticky top command bar for the multi-view MedGuard workspace.",
+      "language": "typescript",
+      "path": "src/app/dashboard/layout.tsx"
+    },
+    {
+      "description": "Global CSS file containing Tailwind directives.",
+      "language": "css",
+      "path": "src/app/globals.css"
+    },
+    {
+      "description": "Root layout for Electron Next.js renderer.",
+      "language": "typescript",
+      "path": "src/app/layout.tsx"
+    },
+    {
+      "dependencies": [],
+      "description": "Global theme stylesheet for MedGuard ISO desktop workbench.",
+      "internalDependencies": [],
+      "language": "css",
+      "path": "src/styles/global.css"
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Provides creation, checklist scoring, and review workflows for medical device audits.",
+      "internalDependencies": [
+        "src/shared/models/DeviceAudit.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/DeviceAuditManager.tsx",
+      "uiElements": [
+        "audit_form",
+        "audit_table",
+        "progress_bar"
+      ]
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Tracks CAPA root-cause investigations, owners, and closure deadlines.",
+      "internalDependencies": [
+        "src/shared/models/CapaRecord.ts",
+        "src/shared/models/DeviceAudit.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/CapaTracker.tsx",
+      "uiElements": [
+        "capa_table",
+        "capa_form"
+      ]
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Displays an executive overview of ISO-13485 audit readiness, open CAPA counts, and regulatory alerts.",
+      "internalDependencies": [
+        "src/shared/models/DeviceAudit.ts",
+        "src/shared/models/RegulatoryAlert.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/Dashboard.tsx",
+      "uiElements": [
+        "status_badges",
+        "metrics_charts",
+        "notification_list"
+      ]
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Displays live EU MDR & ISO-13485 regulatory bulletin updates and impact severity badges.",
+      "internalDependencies": [
+        "src/shared/models/RegulatoryAlert.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/RegulatoryAlerts.tsx",
+      "uiElements": [
+        "update_alerts",
+        "change_log_table"
+      ]
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Generates structured ISO-13485 & EU MDR submission dossiers from completed device audits.",
+      "internalDependencies": [
+        "src/shared/models/ComplianceDossier.ts",
+        "src/shared/models/DeviceAudit.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/DossierExporter.tsx",
+      "uiElements": [
+        "report_form",
+        "preview_button",
+        "export_options"
+      ]
+    },
+    {
+      "description": "Account profile, role preferences, and compliance settings page.",
+      "language": "typescript",
+      "path": "src/app/account/page.tsx"
+    },
+    {
+      "description": "Login page for MedGuard ISO using NextAuth CredentialsProvider.",
+      "language": "typescript",
+      "path": "src/app/login/page.tsx",
+      "role": "ui"
+    },
+    {
+      "description": "Root Next.js entry page mounting the MedGuard ISO desktop overview.",
+      "language": "typescript",
+      "path": "src/app/page.tsx",
+      "role": "logic"
+    },
+    {
+      "description": "Registration page for MedGuard ISO calling POST /api/register and NextAuth signIn.",
+      "language": "typescript",
+      "path": "src/app/register/page.tsx",
+      "role": "ui"
+    },
+    {
+      "dependencies": [
+        "react",
+        "react-router-dom"
+      ],
+      "description": "Root renderer application shell switching between Dashboard, Audits, CAPA, Regulatory Alerts, and Dossier views.",
+      "internalDependencies": [
+        "src/renderer/components/UserAuthentication.tsx",
+        "src/renderer/components/Dashboard.tsx",
+        "src/renderer/components/DeviceAuditManager.tsx",
+        "src/renderer/components/CapaTracker.tsx",
+        "src/renderer/components/RegulatoryAlerts.tsx",
+        "src/renderer/components/DossierExporter.tsx"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/App.tsx"
+    }
+  ],
+  "desktopRuntime": "tauri"
+}

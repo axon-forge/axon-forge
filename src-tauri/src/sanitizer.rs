@@ -149,10 +149,33 @@ pub fn inject_axiom_attrs(content: &str, relative_path: &str) -> String {
 }
 
 pub fn detect_project_type(manifest: &Value) -> String {
+    let explicit_platform = manifest
+        .get("platform")
+        .and_then(|s| s.as_str())
+        .map(|s| s.trim().to_ascii_lowercase());
+    let explicit_runtime = manifest
+        .get("desktopRuntime")
+        .and_then(|s| s.as_str())
+        .map(|s| s.trim().to_ascii_lowercase());
+
+    if explicit_platform.as_deref() == Some("desktop") {
+        if let Some(ref rt) = explicit_runtime {
+            if crate::templates_tauri::is_tauri_project_type(rt) {
+                return "tauri".to_string();
+            }
+            if rt == "electron" {
+                return "electron".to_string();
+            }
+        }
+    }
+
     if let Some(t) = manifest.get("projectType").and_then(|s| s.as_str()) {
         let low = t.trim().to_lowercase();
         if crate::templates_expo::is_expo_project_type(&low) {
             return "expo".to_string();
+        }
+        if crate::templates_tauri::is_tauri_project_type(&low) {
+            return "tauri".to_string();
         }
         return low;
     }
@@ -169,24 +192,23 @@ pub fn detect_project_type(manifest: &Value) -> String {
         {
             return "expo".to_string();
         }
-        if stack_lower.contains("next") {
+        if stack_lower.contains("next") && !stack_lower.contains("tauri") && !stack_lower.contains("electron") {
             return "nextjs".to_string();
         }
         if stack_lower.contains("mern") || stack_lower.contains("express") || stack_lower.contains("mongodb") {
             return "mern".to_string();
         }
+        if stack_lower.contains("tauri") || stack_lower.contains("rust") {
+            return "tauri".to_string();
+        }
         if stack_lower.contains("electron") {
             return "electron".to_string();
-        }
-        if stack_lower.contains("rust") || stack_lower.contains("tauri") {
-            return "rust".to_string();
         }
         if stack_lower.contains("flutter") {
             return "flutter".to_string();
         }
     }
-    if let Some(p) = manifest.get("platform").and_then(|s| s.as_str()) {
-        let p_lower = p.to_lowercase();
+    if let Some(p_lower) = explicit_platform {
         if p_lower == "mobile" {
             return "expo".to_string();
         }
@@ -199,6 +221,26 @@ pub fn detect_project_type(manifest: &Value) -> String {
 
 pub fn normalize_project_structure(files: &mut Vec<Value>, metamanifest: &Value, project_type: &str) {
     let is_expo = crate::templates_expo::is_expo_project_type(project_type);
+    let is_tauri = crate::templates_tauri::is_tauri_project_type(project_type);
+    let is_electron = project_type.eq_ignore_ascii_case("electron");
+
+    if is_tauri {
+        files.retain(|file| {
+            let Some(path_str) = file.get("path").and_then(|p| p.as_str()) else {
+                return true;
+            };
+            let norm = path_str.trim().replace('\\', "/").trim_start_matches("./").to_lowercase();
+            norm != "main.js" && norm != "preload.js" && norm != "src/main.js" && norm != "src/preload.js"
+        });
+    } else if is_electron {
+        files.retain(|file| {
+            let Some(path_str) = file.get("path").and_then(|p| p.as_str()) else {
+                return true;
+            };
+            let norm = path_str.trim().replace('\\', "/").trim_start_matches("./").to_lowercase();
+            !(norm.starts_with("src-tauri/") || norm == "cargo.toml" || norm.ends_with(".rs"))
+        });
+    }
 
     if is_expo {
         files.retain(|file| {
@@ -13020,19 +13062,6 @@ export default function Home() {
 "#.to_string();
             }
 
-            // Router query normalization
-            if processed.contains("router.query") {
-                processed = processed.replace("router.query", "useParams()");
-                if processed.contains("useRouter") && !processed.contains("useParams") {
-                    processed = processed.replace("useRouter", "useRouter, useParams");
-                }
-            }
-
-            // Router imports normalization
-            processed = processed
-                .replace("from 'next/router'", "from 'next/navigation'")
-                .replace("from \"next/router\"", "from \"next/navigation\"");
-                
             // Resend dummy key fallback
             processed = processed
                 .replace("new Resend(process.env.RESEND_API_KEY)", "new Resend(process.env.RESEND_API_KEY || 're_dummy_key_for_dev_preview')")
@@ -13040,6 +13069,20 @@ export default function Home() {
                 .replace("new Resend(process.env.RESEND_API_KEY!)", "new Resend(process.env.RESEND_API_KEY || 're_dummy_key_for_dev_preview')")
                 .replace("new Resend(process.env.RESEND_API_KEY || \"\")", "new Resend(process.env.RESEND_API_KEY || 're_dummy_key_for_dev_preview')")
                 .replace("new Resend(process.env.RESEND_API_KEY || '')", "new Resend(process.env.RESEND_API_KEY || 're_dummy_key_for_dev_preview')");
+        }
+
+        // App Router projects (including `src/renderer/**`, `src/hooks/**`, `src/components/**`, and `src/app/**`):
+        // rewrite legacy `next/router` -> `next/navigation` & `router.query` -> `useParams()` outside `pages/`
+        if !path_lower.contains("/pages/") && !path_lower.starts_with("pages/") {
+            if processed.contains("router.query") {
+                processed = processed.replace("router.query", "useParams()");
+                if processed.contains("useRouter") && !processed.contains("useParams") {
+                    processed = processed.replace("useRouter", "useRouter, useParams");
+                }
+            }
+            processed = processed
+                .replace("from 'next/router'", "from 'next/navigation'")
+                .replace("from \"next/router\"", "from \"next/navigation\"");
         }
 
         // Enforce client & custom-hook boundaries AFTER all `"use client"` directives and import normalizations have run
@@ -13378,6 +13421,8 @@ export default function Home() {
                 processed = reconciled;
             }
         }
+    } else if path_lower.ends_with(".rs") && (path_lower.contains("src-tauri/") || path_lower.starts_with("src-tauri/")) {
+        processed = crate::templates_tauri::sanitize_rust_tauri_file(&normalized_path, &processed);
     }
 
     processed
@@ -23413,6 +23458,74 @@ fn widen_narrow_string_literal_unions_in_ui(code: &str) -> String {
     joined
 }
 
+/// Rewrites legacy `next/router` imports (`from 'next/router'` / `from "next/router"`) to
+/// `next/navigation` (and `router.query` -> `useParams()` when `next/router` is present) across
+/// App Router projects — covering `src/renderer/**`, `src/hooks/**`, `src/components/**`, and
+/// `src/app/**` while leaving `pages/**` untouched.
+pub fn reconcile_next_router_imports_in_project(proj_dir: &std::path::Path) -> usize {
+    if crate::templates_expo::is_expo_project_dir(proj_dir) {
+        return 0;
+    }
+    if !proj_dir.join("src/app").is_dir() && !proj_dir.join("app").is_dir() {
+        return 0;
+    }
+
+    fn walk_router(dir: &std::path::Path, proj_dir: &std::path::Path, updated: &mut usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if p.is_dir() {
+                if matches!(name, "node_modules" | ".next" | ".git" | "pages" | "dist" | "target") {
+                    continue;
+                }
+                walk_router(&p, proj_dir, updated);
+            } else if p.is_file() {
+                let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                if !matches!(ext.as_str(), "ts" | "tsx" | "js" | "jsx") {
+                    continue;
+                }
+                let rel = p
+                    .strip_prefix(proj_dir)
+                    .map(|r| r.to_string_lossy().replace('\\', "/").to_lowercase())
+                    .unwrap_or_default();
+                if rel.starts_with("pages/") || rel.contains("/pages/") {
+                    continue;
+                }
+                let Ok(src) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
+                if !src.contains("from 'next/router'") && !src.contains("from \"next/router\"") {
+                    continue;
+                }
+                let mut next = src
+                    .replace("from 'next/router'", "from 'next/navigation'")
+                    .replace("from \"next/router\"", "from \"next/navigation\"");
+                if next.contains("router.query") {
+                    next = next.replace("router.query", "useParams()");
+                    if next.contains("useRouter") && !next.contains("useParams") {
+                        next = next.replace("useRouter", "useRouter, useParams");
+                    }
+                }
+                if next != src && std::fs::write(&p, next).is_ok() {
+                    *updated += 1;
+                }
+            }
+        }
+    }
+
+    let mut updated = 0usize;
+    for dir_name in ["src", "app", "components", "hooks", "lib", "renderer"] {
+        let root = proj_dir.join(dir_name);
+        if root.is_dir() {
+            walk_router(&root, proj_dir, &mut updated);
+        }
+    }
+    updated
+}
+
 /// Eliminates TypeScript `TS2693` (`'FooStatus' only refers to a type, but is being used as a value here`)
 /// across the project: when a type-only `export type <Name> = ...` in `src/types/**` or `src/shared/models/**`
 /// is accessed as a runtime enum object (`<Name>.MEMBER`) in any source file, merges a matching runtime
@@ -27106,6 +27219,62 @@ export async function POST() {
             "Bare empty-array 1-to-many Prisma relation must be stripped from create data:\n{}",
             route_out
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_next_router_normalized_outside_src_app_and_project_preflight() {
+        let mm = serde_json::json!({ "framework": "electron" });
+
+        // 1. Electron renderer hook under src/renderer/hooks/** must rewrite next/router -> next/navigation
+        let hook_in = r#""use client";
+import { useState } from "react";
+import { useRouter } from 'next/router';
+export function useUserAuth() {
+  const [isLoading, setIsLoading] = useState(false);
+  const router = useRouter();
+  const id = router.query.id;
+  return { isLoading, router, id };
+}
+"#;
+        let hook_out = post_process_generated_file("src/renderer/hooks/useUserAuth.ts", hook_in, &mm, true);
+        assert!(
+            hook_out.contains("from 'next/navigation'")
+                && !hook_out.contains("next/router")
+                && hook_out.contains("useParams()"),
+            "src/renderer/hooks file must normalize next/router -> next/navigation:\n{}",
+            hook_out
+        );
+
+        // 2. Legacy pages/ files must keep next/router intact
+        let pages_in = "import { useRouter } from 'next/router';\nexport default function Legacy() { const r = useRouter(); return <div>{String(!!r)}</div>; }\n";
+        let pages_out = post_process_generated_file("src/pages/legacy.tsx", pages_in, &mm, true);
+        assert!(
+            pages_out.contains("from 'next/router'"),
+            "Legacy src/pages files must preserve next/router:\n{}",
+            pages_out
+        );
+
+        // 3. Project-wide preflight fixes existing projects on disk when App Router is present
+        let dir = std::env::temp_dir().join(format!("axiom_next_router_preflight_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/app")).unwrap();
+        std::fs::create_dir_all(dir.join("src/renderer/hooks")).unwrap();
+        std::fs::write(dir.join("src/app/page.tsx"), "export default function Home() { return <main />; }\n").unwrap();
+        std::fs::write(
+            dir.join("src/renderer/hooks/useUserAuth.ts"),
+            "import { useRouter } from 'next/router';\nexport function useUserAuth() { return useRouter(); }\n",
+        )
+        .unwrap();
+
+        let count = reconcile_next_router_imports_in_project(&dir);
+        assert_eq!(count, 1, "Expected 1 file updated by preflight");
+        let fixed = std::fs::read_to_string(dir.join("src/renderer/hooks/useUserAuth.ts")).unwrap();
+        assert!(
+            fixed.contains("from 'next/navigation'") && !fixed.contains("next/router"),
+            "Preflight must rewrite src/renderer/hooks/useUserAuth.ts:\n{}",
+            fixed
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
