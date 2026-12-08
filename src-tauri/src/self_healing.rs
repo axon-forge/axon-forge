@@ -156,6 +156,11 @@ pub fn get_safe_fallback_content(file_path: &str, _lang: &str, desc: &str) -> St
             .and_then(|s| s.to_str())
             .unwrap_or("Component");
         format!("import React from 'react';\n\nexport default function {}() {{\n  return (\n    <div className=\"p-4\">\n      <h1 className=\"text-xl font-bold\">{}</h1>\n    </div>\n  );\n}}\n", comp_name, comp_name)
+    } else if lower.ends_with("/route.ts") || lower.ends_with("/route.js") {
+        format!(
+            "// {}\n// {}\nimport {{ NextResponse }} from 'next/server';\n\nexport async function GET() {{\n  return NextResponse.json({{ items: [] }});\n}}\n\nexport async function POST(request: Request) {{\n  try {{\n    const body = await request.json().catch(() => ({{}}));\n    return NextResponse.json({{ ok: true, data: body }}, {{ status: 201 }});\n  }} catch {{\n    return NextResponse.json({{ error: 'Invalid request' }}, {{ status: 400 }});\n  }}\n}}\n",
+            file_path, desc
+        )
     } else if lower.ends_with(".ts") || lower.ends_with(".js") {
         format!("// {}\n// {}\n\nexport {{}};\n", file_path, desc)
     } else {

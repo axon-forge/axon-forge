@@ -1996,3 +1996,95 @@ export async function PUT(request: Request) {
         assert_eq!(tpl["devDependencies"]["@types/leaflet"], "^1.9.12");
     }
 
+    #[test]
+    fn test_sanitize_undeclared_bare_json_type_in_ts_route() {
+        let code = r#"import { NextResponse } from 'next/server';
+export async function POST(req: Request) {
+  const body = JSON.parse(await req.text());
+  const payload = {
+    planEvaluations: body.planEvaluations as Json | null,
+    meta: body.meta as Prisma.JsonValue,
+    note: body.note as JsonObject,
+  };
+  const typed: Json = payload.planEvaluations;
+  return NextResponse.json({ payload, typed });
+}
+"#;
+        let out = crate::sanitizer::sanitize_nextjs_and_zod_hallucinations(code, "src/app/api/judiciaryArbiter/route.ts");
+        assert!(out.contains("as any | null"), "Bare `as Json` must rewrite to `as any`: {}", out);
+        assert!(out.contains("const typed: any ="), "Bare `: Json` must rewrite to `: any`: {}", out);
+        assert!(out.contains("JSON.parse"), "JSON global must remain untouched: {}", out);
+        assert!(out.contains("Prisma.JsonValue") && out.contains("JsonObject"), "JsonValue/JsonObject must remain untouched: {}", out);
+
+        let with_decl = "type Json = Record<string, unknown>;\nexport const x: Json = {};\n";
+        let kept = crate::sanitizer::sanitize_nextjs_and_zod_hallucinations(with_decl, "src/types/custom.ts");
+        assert!(kept.contains("export const x: Json = {};"), "Explicitly declared Json must not be overwritten");
+    }
+
+    #[test]
+    fn test_cleanup_stale_cross_runtime_artifacts_and_deeptech_detection() {
+        assert_eq!(
+            crate::sanitizer::detect_project_type(&serde_json::json!({
+                "projectType": "deeptech-hybrid",
+                "platform": "desktop"
+            })),
+            "deeptech-hybrid"
+        );
+        assert_eq!(
+            crate::sanitizer::detect_project_type(&serde_json::json!({
+                "runtimeTopology": "rust-systems"
+            })),
+            "rust-systems"
+        );
+
+        let dir = std::env::temp_dir().join(format!("axiom_cleanup_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src-tauri")).unwrap();
+        std::fs::write(dir.join("main.js"), "console.log('electron');").unwrap();
+        std::fs::write(dir.join("preload.js"), "console.log('preload');").unwrap();
+        std::fs::write(dir.join("src-tauri/manifest.json"), "{}").unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"app","main":"main.js","dependencies":{"next":"14.2.35","electron":"^45.6.1"}}"#,
+        )
+        .unwrap();
+
+        let cleaned = crate::orchestrator::cleanup_stale_cross_runtime_artifacts(&dir, "tauri");
+        assert!(!dir.join("main.js").exists());
+        assert!(!dir.join("preload.js").exists());
+        assert!(!dir.join("src-tauri/manifest.json").exists());
+        assert!(cleaned.iter().any(|c| c == "package.json(electron)"));
+
+        let pkg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("package.json")).unwrap()).unwrap();
+        assert!(pkg.get("main").is_none());
+        assert!(pkg["dependencies"].get("electron").is_none());
+        assert_eq!(pkg["dependencies"]["next"], "14.2.35");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_deduplicate_desktop_component_trees_and_api_fallback() {
+        let orig = vec![
+            serde_json::json!({"path": "src/components/Dashboard.tsx"}),
+            serde_json::json!({"path": "src/renderer/components/GovernanceFirewall.tsx"}),
+        ];
+        let mut merged = vec![
+            serde_json::json!({"path": "src/components/Dashboard.tsx"}),
+            serde_json::json!({"path": "src/renderer/components/Dashboard.tsx"}),
+            serde_json::json!({"path": "src/components/GovernanceFirewall.tsx"}),
+            serde_json::json!({"path": "src/renderer/components/GovernanceFirewall.tsx"}),
+            serde_json::json!({"path": "src/app/dashboard/page.tsx"}),
+        ];
+        crate::orchestrator::deduplicate_desktop_component_trees(&mut merged, &orig);
+        let paths: Vec<&str> = merged.iter().filter_map(|v| v.get("path").and_then(|p| p.as_str())).collect();
+        assert_eq!(paths, vec![
+            "src/components/Dashboard.tsx",
+            "src/components/GovernanceFirewall.tsx",
+            "src/app/dashboard/page.tsx",
+        ]);
+
+        let fallback = crate::self_healing::get_safe_fallback_content("src/app/api/processTemplates/route.ts", "typescript", "fallback");
+        assert!(fallback.contains("export async function GET") && fallback.contains("NextResponse.json"));
+    }
+
+

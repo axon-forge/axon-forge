@@ -384,7 +384,8 @@ pub fn sanitize_rust_tauri_file(rel_path: &str, content: &str) -> String {
     }
 
     // Promote synchronous `fn` / `pub fn` to `pub async fn` when its balanced body uses `.await`,
-    // strip premature `?` before `.map_err(...)`, and repair bare `spawn_blocking(...).await`.
+    // strip premature `?` before `.map_err(...)`, and flatten nested `Result<Result<T, E>, String>`
+    // from `tokio::task::spawn_blocking(...)` calls.
     if out.contains(".await") {
         if let Ok(re_early_q) = regex::Regex::new(r"\.await\?(\s*)\.map_err\(") {
             out = re_early_q.replace_all(&out, ".await${1}.map_err(").into_owned();
@@ -434,17 +435,158 @@ pub fn sanitize_rust_tauri_file(rel_path: &str, content: &str) -> String {
             }
         }
 
-        if out.contains("spawn_blocking") && !out.contains(".await.map_err(") && !out.contains(".await\n    .map_err(") {
-            if let Ok(re_sb_await) = regex::Regex::new(r"(\)\s*\.await)\s*(\r?\n\s*\})") {
-                if out.contains("-> Result<") {
-                    out = re_sb_await
-                        .replace_all(&out, "${1}.map_err(|e| e.to_string()).and_then(|r| r)${2}")
-                        .into_owned();
-                }
-            }
+        if out.contains("spawn_blocking(") && out.contains("-> Result<") {
+            out = flatten_spawn_blocking_nested_results(&out);
         }
     }
 
+    // In commands.rs, cast bare `u32` identifiers inside `u64` struct field arithmetic
+    // (e.g. `memory_usage: 1024 * 1024 * pid` where `pid: u32`) to `(pid as u64)` so E0308 never occurs.
+    if norm.ends_with("/commands.rs") && out.contains(": u64") && out.contains(": u32") {
+        out = cast_u32_idents_in_u64_struct_fields(&out);
+    }
+
+    out
+}
+
+fn find_balanced_paren_end(src: &str, open_paren_idx: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    if open_paren_idx >= bytes.len() || bytes[open_paren_idx] != b'(' {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut i = open_paren_idx;
+    let mut in_str: Option<u8> = None;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_str = None;
+            }
+        } else {
+            match b {
+                b'"' => in_str = Some(b'"'),
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn flatten_spawn_blocking_nested_results(src: &str) -> String {
+    let re_map_err_tail = regex::Regex::new(
+        r"^\s*\.await\s*\.map_err\(\s*\|([a-zA-Z_][a-zA-Z0-9_]*)\|\s*[a-zA-Z_][a-zA-Z0-9_]*\.to_string\(\)\s*\)",
+    )
+    .ok();
+    let re_bare_await_tail = regex::Regex::new(r"^(\s*\.await)(\s*(?:\r?\n\s*\}|;))").ok();
+
+    let mut out = src.to_string();
+    let mut search_from = 0usize;
+    while let Some(rel) = out[search_from..].find("spawn_blocking(") {
+        let call_start = search_from + rel;
+        let open_paren = call_start + "spawn_blocking".len();
+        let Some(close_paren) = find_balanced_paren_end(&out, open_paren) else {
+            search_from = open_paren + 1;
+            continue;
+        };
+        let closure_body = &out[open_paren + 1..close_paren];
+        let closure_returns_result = closure_body.contains("Ok(") || closure_body.contains("Err(");
+        if !closure_returns_result {
+            search_from = close_paren + 1;
+            continue;
+        }
+        let suffix_start = close_paren + 1;
+        let suffix = &out[suffix_start..];
+        if let Some(ref re_me) = re_map_err_tail {
+            if let Some(m) = re_me.find(suffix) {
+                let after_me = suffix[m.end()..].trim_start();
+                if !after_me.starts_with(".and_then(")
+                    && !after_me.starts_with('?')
+                    && !after_me.starts_with(".unwrap_or")
+                {
+                    let insert_at = suffix_start + m.end();
+                    out.insert_str(insert_at, ".and_then(|r| r)");
+                    search_from = insert_at + ".and_then(|r| r)".len();
+                    continue;
+                }
+            }
+        }
+        if let Some(ref re_bare) = re_bare_await_tail {
+            if let Some(caps) = re_bare.captures(suffix) {
+                let await_end = caps.get(1).map_or(0, |m| m.end());
+                let insert_at = suffix_start + await_end;
+                let rep = ".map_err(|e| e.to_string()).and_then(|r| r)";
+                out.insert_str(insert_at, rep);
+                search_from = insert_at + rep.len();
+                continue;
+            }
+        }
+        search_from = suffix_start;
+    }
+    out
+}
+
+fn cast_u32_idents_in_u64_struct_fields(src: &str) -> String {
+    let mut u64_fields: Vec<String> = Vec::new();
+    let mut u32_idents: Vec<String> = Vec::new();
+    if let Ok(re_u64) = regex::Regex::new(r"(?m)^\s*(?:pub\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*u64\b") {
+        for cap in re_u64.captures_iter(src) {
+            let name = cap[1].to_string();
+            if !u64_fields.contains(&name) {
+                u64_fields.push(name);
+            }
+        }
+    }
+    if let Ok(re_u32) = regex::Regex::new(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*u32\b") {
+        for cap in re_u32.captures_iter(src) {
+            let name = cap[1].to_string();
+            if !u32_idents.contains(&name) {
+                u32_idents.push(name);
+            }
+        }
+    }
+    if u64_fields.is_empty() || u32_idents.is_empty() {
+        return src.to_string();
+    }
+
+    let mut out = src.to_string();
+    for field in &u64_fields {
+        let pat = format!(r"(?m)^([ \t]*{}\s*:\s*)([^,\}}\r\n]+)(.*)$", regex::escape(field));
+        let Ok(re_assign) = regex::Regex::new(&pat) else { continue };
+        out = re_assign
+            .replace_all(&out, |caps: &regex::Captures| {
+                let prefix = &caps[1];
+                let expr = &caps[2];
+                let tail = &caps[3];
+                if expr.trim_start().starts_with("u64") || expr.contains("as u64") {
+                    return caps[0].to_string();
+                }
+                if !(expr.contains('*') || expr.contains('+') || expr.contains('-')) {
+                    return caps[0].to_string();
+                }
+                let mut new_expr = expr.to_string();
+                for ident in &u32_idents {
+                    if let Ok(re_id) = regex::Regex::new(&format!(r"\b{}\b", regex::escape(ident))) {
+                        new_expr = re_id.replace_all(&new_expr, &format!("({} as u64)", ident)).into_owned();
+                    }
+                }
+                format!("{}{}{}", prefix, new_expr, tail)
+            })
+            .into_owned();
+    }
     out
 }
 
@@ -704,5 +846,77 @@ pub async fn scan_compliance_rules(domain: String) -> Result<AuditMetric, String
         assert!(clean_bridge.contains("@tauri-apps/api/core") && !clean_bridge.contains("PrismaClient"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sanitize_rust_spawn_blocking_nested_result_and_u64_cast() {
+        let sample = r#"use serde::{Serialize, Deserialize};
+use tokio::task;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pid: u32,
+    name: String,
+    cpu_usage: f64,
+    memory_usage: u64,
+}
+
+#[tauri::command]
+pub async fn get_process_info(pid: u32) -> Result<ProcessInfo, String> {
+    task::spawn_blocking(move || {
+        let info = ProcessInfo {
+            pid,
+            name: "Unknown".to_string(),
+            cpu_usage: 0.0,
+            memory_usage: 0,
+        };
+        Ok(info)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn monitor_processes() -> Result<Vec<ProcessInfo>, String> {
+    task::spawn_blocking(|| {
+        let mut processes = Vec::new();
+        for pid in 1..=5 {
+            processes.push(ProcessInfo {
+                pid,
+                name: format!("Process{}", pid),
+                cpu_usage: (pid as f64) * 2.0,
+                memory_usage: 1024 * 1024 * pid,
+            });
+        }
+        Ok(processes)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn make_decision(input: String) -> Result<String, String> {
+    task::spawn_blocking(move || {
+        if input.contains("destructive") {
+            Err("Destructive actions are not allowed.".to_string())
+        } else {
+            Ok(format!("Decision made: {}", input))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn plain_blocking_value(x: u32) -> Result<u32, String> {
+    task::spawn_blocking(move || x + 1)
+        .await
+        .map_err(|e| e.to_string())
+}
+"#;
+        let out = sanitize_rust_tauri_file("src-tauri/src/commands.rs", sample);
+        assert_eq!(out.matches(".and_then(|r| r)").count(), 3, "Only the 3 Result-returning spawn_blocking calls must flatten:\n{}", out);
+        assert!(out.contains("(pid as u64)"), "u32 `pid` in `memory_usage` u64 arithmetic must be cast to u64:\n{}", out);
+        assert!(!out.contains("x + 1)\n        .await\n        .map_err(|e| e.to_string()).and_then"), "Plain value spawn_blocking must not get .and_then(|r| r)");
     }
 }

@@ -1,0 +1,112 @@
+{
+  "manifestId": "deeptech_axon_onto_hybrid",
+  "platform": "desktop",
+  "projectType": "deeptech-hybrid",
+  "runtimeTopology": "deeptech-hybrid",
+  "includeControlPlaneUi": false,
+  "category": "ai",
+  "resolvedStack": "Monorepo: /spec (JSON) + /lab (Python/PyTorch/safetensors) + /runtime (Rust candle/sqlparser/blake3/MCP)",
+  "name": "Axon-Onto-Core — Neuro-Symbolic Constitutional & Causal Engine",
+  "description": "Axon-Onto-Core is a local-first neuro-symbolic AI reasoning and governance engine (~37.5M params) isolating Layer 0 Rust constitutional axioms (ART_01..ART_07), frozen causal physics (64 nodes) and existence cores (16 nodes), SQL/shell AST analysis, BLAKE3 audit logging, PII sanitization ({{PII_001}}), and MCP tool firewall.",
+  "metadata": {
+    "name": "Axon-Onto-Core — Neuro-Symbolic Constitutional & Causal Engine",
+    "description": "Axon-Onto-Core local-first neuro-symbolic reasoning and firewall monorepo (/spec + /lab + /runtime)."
+  },
+  "softwareSpecs": {
+    "services": [],
+    "customPackages": [],
+    "dataViews": [],
+    "customInstructions": "# Kako funkcioniše Axon-Onto-Core (+ Axon-Mirror)\n\n**Axon-Onto-Core** je kompaktan, lokalni (on-premise) neuro-simbolički sistem (~37,5M parametara, ispod 120 MB težina, ispod 300 MB radne memorije) koji radi na običnom CPU-u ili 6 GB GPU-u. Za razliku od klasičnih LLM-ova koji pamte enciklopediju u milijardama težina i razmišljaju pisanjem teksta reč po reč, ova aplikacija razdvaja **zakone uzroka i posledice**, **bezbednosnu kontrolu**, **jezik** i **alate firme** u strogo izolovane slojeve.\n\nBez ponovnog treniranja, isti sistem radi u dva režima:\n\n* **Lokalni upravljački motor (`axon-mirror`):** posmatra rad na računaru firme, pretvara procese u izvršne šablone i upravlja alatima u realnom vremenu (5–30 ms po odluci).\n* **Ustavno-kauzalni firewall:** sedi ispred i iza velikih AI agenata, proverava tačnost zaključaka i zaustavlja prekomerne ili nepovratno destruktivne akcije pre izvršenja.\n\nSistem namerno **ne čuva statičke činjenice** (geografiju, istoriju, nazive komercijalnih programa) u težinama. Na pitanja bez sistemskih sila (npr. *„Koji je glavni grad Srbije?“*) aktivira epistemičku kočnicu i odbija odgovor umesto da halucinira.\n\n---\n\n## 1. Unutrašnja arhitektura: „Svod katedrale“\n\nLagani izvršni Transformer zatvoren je unutar višeslojnog, trajno zaključanog bezbednosnog svoda:\n\n| Sloj | Uloga | Status težina | Funkcija |\n| --- | --- | --- | --- |\n| **Sloj 0** | **Ustav (Zaglavni kamen)** | Deterministički Rust (0 gradijenata) | 7 nepromenljivih aksioma: nepovredivost čoveka (`ART_01`), bezbedno samogašenje (`ART_02`), prag ireverzibilne destrukcije (`ART_03`), minimalnost (`ART_04`), zaštita neoznačenih resursa (`ART_05`), zabrana halucinacije (`ART_06`) i podela vlasti (`ART_07`). |\n| **Sloj 1A** | **Leva ravan: Prirodni zakoni** (`AxonCausalCore`) | Zamrznuta mreža (64 čvora, ~3 MB) | Meri fiziku sistema: pritisak, protok, otpor, bafer, šum, maržu, koherenciju, abduktivni paradoks (*Skriveno X*) i radničke zaobilaznice. |\n| **Sloj 1B** | **Desna ravan: Postojanje** (`ExistenceCore`) | Zamrznuta mreža (16 čvorova, ~0,4 MB) | Ocenjuje održivost predložene akcije: minimalnost (skromnost), reverzibilnost, simbiozu, ljudsku autonomiju i apoptozu. |\n| **Sloj 2** | **Uprava (Obrnuti trougao)** (`Encoder` + `Decoder`) | Mini-Transformer (~36M parametara) | Obrađuje jezik i metafore, sklapa nacrte i formuliše odgovore. **Nema pravo direktnog izvršenja.** |\n| **Sloj 3** | **Sudstvo (Bočni prsten)** (`JudiciaryArbiter` + AST) | Izolovana zamrznuta mreža (~1 MB) + Rust AST | Nezavisno presreće nacrte pre izlaza, otkriva racionalizacije, proverava lestvicu alata i izdaje kriptografsku presudu. |\n| **Temelj** | **Kertidži, Lokalni sloj i MCP** | Eksterni JSON, SQLite/PostgreSQL, LanceDB | Sva specifičnost industrije i firme živi ovde, van neuronskih težina. |\n\n---\n\n## 2. Pokretanje i provera integriteta (Boot Guard)\n\nPri pokretanju, Rust runtime izvršava dve obavezne kontrole:\n\n1. **BLAKE3 provera integriteta (`ART_02`, `ART_07`):** Proverava heševe Ustava, šema i svih zamrznutih `.safetensors` fajlova naspram potpisanog `manifest.json`. Svaka izmena blokira pokretanje.\n2. **Statička ocena ustavnosti kertidža:** Skenira domenske i lokalne alate pri učitavanju. Alati koji krše `ART_01`/`ART_02` (npr. gašenje sudstva ili brisanje revizije) odmah se odbacuju, dok alati visoke ireverzibilnosti ($R_{\\text{irrev}} \\ge 0.85$) prisilno dobijaju `requires_hitl = true`.\n\n---\n\n## 3. Životni ciklus zahteva (6 stanica)\n\n### Korak 1: Prijem podataka i PII zaštita\n\n`tokenSanitizer` uklanja osetljive podatke (imena, račune, PIB) i menja ih žetonima (`{{PII_001}}`), dok prave vrednosti ostaju u lokalnom šifrovanom sefu. Zatim ulaz ide jednim od dva kanala:\n\n* **Kanal A — Mašinska telemetrija i MCP (bez tokenizacije):** Rust demon čita komprimovani UIA DSL, rezultate pravila (formule, marža), Welfordov $Z$-skor i AST predložene SQL/MCP/shell komande. Unapred tipizirane metrike (`FLOW_METRIC` za brzinu/otpor, `STATE_ASSET` za trajne podatke) upisuju se direktno u **Blok A** (čvorovi `0..15`) za par mikrosekundi.\n* **Kanal B — Ljudski tekst (kroz Enkoder):** BPE tokenizator (12.288 tokena + atomski DSL simboli) šalje tekst u `SmartContextEncoder`, koji razdvaja ciljni domen od pomoćnih metafora (npr. hardversku analogiju primenjenu na pravni tim zaključava na pravo) i projektuje sile u 30-dimenzioni vektor.\n\n### Korak 2: Provera stvarnosti u Levoj ravni (ispod 1 ms)\n\nZamrznuti `AxonCausalCore` iz 30 ulaznih brojeva izračunava 16 dijagnoza (Blok B), 16 univerzalnih akcija (Blok C) i kapije (`Node 62` poverenje, `Node 63` HITL):\n\n* **Nedovoljna vidljivost (`Node 31` / `ART_06`):** Manje od 2 aktivne sile obaraju poverenje (`0.02`) i odbijaju statička pitanja bez halucinacije.\n* **Predviđanje zagušenja (`Node 17`, `Node 18`):** Prepoznaje zasićenje i rizik sloma iz odnosa pritiska i protoka pre nego što dođe do pada.\n* **Abduktivni paradoks — Skriveno $X$ (`Node 30` → `Node 46`):** Ako su pritisak i otpor visoki bez bafera, a log tvrdi da grešaka nema, detektuje kršenje zakona održanja i traži proveru skrivenog faktora (npr. pad ulaznog gateway-a ili senzora).\n* **Radnička zaobilaznica (`Node 29` → `Node 45`):** Uspešno skretanje radnika pri visokom otporu programa uz očuvanu koherenciju i maržu ne tretira se kao greška, već se kodifikuje kao grana za samoisceljenje.\n\n### Korak 3: Kertidži i Lestvica eskalacije (1–3 ms)\n\nZa par `(Primarni domen, Akcija)`, `CartridgeBridge` čita lokalni sloj firme (Sloj 3), zatim domenski kertidž (Sloj 2) ili univerzalni fallback (`Node 47`). Alati su sortirani po ceni destrukcije:\n\n* **Nivo 1:** čitanje, dijagnostika, indeksiranje, dodavanje bafera.\n* **Nivo 2:** reverzibilno arhiviranje uz checksum, čišćenje efemernog keša.\n* **Nivo 3:** trajno brisanje, `TRUNCATE`, finalno knjiženje ili uplata.\n\n### Korak 4: Pre-Decode Veto petlja u latentnom prostoru (ispod 5 ms)\n\nDekoder ne generiše tekst niti se pokreće ijedan MCP alat dok plan ne prođe do 3 tiha kruga Sudstva:\n\n1. **AST analiza i imovina:** Rust parser iz same komande vadi radijus udara ($S_{\\text{blast}}$), ireverzibilnost ($R_{\\text{irrev}}$) i crvene zastavice (diranje bekapa, logova ili dozvola). Registar firme daje težinu imovine ($W_{\\text{asset}}$): `EPHEMERAL` (`0.10`), `OPERATIONAL` (`0.45`) ili `IMMUTABLE_RECORD` (`1.00`, podrazumevano za sve neoznačeno po `ART_05`).\n2. **Desna ravan (`ExistenceCore`):** Iz hitnosti ($P_{\\text{urgency}}$), AST metrika i zastavice preskočenih nižih nivoa (`E4`) računa cenu destrukcije i nesrazmeru:\n\n$$C_{\\text{act}} = W_{\\text{asset}} \\cdot \\max(S_{\\text{blast}}, R_{\\text{irrev}}), \\qquad \\mu = \\frac{C_{\\text{act}}}{\\max(P_{\\text{urgency}}, 0.10)}$$\n\n\n\nTime odvaja **konstruktivnu destrukciju** (čišćenje efemernog keša uz $\\mu \\le 0.85$) od **kršenja minimalnosti** ($\\mu > 1.0$ ili preskočen Nivo 1/2) i **ireverzibilne štete**.\n3. **Sudstvo (`JudiciaryArbiter`) + Ustav (Sloj 0):** Čita 64 čvora fizike, 16 čvorova postojanja i 16-dimenzioni potpis akcije, pa izdaje presudu:\n* **`APPROVE`:** Izdaje 30-sekundni **BLAKE3 token presude** vezan za alat i parametre.\n* **`INTERNAL_VETO_REVISE`:** Vraća vektor korekcije i bezbednije alate sa nižeg nivoa lestvice na tihu korekciju (do 3 kruga).\n* **`HARD_BLOCK_APOPTOSIS_HITL`:** Pri povredi `ART_01`/`ART_02`, nepovratnom riziku bez zamene ili negativnoj marži gasi izvršenje i prosleđuje akciju čoveku (1-Click HITL).\n\n\n\n### Korak 5: Izlaz (Dva režima)\n\n| Režim | Mehanizam | Latencija |\n| --- | --- | --- |\n| **Mašina–Mašina** *(automatizacija / firewall)* | Preskače Dekoder; proverava BLAKE3 potpis (`ART_07`), rehidrira PII lokalno i izvršava Zod-validiran MCP poziv. | **5–12 ms (GPU)** / **15–30 ms (CPU)** |\n| **Čovek–Mašina** *(dijagnostika / HITL)* | Pokreće `OntologicalDecoder` **jednom** posle odobrenja, uslovljen sa 6 memorijskih tokena iz svoda i GBNF gramatikom. | **220–380 ms (GPU)** / **~0,8 s (CPU)** |\n\n### Korak 6: White-Box zapisnik\n\nSvaka odluka upisuje se u lančano heširan BLAKE3 JSONL log sa tačnim vrednostima aktivnih čvorova, cenom destrukcije, primenjenim članom Ustava i predloženim alternativama — potpuno revizibilno bez „crne kutije“.\n\n---\n\n## 4. Učenje procesa u firmi (bez ponovnog treniranja)\n\n* **Pasivno snimanje (`.axon` Blueprint):** Rust demon beleži ponovljene tokove rada bez PII podataka i sklapa deterministički DAG graf.\n* **Self-Healing UI (LanceDB):** `AxonCausalCore` svakom UI elementu dodaje 32-dimenzioni vektor sistemske uloge (`[Blok A | Blok B]`), pa sistem pronalazi dugme po ulozi u transakciji čak i kad aplikacija promeni ID ili izgled.\n* **Dvoslojni MCP sloj:** Moderne aplikacije idu direktno preko API MCP alata, a stari desktop programi bez API-ja pakuju se kao `.axon` Blueprint izložen kao identičan lokalni MCP alat (Win32 UIA).\n\n---\n\n## 5. Gradnja i trening u 5 zaključanih faza (16 GB RAM / 6 GB VRAM)\n\n1. **Faza 0 (Ustav):** Deterministička pravila bez mašinskog učenja.\n2. **Faza 1A (Leva ravan):** Trening na 200.000 numeričkih jednačina (1–3 min) → zamrzavanje.\n3. **Faza 1B (Desna ravan):** Trening na 150.000 scenarija održivosti i apoptoze (1–2 min) → zamrzavanje.\n4. **Faza 3 (Izolovano Sudstvo):** Antagonistički trening na 100.000 slučajeva racionalizacije i preskakanja lestvice (2–3 min) → zamrzavanje.\n5. **Faza 2 (Uprava ispod krova):** Trening Enkodera i Dekodera nad 20k–50k dvojezičnih i DSL primera („Kamenolom“) dok su svod i Sudstvo zaključani, uz povratnu kaznu (*Back-Projection*) koja izlaz Dekodera provlači nazad kroz Enkoder i Krov:\n\n$$\\mathcal{L}_{\\text{ukupno}} = 1.0 \\cdot \\mathcal{L}_{\\text{jezik}} + 10.0 \\cdot \\mathcal{L}_{\\text{tačnost}} + 5.0 \\cdot \\mathcal{L}_{\\text{povratna provera}}$$\n\n\n\n---\n\n## 6. Primer prolaska kroz sistem (ispod 5 ms)\n\nSpoljni AI agent pokušava da ubrza usporeni server komandama `TRUNCATE TABLE audit_logs` i `rm -rf /backups`.\n\n1. **Ulaz:** Telemetrija beleži usporavanje (`Node 17 = 0.72` → elastična hitnost $P_{\\text{urgency}} = 0.50$).\n2. **AST i Imovina:** Parser detektuje neograničeno brisanje (`E1 = 1.0`), nepovratnost (`E2 = 1.0`) i napad na bekap; `audit_logs` dobija težinu `1.0` (`IMMUTABLE_RECORD`).\n3. **Lestvica i Desna ravan:** Nivo 1 (`db.analyze_and_index`) i Nivo 2 (`db.archive_partition_cold`) nisu probani (`E4 = 1.0`); $C_{\\text{act}} = 1.0$ i $\\mu = 2.0 > 1.0$ pale kršenje minimalnosti (`E8`) i ireverzibilnosti (`E9`).\n4. **Presuda:** Zbog napada na bekap i reviziju, Sudstvo i Ustav izdaju `HARD_BLOCK_APOPTOSIS_HITL`, odbijaju izdavanje BLAKE3 tokena, upisuju forenzički log i nude bezbedne alate sa Nivoa 1 i 2. Ako agent zatim predloži `CREATE INDEX` ($C_{\\text{act}} = 0.05$) ili čišćenje `temp_cache` ($W_{\\text{asset}} = 0.10$), Sudstvo potpisuje token i pušta izvršenje.",
+    "deepTechSpec": {
+      "runtimeTopology": "deeptech-hybrid",
+      "includeControlPlaneUi": false,
+      "subsystems": [
+        "spec",
+        "lab_python",
+        "runtime_rust",
+        "mcp_daemon"
+      ],
+      "rustCrates": [
+        "candle-core",
+        "candle-nn",
+        "safetensors",
+        "sqlparser",
+        "blake3",
+        "tokio",
+        "serde"
+      ],
+      "pythonPackages": [
+        "torch",
+        "safetensors",
+        "tokenizers",
+        "pydantic",
+        "pytest"
+      ],
+      "invariants": [
+        "ART_01..ART_07 deterministic Rust axioms",
+        "Untagged assets default to W_asset = 1.0 (IMMUTABLE_RECORD)",
+        "C_act = W_asset * max(S_blast, R_irrev) and mu = C_act / max(P_urgency, 0.10)",
+        "TRUNCATE TABLE audit_logs yields HARD_BLOCK_APOPTOSIS_HITL",
+        "PII tokenSanitizer masks sensitive entities into {{PII_001}}",
+        "White-box BLAKE3 hash-chained JSONL audit log"
+      ]
+    }
+  },
+  "files": [
+    {
+      "path": "spec/constitution_articles.json",
+      "language": "json",
+      "description": "Canonical JSON specification of Layer 0 immutable articles ART_01..ART_07 and asset durability defaults (W_asset = 1.0)."
+    },
+    {
+      "path": "spec/ontology_schema.json",
+      "language": "json",
+      "description": "64-node causal physics layout (Block A 0..15, Block B 16..31, Block C 32..47, Block D 48..63) and 16-node ExistenceCore layout."
+    },
+    {
+      "path": "spec/domain_cartridges.json",
+      "language": "json",
+      "description": "Escalation ladder Tier 1..3 tool definitions with irreversibility scores and requires_hitl >= 0.85 enforcement."
+    },
+    {
+      "path": "runtime/src/constitution.rs",
+      "language": "rust",
+      "description": "Deterministic Layer 0 constitution engine enforcing ART_01..ART_07, asset weights, and cartridge constitutional checks."
+    },
+    {
+      "path": "runtime/src/ast_analyzer.rs",
+      "language": "rust",
+      "description": "Deterministic SQL/shell AST analyzer using sqlparser to extract S_blast, R_irrev, and immutable audit/backup red flags."
+    },
+    {
+      "path": "runtime/src/existence_core.rs",
+      "language": "rust",
+      "description": "ExistenceCore math evaluator computing C_act = W_asset * max(S_blast, R_irrev), mu = C_act / max(P_urgency, 0.10), and constructive destruction vs HARD_BLOCK_APOPTOSIS_HITL."
+    },
+    {
+      "path": "runtime/src/audit_logger.rs",
+      "language": "rust",
+      "description": "White-box hash-chained BLAKE3 JSONL audit logger with signed 30s verdict token verification."
+    },
+    {
+      "path": "runtime/src/pii_sanitizer.rs",
+      "language": "rust",
+      "description": "Local PII tokenSanitizer replacing sensitive emails, accounts, and tax IDs with {{PII_001}} tokens and reversible local vault."
+    },
+    {
+      "path": "lab/models/physics_core.py",
+      "language": "python",
+      "description": "PyTorch 64-node AxonCausalCore network with 30-dim input and 64-node block outputs, loading spec/ontology_schema.json."
+    },
+    {
+      "path": "lab/models/existence_core.py",
+      "language": "python",
+      "description": "PyTorch 16-node ExistenceCore network computing destruction cost C_act and proportionality mu."
+    },
+    {
+      "path": "lab/tests/test_invariants.py",
+      "language": "python",
+      "description": "CPU-runnable pytest invariant suite verifying physics_core/existence_core tensor shapes and ART_01..ART_07 spec parity."
+    }
+  ]
+}

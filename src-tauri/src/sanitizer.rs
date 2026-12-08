@@ -169,8 +169,24 @@ pub fn detect_project_type(manifest: &Value) -> String {
         }
     }
 
+    if let Some(rt) = manifest.get("runtimeTopology").and_then(|s| s.as_str()) {
+        let low = rt.trim().to_ascii_lowercase();
+        if matches!(low.as_str(), "deeptech-hybrid" | "ml-rust-runtime" | "deeptech") {
+            return "deeptech-hybrid".to_string();
+        }
+        if matches!(low.as_str(), "rust-systems" | "python-ml") {
+            return low;
+        }
+    }
+
     if let Some(t) = manifest.get("projectType").and_then(|s| s.as_str()) {
         let low = t.trim().to_lowercase();
+        if matches!(low.as_str(), "deeptech-hybrid" | "ml-rust-runtime" | "deeptech") {
+            return "deeptech-hybrid".to_string();
+        }
+        if matches!(low.as_str(), "rust-systems" | "python-ml") {
+            return low;
+        }
         if crate::templates_expo::is_expo_project_type(&low) {
             return "expo".to_string();
         }
@@ -9802,6 +9818,24 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
     if is_ts && low != "src/types/index.ts" && low != "types/index.ts" && out.contains("export const ") {
         if let Some(with_enum_types) = crate::ast_engine::ensure_companion_types_for_const_enums_in_source(rel_path, &out) {
             out = with_enum_types;
+        }
+    }
+
+    // 26. Rewrite undeclared Prisma-hallucinated bare `Json` type annotations/casts (`as Json`, `: Json`) -> `any`
+    // (case-sensitive `\bJson\b` so `JSON.parse`, `JsonValue`, `JsonObject` stay untouched).
+    if is_ts && out.contains("Json") {
+        let declares_or_imports_json = regex::Regex::new(
+            r"(?m)(?:\b(?:type|interface|class|enum)\s+Json\b|import\s+(?:type\s+)?\{[^}]*\bJson\b[^}]*\})",
+        )
+        .ok()
+        .map_or(false, |re| re.is_match(&out));
+        if !declares_or_imports_json {
+            if let Ok(re_as_json) = regex::Regex::new(r"\bas\s+Json\b") {
+                out = re_as_json.replace_all(&out, "as any").into_owned();
+            }
+            if let Ok(re_colon_json) = regex::Regex::new(r":\s*Json\b") {
+                out = re_colon_json.replace_all(&out, ": any").into_owned();
+            }
         }
     }
 

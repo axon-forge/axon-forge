@@ -1239,14 +1239,29 @@ pub async fn validate_file_with_project_context(
     validate_file_with_abstract_rules(file_path, content, model_id).await?;
 
     let path_lower = file_path.replace('\\', "/").to_lowercase();
-    if path_lower.ends_with(".rs") && (path_lower.contains("src-tauri/") || path_lower.starts_with("src-tauri/")) {
-        if content.contains("unimplemented!(") || content.contains("todo!(") {
-            return Err(format!(
-                "Rust Tauri backend file `{}` must NOT contain `unimplemented!()` or `todo!()` macros. Implement concrete pure-Rust domain logic returning `Ok(...)` or `Err(...)`.",
-                file_path
-            ));
-        }
+    if path_lower.starts_with("spec/") && path_lower.ends_with(".json") {
+        crate::deeptech_validator::validate_deeptech_file(proj_dir, file_path, content)?;
         return Ok(());
+    }
+    if path_lower.ends_with(".py") {
+        crate::deeptech_validator::validate_deeptech_file(proj_dir, file_path, content)?;
+        return Ok(());
+    }
+    if path_lower.ends_with(".rs") {
+        if path_lower.contains("src-tauri/") || path_lower.starts_with("src-tauri/") {
+            if content.contains("unimplemented!(") || content.contains("todo!(") {
+                return Err(format!(
+                    "Rust Tauri backend file `{}` must NOT contain `unimplemented!()` or `todo!()` macros. Implement concrete pure-Rust domain logic returning `Ok(...)` or `Err(...)`.",
+                    file_path
+                ));
+            }
+            return Ok(());
+        }
+        crate::deeptech_validator::validate_deeptech_file(proj_dir, file_path, content)?;
+        return Ok(());
+    }
+    if path_lower.starts_with("src/lib/engine/") && (path_lower.ends_with(".ts") || path_lower.ends_with(".js")) {
+        crate::deeptech_validator::validate_deeptech_file(proj_dir, file_path, content)?;
     }
     let is_ts_js = path_lower.ends_with(".ts")
         || path_lower.ends_with(".tsx")
@@ -9312,6 +9327,19 @@ pub async fn run_orchestrator_opt(
     );
     let name = name_owned.as_str();
     let project_type = detect_project_type(&manifest);
+    let cleaned_stale = cleanup_stale_cross_runtime_artifacts(&proj_dir, &project_type);
+    if !cleaned_stale.is_empty() {
+        debug_log_to_file(format!(
+            "[Orchestrator] Cleaned stale cross-runtime artifacts for projectType='{}': {:?}",
+            project_type, cleaned_stale
+        ));
+    }
+    let is_deeptech = crate::templates_deeptech::is_deeptech_project_type(&project_type);
+    let deeptech_opts = crate::templates_deeptech::extract_deeptech_options(&manifest, name, &project_type);
+    let is_headless_deeptech = is_deeptech && !deeptech_opts.include_control_plane_ui;
+    if is_deeptech {
+        crate::templates_deeptech::ensure_deeptech_scaffold(&proj_dir, &deeptech_opts);
+    }
     let resolved_platform = manifest
         .get("platform")
         .and_then(|p| p.as_str())
@@ -9583,7 +9611,40 @@ pub async fn run_orchestrator_opt(
     });
 
     let mut expansion_success = files_to_generate_from_cp.is_some();
-    if !expansion_success && !crate::templates_expo::is_expo_project_type(&project_type) {
+    if !expansion_success && is_deeptech {
+        if let Some(dt_planned) = crate::deeptech_planner::run_deeptech_scoped_manifest_planning(
+            &client,
+            &model_id,
+            name,
+            project_description,
+            &deeptech_opts,
+            &software_specs_expansion_block,
+            &files,
+            &mut feature_ledger,
+            &proj_dir,
+        )
+        .await
+        {
+            files_to_generate = dt_planned;
+            expansion_success = true;
+            emit_progress(
+                "manifest-expansion",
+                &format!("4-korak Safe-zone DeepTech arhitektura spremna ({} fajlova).", files_to_generate.len()),
+                14.0,
+            );
+        } else {
+            let full_spec = format!("{}\n{}", project_description, software_specs_expansion_block);
+            let det_contracts = crate::deeptech_planner::extract_deterministic_contracts_from_spec(&full_spec, &deeptech_opts);
+            crate::deeptech_planner::save_algorithmic_contracts(&proj_dir, &det_contracts);
+            files_to_generate = crate::deeptech_planner::sanitize_deeptech_planned_files(files_to_generate, &deeptech_opts);
+            expansion_success = true;
+            emit_progress(
+                "manifest-expansion",
+                &format!("Deterministička DeepTech arhitektura spremna ({} fajlova).", files_to_generate.len()),
+                14.0,
+            );
+        }
+    } else if !expansion_success && !crate::templates_expo::is_expo_project_type(&project_type) {
         if let Some(scoped_planned) = run_scoped_manifest_planning(
             &client,
             &model_id,
@@ -9973,8 +10034,8 @@ pub async fn run_orchestrator_opt(
         }
     }) || project_type == "nextjs";
 
-    // Auto-include `recharts` in metamanifest when any non-Expo planned file needs interactive charts / KPI viz
-    if !crate::templates_expo::is_expo_project_type(&project_type) {
+    // Auto-include `recharts` in metamanifest when any non-Expo, non-headless-DeepTech planned file needs interactive charts / KPI viz
+    if !crate::templates_expo::is_expo_project_type(&project_type) && !is_headless_deeptech {
         let needs_recharts = files_to_generate.iter().any(|f| {
             let fp = f.get("path").and_then(|p| p.as_str()).unwrap_or("");
             let fdesc = f.get("description").and_then(|d| d.as_str()).unwrap_or("");
@@ -10002,36 +10063,39 @@ pub async fn run_orchestrator_opt(
         }
     }
 
-    // Sort files_to_generate by generation phase (with strict bottom-up sub-ordering:
-    // Prisma -> types -> hooks/API -> UI atoms -> domain child components -> pages)
-    files_to_generate.sort_by_key(|file_spec| {
-        let file_path = file_spec.get("path").and_then(|p| p.as_str()).unwrap_or("");
-        let p_lower = file_path.replace('\\', "/").to_lowercase();
-        let is_app_route = crate::sanitizer::is_app_router_route_file(file_path);
-        let is_api_path = p_lower.starts_with("api/") || p_lower.contains("/api/");
-        let db_sub_priority = if p_lower.contains("schema.prisma") {
-            0u8
-        } else if p_lower.ends_with("lib/prisma.ts") || p_lower.ends_with("lib/prisma.js") {
-            1u8
-        } else if !is_app_route && !is_api_path && (p_lower.contains("/models/") || p_lower.starts_with("models/") || p_lower.contains("/types/") || p_lower.starts_with("types/")) {
-            2u8
-        } else {
-            3u8
-        };
-        let ui_sub_priority = if p_lower.contains("components/ui/") {
-            0u8
-        } else if !is_app_route && (p_lower.contains("/components/") || p_lower.starts_with("components/")) {
-            1u8
-        } else {
-            2u8
-        };
-        (
-            get_generation_phase(file_path, &project_type),
-            db_sub_priority,
-            ui_sub_priority,
-            file_path.to_string(),
-        )
-    });
+    // Sort files_to_generate by generation phase (or topological DeepTech phase when is_deeptech)
+    if is_deeptech {
+        files_to_generate = crate::deeptech_planner::sanitize_deeptech_planned_files(files_to_generate, &deeptech_opts);
+    } else {
+        files_to_generate.sort_by_key(|file_spec| {
+            let file_path = file_spec.get("path").and_then(|p| p.as_str()).unwrap_or("");
+            let p_lower = file_path.replace('\\', "/").to_lowercase();
+            let is_app_route = crate::sanitizer::is_app_router_route_file(file_path);
+            let is_api_path = p_lower.starts_with("api/") || p_lower.contains("/api/");
+            let db_sub_priority = if p_lower.contains("schema.prisma") {
+                0u8
+            } else if p_lower.ends_with("lib/prisma.ts") || p_lower.ends_with("lib/prisma.js") {
+                1u8
+            } else if !is_app_route && !is_api_path && (p_lower.contains("/models/") || p_lower.starts_with("models/") || p_lower.contains("/types/") || p_lower.starts_with("types/")) {
+                2u8
+            } else {
+                3u8
+            };
+            let ui_sub_priority = if p_lower.contains("components/ui/") {
+                0u8
+            } else if !is_app_route && (p_lower.contains("/components/") || p_lower.starts_with("components/")) {
+                1u8
+            } else {
+                2u8
+            };
+            (
+                get_generation_phase(file_path, &project_type),
+                db_sub_priority,
+                ui_sub_priority,
+                file_path.to_string(),
+            )
+        });
+    }
 
     if let Some(pct) = resume_base_pct {
         emit_progress(
@@ -10223,18 +10287,27 @@ pub async fn run_orchestrator_opt(
             })
             .unwrap_or_default();
 
-        let mut system_prompt = get_expert_system_prompt_with_semantics(
-            file_path,
-            &project_type,
-            &overrides_desc_str,
-            &pkg_db_summary,
-            &context_ref,
-            &routes_ref,
-            &proj_dir,
-            desc,
-            semantic_role,
-            &file_capabilities,
-        );
+        let is_control_plane_ui_file = file_path
+            .replace('\\', "/")
+            .to_ascii_lowercase()
+            .starts_with("control-plane/");
+
+        let mut system_prompt = if is_deeptech && !is_control_plane_ui_file {
+            crate::deeptech_planner::build_deeptech_expert_system_prompt(file_path, &deeptech_opts)
+        } else {
+            get_expert_system_prompt_with_semantics(
+                file_path,
+                &project_type,
+                &overrides_desc_str,
+                &pkg_db_summary,
+                &context_ref,
+                &routes_ref,
+                &proj_dir,
+                desc,
+                semantic_role,
+                &file_capabilities,
+            )
+        };
 
         let has_auth_routes = files_to_generate.iter().any(|f| {
             f.get("path").and_then(|p| p.as_str()).map_or(false, |p| {
@@ -10289,15 +10362,21 @@ pub async fn run_orchestrator_opt(
         let assigned_features_block =
             format_assigned_features_for_file(&feature_ledger, file_path, file_spec);
 
+        let scoped_contract_block = if is_deeptech && !is_control_plane_ui_file {
+            crate::deeptech_planner::format_scoped_contract_for_file(&proj_dir, file_path, file_spec, 2200)
+        } else {
+            String::new()
+        };
+
         let user_prompt = if project_description.is_empty() {
             format!(
-                "Project: {}\nGenerate {} code for file: {}\n\nDescription: {}{}{}",
-                name, lang, file_path, desc, assigned_features_block, ui_elements_block
+                "Project: {}\nGenerate {} code for file: {}\n\nDescription: {}{}{}{}",
+                name, lang, file_path, desc, assigned_features_block, ui_elements_block, scoped_contract_block
             )
         } else {
             format!(
-                "Project: {} ({})\nGenerate {} code for file: {}\n\nFile Specification: {}{}{}\n\nIMPORTANT: Ensure all UI text, interactive controls, domain entities, metrics, and business logic reflect the Project description above rather than generic placeholders.",
-                name, project_description, lang, file_path, desc, assigned_features_block, ui_elements_block
+                "Project: {} ({})\nGenerate {} code for file: {}\n\nFile Specification: {}{}{}{}\n\nIMPORTANT: Ensure all UI text, interactive controls, domain entities, metrics, and business logic reflect the Project description above rather than generic placeholders.",
+                name, project_description, lang, file_path, desc, assigned_features_block, ui_elements_block, scoped_contract_block
             )
         };
 
@@ -10314,28 +10393,40 @@ pub async fn run_orchestrator_opt(
         let mut had_loop_or_stall = false;
         let mut last_validation_err: Option<String> = None;
 
-        // Deterministic templates (infra files + schema-derived contracts) bypass the LLM entirely.
-        if let Some(det) = crate::templates::render_deterministic_file(&proj_dir, &project_type, file_path, desc) {
-            was_deterministic = true;
-            for (side_path, side_content) in &det.side_files {
-                let side_full = proj_dir.join(side_path);
-                if let Some(parent) = side_full.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(&side_full, side_content);
-                crate::templates::record_deterministic_file(&proj_dir, side_path);
+        // Deterministic templates (DeepTech workspace infra + standard infra/schema contracts) bypass the LLM entirely.
+        if is_deeptech {
+            if let Some(dt_det) = crate::templates_deeptech::render_deeptech_deterministic_file(&proj_dir, &deeptech_opts, file_path) {
+                was_deterministic = true;
+                processed_content = dt_det;
+                file_gen_success = true;
+                attempts = max_attempts;
+                crate::templates::record_deterministic_file(&proj_dir, file_path);
+                debug_log_to_file(format!("[DeepTech Template] Deterministic file written without LLM: {}", file_path));
             }
-            processed_content = post_process_generated_file(file_path, &det.content, &metamanifest, has_tailwind);
-            file_gen_success = true;
-            attempts = max_attempts;
-            crate::templates::record_deterministic_file(&proj_dir, file_path);
-            debug_log_to_file(format!("[Template] Deterministic file written without LLM: {}", file_path));
+        }
+        if !was_deterministic {
+            if let Some(det) = crate::templates::render_deterministic_file(&proj_dir, &project_type, file_path, desc) {
+                was_deterministic = true;
+                for (side_path, side_content) in &det.side_files {
+                    let side_full = proj_dir.join(side_path);
+                    if let Some(parent) = side_full.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::write(&side_full, side_content);
+                    crate::templates::record_deterministic_file(&proj_dir, side_path);
+                }
+                processed_content = post_process_generated_file(file_path, &det.content, &metamanifest, has_tailwind);
+                file_gen_success = true;
+                attempts = max_attempts;
+                crate::templates::record_deterministic_file(&proj_dir, file_path);
+                debug_log_to_file(format!("[Template] Deterministic file written without LLM: {}", file_path));
+            }
         }
 
         let monolithic_prompt_tokens_est = (system_prompt.len() + user_prompt.len()) / 4;
         let is_expo_proj = crate::templates_expo::is_expo_project_dir(&proj_dir)
             || crate::templates_expo::is_expo_project_type(&project_type.to_lowercase());
-        let scoped_passes = if was_deterministic {
+        let scoped_passes = if was_deterministic || (is_deeptech && !is_control_plane_ui_file) {
             0usize
         } else {
             select_scoped_generation_passes(file_path, monolithic_prompt_tokens_est, is_expo_proj)
@@ -10630,6 +10721,16 @@ pub async fn run_orchestrator_opt(
                 cleaned
             };
             processed_content = post_process_generated_file(file_path, &pre_processed, &metamanifest, has_tailwind);
+            if is_deeptech && !is_control_plane_ui_file {
+                let low_dt = file_path.replace('\\', "/").to_ascii_lowercase();
+                if low_dt.ends_with(".rs") {
+                    processed_content = crate::deeptech_validator::sanitize_deeptech_rust_file(file_path, &processed_content);
+                } else if low_dt.ends_with(".py") {
+                    processed_content = crate::deeptech_validator::sanitize_deeptech_python_file(file_path, &processed_content);
+                } else if low_dt.ends_with(".json") && low_dt.starts_with("spec/") {
+                    processed_content = crate::deeptech_validator::sanitize_deeptech_json_file(file_path, &processed_content);
+                }
+            }
             processed_content = crate::sanitizer::reconcile_server_prisma_enum_usage(&proj_dir, file_path, &processed_content);
             processed_content = crate::sanitizer::reconcile_server_prisma_includes(&proj_dir, file_path, &processed_content);
             processed_content = crate::sanitizer::reconcile_server_prisma_create_fks(&proj_dir, file_path, &processed_content);
@@ -10654,6 +10755,13 @@ pub async fn run_orchestrator_opt(
                             "{}\n\nIMPORTANT: The previous attempt failed validation with the following error:\n{}\nPlease correct this error in your new implementation.",
                             base_user_prompt, validation_error
                         );
+                        file_gen_success = false;
+                    } else if validation_error.contains("Invalid Prisma delegate") {
+                        debug_log_to_file(format!(
+                            "[Validator] Max attempts reached for {} with invalid Prisma delegate; replacing with safe compiling API fallback.",
+                            file_path
+                        ));
+                        processed_content.clear();
                         file_gen_success = false;
                     } else if crate::ast_engine::detect_truncated_or_degenerate_ts_js(file_path, &processed_content).is_some() {
                         debug_log_to_file(format!(
@@ -10777,258 +10885,292 @@ pub async fn run_orchestrator_opt(
         return Ok(());
     }
 
-    // Setup local PostgreSQL database if project uses Prisma
-    let has_prisma = proj_dir.join("prisma/schema.prisma").exists() || proj_dir.join("schema.prisma").exists();
-    if has_prisma {
-        emit_progress("install-deps", "Checking database setup...", 74.0);
-        let mut db_name: String = name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
-            .collect();
-        while db_name.contains("__") {
-            db_name = db_name.replace("__", "_");
+    let mut npm_install_ok = true;
+    let mut prisma_heal_err: Option<String> = None;
+    let is_expo = crate::templates_expo::is_expo_project_type(&project_type)
+        || crate::templates_expo::is_expo_project_dir(&proj_dir);
+    let mut heal_warnings: Vec<String> = Vec::new();
+    let mut auto_test_warnings: Vec<String> = Vec::new();
+
+    if is_deeptech {
+        crate::templates_deeptech::ensure_deeptech_scaffold(&proj_dir, &deeptech_opts);
+        let reconciled = crate::templates_deeptech::reconcile_deeptech_runtime_modules(&proj_dir);
+        if reconciled > 0 {
+            debug_log_to_file(format!("[DeepTech] Reconciled {} module(s) into runtime/src/lib.rs.", reconciled));
         }
-        db_name = db_name.trim_matches('_').chars().take(48).collect();
-        if db_name.is_empty() || !db_name.chars().next().map_or(false, |c| c.is_ascii_alphabetic()) {
-            db_name = format!("axiom_{}", db_name.trim_start_matches('_'));
-            if db_name == "axiom_" {
-                db_name = "axiom_db".to_string();
+    }
+
+    if !is_headless_deeptech {
+        // Setup local PostgreSQL database if project uses Prisma
+        let has_prisma = proj_dir.join("prisma/schema.prisma").exists() || proj_dir.join("schema.prisma").exists();
+        if has_prisma {
+            emit_progress("install-deps", "Checking database setup...", 74.0);
+            let mut db_name: String = name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+                .collect();
+            while db_name.contains("__") {
+                db_name = db_name.replace("__", "_");
             }
-        }
-        
-        #[cfg(target_os = "windows")]
-        {
-            emit_progress("install-deps", "Configuring local PostgreSQL database...", 74.2);
-            match setup_local_postgres(&proj_dir, &db_name).await {
-                Ok(db_url) => {
-                    update_env_database_url(&proj_dir, &db_url);
-                    emit_progress("install-deps", "Local PostgreSQL database configured successfully.", 74.8);
+            db_name = db_name.trim_matches('_').chars().take(48).collect();
+            if db_name.is_empty() || !db_name.chars().next().map_or(false, |c| c.is_ascii_alphabetic()) {
+                db_name = format!("axiom_{}", db_name.trim_start_matches('_'));
+                if db_name == "axiom_" {
+                    db_name = "axiom_db".to_string();
                 }
-                Err(err) => {
-                    match fallback_to_sqlite(&proj_dir) {
-                        Ok(()) => {
-                            emit_progress("install-deps", &format!("PostgreSQL setup failed: {}. Falling back to SQLite...", err), 74.5);
-                        }
-                        Err(fb_err) => {
-                            emit_progress("install-deps", &format!("PostgreSQL setup warning: {}. SQLite fallback skipped ({})", err, fb_err), 74.5);
+            }
+
+            #[cfg(target_os = "windows")]
+            {
+                emit_progress("install-deps", "Configuring local PostgreSQL database...", 74.2);
+                match setup_local_postgres(&proj_dir, &db_name).await {
+                    Ok(db_url) => {
+                        update_env_database_url(&proj_dir, &db_url);
+                        emit_progress("install-deps", "Local PostgreSQL database configured successfully.", 74.8);
+                    }
+                    Err(err) => {
+                        match fallback_to_sqlite(&proj_dir) {
+                            Ok(()) => {
+                                emit_progress("install-deps", &format!("PostgreSQL setup failed: {}. Falling back to SQLite...", err), 74.5);
+                            }
+                            Err(fb_err) => {
+                                emit_progress("install-deps", &format!("PostgreSQL setup warning: {}. SQLite fallback skipped ({})", err, fb_err), 74.5);
+                            }
                         }
                     }
                 }
             }
+
+            #[cfg(not(target_os = "windows"))]
+            {
+                emit_progress("install-deps", "Non-Windows environment detected. Using local SQLite database fallback.", 74.5);
+                let _ = fallback_to_sqlite(&proj_dir);
+            }
         }
-        
-        #[cfg(not(target_os = "windows"))]
+
+        // Ensure theme file, typed JS promotion, global @/types sync, UI primitives & directory barrels exist BEFORE local import repair scans missing modules
+        ensure_theme_file_exists(&proj_dir);
+        crate::ast_engine::promote_typed_js_files_to_ts_in_project(&proj_dir);
+        crate::sanitizer::synchronize_global_types_and_dedup_api(&proj_dir);
+        crate::sanitizer::ensure_ui_primitives_reconciled(&proj_dir);
+        ensure_directory_barrel_files(&proj_dir);
+
+        // Resolve any broken local imports in generated JS/TS code
+        repair_broken_imports(&proj_dir, &model_id).await;
+
+        // Auto-synthesize missing App Router `/api/*` handlers referenced by client/hook `fetch()` or `axios.*()` calls
+        if !crate::templates_expo::is_expo_project_type(&project_type)
+            && !crate::templates_expo::is_expo_project_dir(&proj_dir)
         {
-            emit_progress("install-deps", "Non-Windows environment detected. Using local SQLite database fallback.", 74.5);
-            let _ = fallback_to_sqlite(&proj_dir);
+            crate::self_healing::synthesize_missing_api_routes_in_project(&proj_dir);
         }
-    }
 
-    // Ensure theme file, typed JS promotion, global @/types sync, UI primitives & directory barrels exist BEFORE local import repair scans missing modules
-    ensure_theme_file_exists(&proj_dir);
-    crate::ast_engine::promote_typed_js_files_to_ts_in_project(&proj_dir);
-    crate::sanitizer::synchronize_global_types_and_dedup_api(&proj_dir);
-    crate::sanitizer::ensure_ui_primitives_reconciled(&proj_dir);
-    ensure_directory_barrel_files(&proj_dir);
+        // Repair package.json dependencies based on actual source code imports
+        repair_package_json_dependencies(&proj_dir);
 
-    // Resolve any broken local imports in generated JS/TS code
-    repair_broken_imports(&proj_dir, &model_id).await;
+        // Repair Cargo.toml dependencies if they exist
+        repair_cargo_toml_dependencies(&proj_dir);
 
-    // Auto-synthesize missing App Router `/api/*` handlers referenced by client/hook `fetch()` or `axios.*()` calls
-    if !crate::templates_expo::is_expo_project_type(&project_type)
-        && !crate::templates_expo::is_expo_project_dir(&proj_dir)
-    {
-        crate::self_healing::synthesize_missing_api_routes_in_project(&proj_dir);
-    }
+        // Repair pubspec.yaml dependencies if they exist
+        repair_pubspec_yaml_dependencies(&proj_dir);
 
-    // Repair package.json dependencies based on actual source code imports
-    repair_package_json_dependencies(&proj_dir);
-
-    // Repair Cargo.toml dependencies if they exist
-    repair_cargo_toml_dependencies(&proj_dir);
-
-    // Repair pubspec.yaml dependencies if they exist
-    repair_pubspec_yaml_dependencies(&proj_dir);
-
-    // Persist install-deps phase before starting npm resolution
-    checkpoint_state["phase"] = serde_json::json!("install-deps");
-    checkpoint_state["offlineWaiting"] = serde_json::json!(false);
-    if let Some(obj) = checkpoint_state.as_object_mut() {
-        obj.remove("pausedReason");
-    }
-    checkpoint_state["updatedAt"] = serde_json::json!(chrono::Utc::now().to_rfc3339());
-    save_generation_checkpoint(&proj_dir, &checkpoint_state);
-
-    // Run npm install with automatic self-healing and version locking
-    let npm_install_outcome = run_npm_install_with_auto_healing_opt(&proj_dir, window.as_ref(), "", Some(&task_id)).await;
-    if npm_install_outcome == NpmInstallOutcome::OfflinePaused {
-        debug_log_to_file(format!(
-            "[Orchestrator] Pausing project '{}' ({}) at install-deps due to offline/network error.",
-            name, project_id
-        ));
-        checkpoint_state["status"] = serde_json::json!("paused");
+        // Persist install-deps phase before starting npm resolution
         checkpoint_state["phase"] = serde_json::json!("install-deps");
-        checkpoint_state["offlineWaiting"] = serde_json::json!(true);
-        checkpoint_state["pausedReason"] = serde_json::json!("offline_npm_install");
+        checkpoint_state["offlineWaiting"] = serde_json::json!(false);
+        if let Some(obj) = checkpoint_state.as_object_mut() {
+            obj.remove("pausedReason");
+        }
         checkpoint_state["updatedAt"] = serde_json::json!(chrono::Utc::now().to_rfc3339());
         save_generation_checkpoint(&proj_dir, &checkpoint_state);
 
-        let _ = project_update_status(
-            project_id.clone(),
-            "paused".to_string(),
-            serde_json::json!({
+        // Run npm install with automatic self-healing and version locking
+        let npm_install_outcome = run_npm_install_with_auto_healing_opt(&proj_dir, window.as_ref(), "", Some(&task_id)).await;
+        if npm_install_outcome == NpmInstallOutcome::OfflinePaused {
+            debug_log_to_file(format!(
+                "[Orchestrator] Pausing project '{}' ({}) at install-deps due to offline/network error.",
+                name, project_id
+            ));
+            checkpoint_state["status"] = serde_json::json!("paused");
+            checkpoint_state["phase"] = serde_json::json!("install-deps");
+            checkpoint_state["offlineWaiting"] = serde_json::json!(true);
+            checkpoint_state["pausedReason"] = serde_json::json!("offline_npm_install");
+            checkpoint_state["updatedAt"] = serde_json::json!(chrono::Utc::now().to_rfc3339());
+            save_generation_checkpoint(&proj_dir, &checkpoint_state);
+
+            let _ = project_update_status(
+                project_id.clone(),
+                "paused".to_string(),
+                serde_json::json!({
+                    "offlineWaiting": true,
+                    "pausedReason": "offline_npm_install"
+                }),
+            );
+
+            let pause_payload = serde_json::json!({
+                "taskId": task_id,
+                "projectId": project_id,
+                "phase": "paused",
+                "status": "paused",
                 "offlineWaiting": true,
-                "pausedReason": "offline_npm_install"
-            }),
-        );
-
-        let pause_payload = serde_json::json!({
-            "taskId": task_id,
-            "projectId": project_id,
-            "phase": "paused",
-            "status": "paused",
-            "offlineWaiting": true,
-            "pausedReason": "offline_npm_install",
-            "message": "Nema internet konekcije — nastavljamo sa instalacijom paketa kada budemo ponovo online.",
-            "progress": 75.0
-        });
-        if let Some(ref win) = window {
-            let _ = win.app_handle().emit("task:progress", pause_payload);
-        } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
-            println!("__AXIOM_PROGRESS__:{}", pause_payload);
-        }
-
-        unregister_task_control(&task_id, &project_id);
-        return Ok(());
-    }
-    let npm_install_ok = npm_install_outcome == NpmInstallOutcome::Installed;
-
-    let is_expo = crate::templates_expo::is_expo_project_type(&project_type)
-        || crate::templates_expo::is_expo_project_dir(&proj_dir);
-
-    let mut prisma_heal_err: Option<String> = None;
-    if !is_expo {
-        // AST Sanity Pass: Clean invalid React imports (e.g. useRouter in 'react'), hoist client directives across src/
-        apply_ast_sanity_pass_to_project(&proj_dir);
-
-        // Auto-run prisma generate & db push if Prisma schema exists in the project
-        let has_prisma = proj_dir.join("prisma/schema.prisma").exists() || proj_dir.join("schema.prisma").exists();
-        if has_prisma {
-            if let Err(e) = heal_prisma_schema_loop_opt(&proj_dir, window.as_ref(), &model_id, "install-deps").await {
-                debug_log_to_file(format!("[Prisma Critical Error] Orchestrator schema healing failed: {}", e));
-                prisma_heal_err = Some(e);
+                "pausedReason": "offline_npm_install",
+                "message": "Nema internet konekcije — nastavljamo sa instalacijom paketa kada budemo ponovo online.",
+                "progress": 75.0
+            });
+            if let Some(ref win) = window {
+                let _ = win.app_handle().emit("task:progress", pause_payload);
+            } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
+                println!("__AXIOM_PROGRESS__:{}", pause_payload);
             }
 
-            // Run prisma db push to synchronize the database schema (with local-only --force-reset retry on stale schema conflicts)
-            emit_progress("install-deps", "Syncing database schema...", 79.0);
-            let run_sync_push = |force_reset: bool, skip_generate: bool| -> Option<std::process::Output> {
-                let (prog, args) = crate::templates::prisma_push_command_spec(&proj_dir, force_reset, skip_generate);
-                let mut cmd = std::process::Command::new(&prog);
-                cmd.args(&args).current_dir(&proj_dir);
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-                }
-                cmd.output().ok()
-            };
+            unregister_task_control(&task_id, &project_id);
+            return Ok(());
+        }
+        npm_install_ok = npm_install_outcome == NpmInstallOutcome::Installed;
 
-            if let Some(out) = run_sync_push(false, false) {
-                if !out.status.success() {
-                    let combined = format!(
-                        "{}\n{}",
-                        String::from_utf8_lossy(&out.stdout),
-                        String::from_utf8_lossy(&out.stderr)
-                    );
-                    if crate::templates::is_local_database_url(&proj_dir)
-                        && crate::templates::prisma_push_needs_force_reset(&combined)
+        if !is_expo {
+            // AST Sanity Pass: Clean invalid React imports (e.g. useRouter in 'react'), hoist client directives across src/
+            apply_ast_sanity_pass_to_project(&proj_dir);
+
+            // Auto-run prisma generate & db push if Prisma schema exists in the project
+            let has_prisma = proj_dir.join("prisma/schema.prisma").exists() || proj_dir.join("schema.prisma").exists();
+            if has_prisma {
+                if let Err(e) = heal_prisma_schema_loop_opt(&proj_dir, window.as_ref(), &model_id, "install-deps").await {
+                    debug_log_to_file(format!("[Prisma Critical Error] Orchestrator schema healing failed: {}", e));
+                    prisma_heal_err = Some(e);
+                }
+
+                // Run prisma db push to synchronize the database schema (with local-only --force-reset retry on stale schema conflicts)
+                emit_progress("install-deps", "Syncing database schema...", 79.0);
+                let run_sync_push = |force_reset: bool, skip_generate: bool| -> Option<std::process::Output> {
+                    let (prog, args) = crate::templates::prisma_push_command_spec(&proj_dir, force_reset, skip_generate);
+                    let mut cmd = std::process::Command::new(&prog);
+                    cmd.args(&args).current_dir(&proj_dir);
+                    #[cfg(target_os = "windows")]
                     {
-                        debug_log_to_file("[Prisma Sync] Local schema conflict detected — retrying db push with --force-reset".to_string());
-                        if let Some(reset_out) = run_sync_push(true, true) {
-                            if reset_out.status.success() {
-                                debug_log_to_file("[Prisma Sync] Local DB reset succeeded".to_string());
-                            } else {
-                                debug_log_to_file(format!(
-                                    "[Prisma Sync Warning] Local reset retry failed: {}",
-                                    String::from_utf8_lossy(&reset_out.stderr)
-                                ));
-                            }
-                        }
-                    } else {
-                        debug_log_to_file(format!(
-                            "[Prisma Sync Warning] db push failed: {}",
+                        use std::os::windows::process::CommandExt;
+                        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+                    }
+                    cmd.output().ok()
+                };
+
+                if let Some(out) = run_sync_push(false, false) {
+                    if !out.status.success() {
+                        let combined = format!(
+                            "{}\n{}",
+                            String::from_utf8_lossy(&out.stdout),
                             String::from_utf8_lossy(&out.stderr)
-                        ));
+                        );
+                        if crate::templates::is_local_database_url(&proj_dir)
+                            && crate::templates::prisma_push_needs_force_reset(&combined)
+                        {
+                            debug_log_to_file("[Prisma Sync] Local schema conflict detected — retrying db push with --force-reset".to_string());
+                            if let Some(reset_out) = run_sync_push(true, true) {
+                                if reset_out.status.success() {
+                                    debug_log_to_file("[Prisma Sync] Local DB reset succeeded".to_string());
+                                } else {
+                                    debug_log_to_file(format!(
+                                        "[Prisma Sync Warning] Local reset retry failed: {}",
+                                        String::from_utf8_lossy(&reset_out.stderr)
+                                    ));
+                                }
+                            }
+                        } else {
+                            debug_log_to_file(format!(
+                                "[Prisma Sync Warning] db push failed: {}",
+                                String::from_utf8_lossy(&out.stderr)
+                            ));
+                        }
+                    }
+                }
+
+                if crate::templates::ensure_deterministic_prisma_seed(&proj_dir) {
+                    if let Err(e) = crate::templates::run_prisma_seed_if_present(&proj_dir) {
+                        debug_log_to_file(format!("[Prisma Seed Warning] {}", e));
                     }
                 }
             }
 
-            if crate::templates::ensure_deterministic_prisma_seed(&proj_dir) {
-                if let Err(e) = crate::templates::run_prisma_seed_if_present(&proj_dir) {
-                    debug_log_to_file(format!("[Prisma Seed Warning] {}", e));
-                }
+            // Ensure barrel index.ts files exist and normalize route links BEFORE pre-build hygiene & compiler healing
+            ensure_directory_barrel_files(&proj_dir);
+            let pre_routes = get_project_routes_from_dir(&proj_dir);
+            let pre_routes_list: Vec<String> = pre_routes.into_iter().map(|(r, _)| r).collect();
+            if !pre_routes_list.is_empty() {
+                normalize_project_route_links(&proj_dir, &pre_routes_list);
             }
         }
 
-        // Ensure barrel index.ts files exist and normalize route links BEFORE pre-build hygiene & compiler healing
-        ensure_directory_barrel_files(&proj_dir);
-        let pre_routes = get_project_routes_from_dir(&proj_dir);
-        let pre_routes_list: Vec<String> = pre_routes.into_iter().map(|(r, _)| r).collect();
-        if !pre_routes_list.is_empty() {
-            normalize_project_route_links(&proj_dir, &pre_routes_list);
+        // Ensure Tauri v2 deterministic scaffold + command registration BEFORE hygiene & compile checks
+        if crate::templates_tauri::is_tauri_project_type(&project_type)
+            || crate::templates_tauri::is_tauri_project_dir(&proj_dir)
+        {
+            crate::templates_tauri::ensure_tauri_v2_scaffold(&proj_dir, name);
+            crate::templates_tauri::reconcile_tauri_commands_in_project(&proj_dir);
         }
-    }
 
-    // Ensure Tauri v2 deterministic scaffold + command registration BEFORE hygiene & compile checks
-    if crate::templates_tauri::is_tauri_project_type(&project_type)
-        || crate::templates_tauri::is_tauri_project_dir(&proj_dir)
-    {
-        crate::templates_tauri::ensure_tauri_v2_scaffold(&proj_dir, name);
-        crate::templates_tauri::reconcile_tauri_commands_in_project(&proj_dir);
-    }
+        // Run pre-build hygiene pass (tsconfig, package.json, bare imports, CSS dedup, UI primitives, App Router route exports)
+        emit_progress("compile-check", "Running static hygiene & contract validation...", 80.0);
+        crate::self_healing::run_hygiene_pass_on_project(&proj_dir);
 
-    // Run pre-build hygiene pass (tsconfig, package.json, bare imports, CSS dedup, UI primitives, App Router route exports)
-    emit_progress("compile-check", "Running static hygiene & contract validation...", 80.0);
-    crate::self_healing::run_hygiene_pass_on_project(&proj_dir);
-
-    // Refresh structural graphs & cross-file contracts BEFORE compiler self-healing so healer gets complete disk state
-    if let Err(e) = generate_axiom_map(&proj_dir) {
-        debug_log_to_file(format!("[Axiom Map] Greška pri pre-heal kreiranju axiom-map.json: {}", e));
-    }
-    generate_project_metadata(&proj_dir, &project_id, &files_to_generate);
-    generate_axiom_features_json(&proj_dir, name, &files_to_generate);
-    reconcile_feature_ledger_with_files(&mut feature_ledger, &files_to_generate, Some(&proj_dir));
-    save_feature_ledger(&proj_dir, &feature_ledger);
-    refresh_axiom_contracts_for_project(&proj_dir, &project_id, &files_to_generate);
-
-    // Run self-healing compiler loop to automatically correct any compilation or syntax errors
-    let progress_ctx = window.as_ref().map(|w| (w, task_id.as_str(), project_id.as_str()));
-    let mut heal_warnings = perform_self_healing_loop(
-        &proj_dir,
-        &model_id,
-        &files_to_generate,
-        progress_ctx,
-    )
-    .await;
-
-    if crate::templates_tauri::is_tauri_project_type(&project_type)
-        || crate::templates_tauri::is_tauri_project_dir(&proj_dir)
-    {
-        let cargo_warnings = crate::self_healing::run_tauri_cargo_check_and_heal(&proj_dir, &model_id).await;
-        heal_warnings.extend(cargo_warnings);
-    }
-
-    // Run automated post-generation static, import, hook, and Prisma checks
-    emit_progress("auto-testing", if is_expo { "Verifying Expo routes and React Native syntax..." } else { "Verifying routes, imports, and Prisma schema..." }, 97.0);
-    let auto_test_warnings = crate::self_healing::run_generation_auto_test_suite_opt(&proj_dir, window.as_ref(), &model_id).await;
-
-    // Refresh route links and write final up-to-date project graphs & contracts after healing
-    if !is_expo {
-        let post_routes = get_project_routes_from_dir(&proj_dir);
-        let post_routes_list: Vec<String> = post_routes.into_iter().map(|(r, _)| r).collect();
-        if !post_routes_list.is_empty() {
-            normalize_project_route_links(&proj_dir, &post_routes_list);
+        // Refresh structural graphs & cross-file contracts BEFORE compiler self-healing so healer gets complete disk state
+        if let Err(e) = generate_axiom_map(&proj_dir) {
+            debug_log_to_file(format!("[Axiom Map] Greška pri pre-heal kreiranju axiom-map.json: {}", e));
         }
+        generate_project_metadata(&proj_dir, &project_id, &files_to_generate);
+        generate_axiom_features_json(&proj_dir, name, &files_to_generate);
+        reconcile_feature_ledger_with_files(&mut feature_ledger, &files_to_generate, Some(&proj_dir));
+        save_feature_ledger(&proj_dir, &feature_ledger);
+        refresh_axiom_contracts_for_project(&proj_dir, &project_id, &files_to_generate);
+
+        // Run self-healing compiler loop to automatically correct any compilation or syntax errors
+        let progress_ctx = window.as_ref().map(|w| (w, task_id.as_str(), project_id.as_str()));
+        heal_warnings.extend(
+            perform_self_healing_loop(
+                &proj_dir,
+                &model_id,
+                &files_to_generate,
+                progress_ctx,
+            )
+            .await,
+        );
+
+        if crate::templates_tauri::is_tauri_project_type(&project_type)
+            || crate::templates_tauri::is_tauri_project_dir(&proj_dir)
+        {
+            let cargo_warnings = crate::self_healing::run_tauri_cargo_check_and_heal(&proj_dir, &model_id).await;
+            heal_warnings.extend(cargo_warnings);
+        }
+
+        // Run automated post-generation static, import, hook, and Prisma checks
+        emit_progress("auto-testing", if is_expo { "Verifying Expo routes and React Native syntax..." } else { "Verifying routes, imports, and Prisma schema..." }, 97.0);
+        auto_test_warnings = crate::self_healing::run_generation_auto_test_suite_opt(&proj_dir, window.as_ref(), &model_id).await;
+
+        // Refresh route links and write final up-to-date project graphs & contracts after healing
+        if !is_expo {
+            let post_routes = get_project_routes_from_dir(&proj_dir);
+            let post_routes_list: Vec<String> = post_routes.into_iter().map(|(r, _)| r).collect();
+            if !post_routes_list.is_empty() {
+                normalize_project_route_links(&proj_dir, &post_routes_list);
+            }
+        }
+    } else {
+        emit_progress("compile-check", "Headless DeepTech mode — skipping Node.js/Prisma build checks.", 84.0);
+    }
+
+    if is_deeptech {
+        emit_progress("auto-testing", "Running DeepTech multi-toolchain verification (Spec + Rust + Python)...", 92.0);
+        let dt_summary = crate::deeptech_healer::run_deeptech_verification_suite(&proj_dir, &deeptech_opts, &model_id).await;
+        debug_log_to_file(format!(
+            "[DeepTech Verify] spec_ok={} ({} files) | rust_compiled={} ({} passed, {} failed) | python_syntax_ok={} degraded={} pytest_ok={:?}",
+            dt_summary.spec_parity.ok,
+            dt_summary.spec_parity.spec_files_checked,
+            dt_summary.rust.compiled,
+            dt_summary.rust.tests_passed,
+            dt_summary.rust.tests_failed,
+            dt_summary.python.syntax_ok,
+            dt_summary.python.degraded_mode,
+            dt_summary.python.pytest_ok
+        ));
+        heal_warnings.extend(dt_summary.all_warnings);
     }
 
     if let Err(e) = generate_axiom_map(&proj_dir) {
@@ -11060,10 +11202,12 @@ pub async fn run_orchestrator_opt(
     }
     let has_warnings = !completion_warnings.is_empty();
 
-    // 3.9 Ensure crisp default Brand Logo + Favicon + OG assets and Zero-Config Redis/Upstash cache utility
-    crate::brand_logo::ensure_default_brand_assets(&proj_dir, &name, &project_description);
-    crate::sanitizer::reconcile_missing_public_image_assets(&proj_dir);
-    crate::cache_template::ensure_cache_infrastructure(&proj_dir);
+    if !is_headless_deeptech {
+        // 3.9 Ensure crisp default Brand Logo + Favicon + OG assets and Zero-Config Redis/Upstash cache utility
+        crate::brand_logo::ensure_default_brand_assets(&proj_dir, &name, &project_description);
+        crate::sanitizer::reconcile_missing_public_image_assets(&proj_dir);
+        crate::cache_template::ensure_cache_infrastructure(&proj_dir);
+    }
 
     // 4. Save Project State
     emit_progress("save-project", "Saving project files...", 99.0);
@@ -12896,7 +13040,7 @@ pub fn build_scoped_contracts_slice(
 }
 
 /// Runs a lightweight non-streaming scoped 7B micro-pass (Architect Frame or Contract Wiring).
-async fn call_ollama_scoped_step(
+pub(crate) async fn call_ollama_scoped_step(
     client: &reqwest::Client,
     model_id: &str,
     system_prompt: &str,
@@ -12990,6 +13134,124 @@ pub fn parse_json_array_robust(raw: &str) -> Option<Vec<Value>> {
     None
 }
 
+/// Removes stale artifacts left behind when regenerating an existing project directory under a
+/// different runtime/projectType (e.g., Electron `main.js`/`preload.js` when switching to Tauri/DeepTech,
+/// or `src-tauri/` when switching to Electron).
+pub(crate) fn cleanup_stale_cross_runtime_artifacts(proj_dir: &Path, new_project_type: &str) -> Vec<String> {
+    let mut cleaned = Vec::new();
+    let low = new_project_type.trim().to_ascii_lowercase();
+    let is_tauri_or_deeptech = crate::templates_tauri::is_tauri_project_type(&low)
+        || matches!(low.as_str(), "deeptech-hybrid" | "rust-systems" | "python-ml");
+
+    if is_tauri_or_deeptech {
+        for rel in ["main.js", "preload.js", "src/main.js", "src/preload.js", "src-tauri/manifest.json"] {
+            let target = proj_dir.join(rel);
+            if target.is_file() && fs::remove_file(&target).is_ok() {
+                cleaned.push(rel.to_string());
+            }
+        }
+        let pkg_path = proj_dir.join("package.json");
+        if pkg_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&pkg_path) {
+                if let Ok(mut pkg) = serde_json::from_str::<Value>(&raw) {
+                    let mut changed = false;
+                    if let Some(obj) = pkg.as_object_mut() {
+                        if obj.get("main").and_then(|v| v.as_str()) == Some("main.js") {
+                            obj.remove("main");
+                            changed = true;
+                        }
+                        for section in ["dependencies", "devDependencies"] {
+                            if let Some(deps) = obj.get_mut(section).and_then(|v| v.as_object_mut()) {
+                                if deps.remove("electron").is_some() {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if changed {
+                        if let Ok(pretty) = serde_json::to_string_pretty(&pkg) {
+                            if fs::write(&pkg_path, format!("{}\n", pretty)).is_ok() {
+                                cleaned.push("package.json(electron)".to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if low == "electron" {
+        let tauri_dir = proj_dir.join("src-tauri");
+        if tauri_dir.is_dir() && fs::remove_dir_all(&tauri_dir).is_ok() {
+            cleaned.push("src-tauri/".to_string());
+        }
+    }
+
+    cleaned
+}
+
+/// Deduplicates desktop components when a planner emits the same component basename under both
+/// `src/components/<Name>.tsx` and `src/renderer/components/<Name>.tsx`.
+pub(crate) fn deduplicate_desktop_component_trees(files: &mut Vec<Value>, orig_files: &[Value]) {
+    let orig_src_components: std::collections::HashSet<String> = orig_files
+        .iter()
+        .filter_map(|f| f.get("path").and_then(|p| p.as_str()))
+        .map(normalize_manifest_rel_path)
+        .filter_map(|p| {
+            let low = p.to_ascii_lowercase();
+            low.strip_prefix("src/components/").map(|s| s.to_string())
+        })
+        .collect();
+
+    let mut seen_basenames: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut keep: Vec<Value> = Vec::with_capacity(files.len());
+
+    // Pass 1: Determine canonical path per colliding component basename.
+    for item in files.iter() {
+        let Some(p_raw) = item.get("path").and_then(|v| v.as_str()) else { continue };
+        let norm = normalize_manifest_rel_path(p_raw);
+        let low = norm.to_ascii_lowercase();
+        let key_opt = low
+            .strip_prefix("src/components/")
+            .map(|rest| (rest.to_string(), low.clone()))
+            .or_else(|| {
+                low.strip_prefix("src/renderer/components/")
+                    .map(|rest| (rest.to_string(), low.clone()))
+            });
+        if let Some((basename, full_low)) = key_opt {
+            if let Some(existing) = seen_basenames.get(&basename) {
+                if existing != &full_low && orig_src_components.contains(&basename) && full_low.starts_with("src/components/") {
+                    seen_basenames.insert(basename, full_low);
+                }
+            } else {
+                seen_basenames.insert(basename, full_low);
+            }
+        }
+    }
+
+    // Pass 2: Retain only the canonical entry for each component basename.
+    let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for item in files.drain(..) {
+        let Some(p_raw) = item.get("path").and_then(|v| v.as_str()) else {
+            keep.push(item);
+            continue;
+        };
+        let norm = normalize_manifest_rel_path(p_raw);
+        let low = norm.to_ascii_lowercase();
+        let basename_opt = low
+            .strip_prefix("src/components/")
+            .or_else(|| low.strip_prefix("src/renderer/components/"))
+            .map(|s| s.to_string());
+        if let Some(basename) = basename_opt {
+            let chosen = seen_basenames.get(&basename).map(|s| s.as_str()).unwrap_or("");
+            if chosen == low && emitted.insert(low) {
+                keep.push(item);
+            }
+        } else {
+            keep.push(item);
+        }
+    }
+    *files = keep;
+}
+
 /// Filters cross-stack leakage (`src-tauri/*`/`*.rs` out of Electron, `main.js`/`preload.js` out of Tauri)
 /// and deduplicates file entries by normalized path while preserving order.
 pub fn sanitize_planned_files_for_stack(files: Vec<Value>, project_type: &str) -> Vec<Value> {
@@ -13019,7 +13281,7 @@ pub fn sanitize_planned_files_for_stack(files: Vec<Value>, project_type: &str) -
     out
 }
 
-fn emit_manifest_planner_metric(
+pub(crate) fn emit_manifest_planner_metric(
     label: &str,
     model_id: &str,
     prompt_chars: usize,
@@ -13236,6 +13498,7 @@ async fn run_scoped_manifest_planning(
         .collect();
     let ui_rules = if is_tauri || project_type.eq_ignore_ascii_case("electron") {
         "- Include `src/app/page.tsx`, `src/app/dashboard/layout.tsx`, `src/app/dashboard/page.tsx`, `src/app/account/page.tsx`, `src/app/login/page.tsx`, `src/app/register/page.tsx`, domain hooks `src/hooks/*.ts`, and flat components under `src/renderer/components/*.tsx` + `src/renderer/App.tsx`.\n\
+         - NEVER duplicate the same component basename under both `src/components/` and `src/renderer/components/`.\n\
          - Components must call ONLY the exact API endpoints or backend paths from P2."
     } else {
         "- Include `src/app/page.tsx`, `src/app/dashboard/layout.tsx`, `src/app/dashboard/page.tsx`, domain routes `src/app/<section>/page.tsx`, `src/app/account/page.tsx`, `src/app/login/page.tsx`, `src/app/register/page.tsx`, hooks `src/hooks/*.ts`, and 3-5 focused domain components under `src/components/<section>/<Name>.tsx`.\n\
@@ -13277,7 +13540,10 @@ async fn run_scoped_manifest_planning(
     combined.append(&mut p3_files);
 
     let merged = merge_expanded_manifest_files(orig_files, combined);
-    let sanitized = sanitize_planned_files_for_stack(merged, project_type);
+    let mut sanitized = sanitize_planned_files_for_stack(merged, project_type);
+    if is_tauri || project_type.eq_ignore_ascii_case("electron") {
+        deduplicate_desktop_component_trees(&mut sanitized, orig_files);
+    }
     if sanitized.len() >= 4 {
         debug_log_to_file(format!(
             "[Orchestrator] 3-Step Safe-Zone Manifest Planner succeeded: {} files ({} semantic features).",
