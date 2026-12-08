@@ -896,13 +896,20 @@ pub fn repair_cargo_toml_dependencies(proj_dir: &std::path::Path) {
                     let mut new_line = line.to_string();
                     let trimmed = line.trim();
                     if trimmed.starts_with("tauri ") || trimmed.starts_with("tauri=") {
-                        if !trimmed.contains("version = \"1.6\"") && !trimmed.contains("\"1.6\"") {
-                            new_line = "tauri = { version = \"1.6\", features = [\"api-all\"] }".to_string();
+                        if trimmed.contains("\"1.")
+                            || trimmed.contains("'1.")
+                            || trimmed.contains("api-all")
+                            || !trimmed.contains("\"2")
+                        {
+                            new_line = "tauri = { version = \"2\", features = [] }".to_string();
                             changed = true;
                         }
                     } else if trimmed.starts_with("tauri-build ") || trimmed.starts_with("tauri-build=") {
-                        if !trimmed.contains("\"1.6\"") {
-                            new_line = "tauri-build = \"1.6\"".to_string();
+                        if trimmed.contains("\"1.")
+                            || trimmed.contains("'1.")
+                            || !trimmed.contains("\"2")
+                        {
+                            new_line = "tauri-build = { version = \"2\", features = [] }".to_string();
                             changed = true;
                         }
                     } else if trimmed.starts_with("serde ") || trimmed.starts_with("serde=") {
@@ -8222,18 +8229,18 @@ pub async fn run_tauri_cargo_check_and_heal(proj_dir: &std::path::Path, model_id
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
-    for round in 1..=2usize {
+    for round in 1..=3usize {
         match run_check() {
             Ok((true, _)) => return Vec::new(),
             Ok((false, errs)) => {
-                if round == 2 || errs.is_empty() {
+                if round == 3 || errs.is_empty() {
                     let summary = errs.into_iter().take(4).collect::<Vec<_>>().join(" | ");
                     return vec![format!("Tauri Rust cargo check greške: {}", summary)];
                 }
                 let cmd_path = proj_dir.join("src-tauri/src/commands.rs");
                 if let Ok(cmd_src) = std::fs::read_to_string(&cmd_path) {
                     let err_blob = errs.into_iter().take(6).collect::<Vec<_>>().join("\n");
-                    let sys = "You are a Senior Rust & Tauri v2 Engineer. Return ONLY the complete fixed Rust source file with no markdown fences or explanations.";
+                    let sys = "You are a Senior Rust & Tauri v2 Engineer. Return ONLY the complete fixed `src-tauri/src/commands.rs` source file with no markdown fences or explanations. Every command must have `#[tauri::command]` and `pub fn` (or `pub async fn` only if `.await` is used), every IPC struct/enum must be `pub`, prefer synchronous pure-Rust logic without `tokio::task::spawn_blocking`, and NEVER leave `unimplemented!()` or `todo!()`.";
                     let usr = format!(
                         "Fix these Rust compiler errors in `src-tauri/src/commands.rs`:\n{}\n\nCurrent `src-tauri/src/commands.rs`:\n{}",
                         err_blob, cmd_src

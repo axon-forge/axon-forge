@@ -478,6 +478,8 @@ pub fn get_context_files_for_with_desc(file_path: &str, file_desc: &str, proj_di
         || path_lower.ends_with("/db.js")
         || path_lower.ends_with("/queries.ts")
         || path_lower.ends_with("/queries.js")
+        || path_lower.contains("/engine/")
+        || path_lower.starts_with("engine/")
         || path_lower.contains("/services/")
         || path_lower.starts_with("services/");
 
@@ -517,7 +519,16 @@ pub fn get_context_files_for_with_desc(file_path: &str, file_desc: &str, proj_di
                         || path_lower.ends_with("route.ts")
                         || path_lower.ends_with("route.js");
                     let schema_block = if is_api_like {
-                        slice_prisma_schema_for_route(&content, file_path, file_desc)
+                        let sliced = slice_prisma_schema_for_route(&content, file_path, file_desc);
+                        if sliced.chars().count() > 1600 {
+                            let capped: String = sliced.chars().take(1600).collect();
+                            format!("{}...", capped)
+                        } else {
+                            sliced
+                        }
+                    } else if content.chars().count() > 2600 {
+                        let capped: String = content.chars().take(2600).collect();
+                        format!("{}...", capped)
                     } else {
                         content
                     };
@@ -1228,6 +1239,15 @@ pub async fn validate_file_with_project_context(
     validate_file_with_abstract_rules(file_path, content, model_id).await?;
 
     let path_lower = file_path.replace('\\', "/").to_lowercase();
+    if path_lower.ends_with(".rs") && (path_lower.contains("src-tauri/") || path_lower.starts_with("src-tauri/")) {
+        if content.contains("unimplemented!(") || content.contains("todo!(") {
+            return Err(format!(
+                "Rust Tauri backend file `{}` must NOT contain `unimplemented!()` or `todo!()` macros. Implement concrete pure-Rust domain logic returning `Ok(...)` or `Err(...)`.",
+                file_path
+            ));
+        }
+        return Ok(());
+    }
     let is_ts_js = path_lower.ends_with(".ts")
         || path_lower.ends_with(".tsx")
         || path_lower.ends_with(".js")
@@ -7225,18 +7245,35 @@ pub fn get_expert_system_prompt_with_semantics(
             if let Some(specs) = lbg.get("softwareSpecs") {
                 let fmt_specs = format_software_specs_prompt(specs, "api");
                 if !fmt_specs.is_empty() {
-                    prompt.push_str(&format!("\n{}\n", fmt_specs));
+                    let capped_specs: String = fmt_specs.chars().take(700).collect();
+                    prompt.push_str(&format!("\n{}\n", capped_specs));
                 }
             }
         }
         let contracts_prompt = format_axiom_contracts_prompt(proj_dir, file_path);
         if !contracts_prompt.is_empty() {
-            prompt.push_str(&format!("\n{}\n", contracts_prompt));
+            let cap_limit = if context_ref.contains("schema.prisma") { 850 } else { 1400 };
+            let capped_contracts: String = contracts_prompt.chars().take(cap_limit).collect();
+            prompt.push_str(&format!("\n{}\n", capped_contracts));
         }
         if !context_ref.is_empty() {
-            prompt.push_str(context_ref);
+            let ctx_capped: String = context_ref.chars().take(2400).collect();
+            prompt.push_str(&ctx_capped);
         }
         return prompt;
+    }
+
+    // 7a. FILE-SCOPED PROMPT: Tauri v2 Rust Commands (src-tauri/src/commands.rs)
+    if path_lower.ends_with("/commands.rs") || path_lower == "commands.rs" {
+        return format!(
+            "You are a Senior Rust & Tauri v2 Systems Engineer. Write ONLY valid, compilable Rust source code for `{}` wrapped in markdown code blocks. No explanations.\n\n\
+             TAURI V2 RUST COMMAND RULES:\n\
+             - Always annotate every command with `#[tauri::command]` AND mark every command `pub fn` (or `pub async fn` if it uses `.await`).\n\
+             - Keep commands clean and synchronous (`#[tauri::command] pub fn name(input: ...) -> Result<MyStruct, String>`) using pure Rust logic — do NOT use `tokio::task::spawn_blocking`, `fn main()`, or stub comments like `// Replace with actual ...`.\n\
+             - Use ONLY crates declared in Cargo.toml: `tauri`, `serde` (`#[derive(Debug, Clone, Serialize, Deserialize)]`), `serde_json`, `tokio`.\n\
+             - Never emit Tauri v1 APIs (`tauri::api::*`, `Emitter::get`). If emitting events on `tauri::Window` or `tauri::AppHandle`, import `use tauri::Emitter;`.\n",
+            file_path
+        );
     }
 
     // 7b. FILE-SCOPED PROMPT: Next.js Edge Middleware (middleware.ts / middleware.js)
@@ -12644,6 +12681,18 @@ model AuditLog { id String @id action String }
             detect_project_type(&serde_json::json!({ "platform": "desktop", "desktopRuntime": "electron", "resolvedStack": "Tauri + React" })),
             "electron"
         );
+
+        // Verify structural spec digest preserves headings/rows across start, middle, and end of long specs
+        let long_spec = format!(
+            "# Intro Overview\nCore neuro-symbolic design.\n\n## Layer 0 Constitution\n| ID | Axiom |\n| --- | --- |\n| ART_01 | Safety first |\n\n{}\n\n## Section 6 Final Trace\n- Audit trail BLAKE3 JSONL with 1-Click HITL recovery.\n",
+            "Filler technical paragraph detail about internal node weights and buffer thresholds. ".repeat(140)
+        );
+        let digest = build_structural_spec_digest(&long_spec, 1600);
+        assert!(digest.chars().count() <= 1650, "Digest must stay budgeted: {}", digest.chars().count());
+        assert!(digest.contains("Layer 0 Constitution"), "Missing early heading:\n{}", digest);
+        assert!(digest.contains("ART_01"), "Missing table row:\n{}", digest);
+        assert!(digest.contains("Section 6 Final Trace"), "Missing end section:\n{}", digest);
+        assert!(!digest.contains("| --- |"), "Must skip separator rows");
     }
 }
 
@@ -13002,6 +13051,58 @@ fn emit_manifest_planner_metric(
     );
 }
 
+/// Builds a compact structural digest across ALL sections of a long Markdown specification
+/// (preserving the opening intro, headings `#..###`, non-separator table rows, and key bullets)
+/// so the 7B P1 planner covers the entire system within a Safe-zone token budget.
+pub fn build_structural_spec_digest(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        return raw.to_string();
+    }
+    let intro: String = raw.lines().take(6).collect::<Vec<_>>().join("\n");
+    let mut lines_out: Vec<String> = Vec::new();
+    let mut used_chars = 0usize;
+    let push_line = |l: &str, out: &mut Vec<String>, used: &mut usize| -> bool {
+        let trimmed = l.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
+        // Skip pure Markdown table separators like `| --- | --- |` or `---`
+        let stripped: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+        if !stripped.is_empty() && stripped.chars().all(|c| matches!(c, '|' | '-' | ':' | '_' | '=')) {
+            return true;
+        }
+        let clipped: String = trimmed.chars().take(200).collect();
+        let next_cost = clipped.chars().count() + 1;
+        if *used + next_cost > max_chars {
+            return false;
+        }
+        if !out.contains(&clipped) {
+            *used += next_cost;
+            out.push(clipped);
+        }
+        true
+    };
+
+    for l in intro.lines() {
+        if !push_line(l, &mut lines_out, &mut used_chars) {
+            break;
+        }
+    }
+    // Pass 1: collect all section headings and key structured rows across the entire document
+    for line in raw.lines().skip(6) {
+        let t = line.trim();
+        let is_heading = t.starts_with('#');
+        let is_table_row = t.starts_with('|') && t.matches('|').count() >= 3;
+        let is_bullet = t.starts_with("- ") || t.starts_with("* ") || t.chars().next().map_or(false, |c| c.is_ascii_digit() && t.contains(". "));
+        if is_heading || is_table_row || is_bullet {
+            if !push_line(t, &mut lines_out, &mut used_chars) {
+                break;
+            }
+        }
+    }
+    lines_out.join("\n")
+}
+
 /// Safe-zone 3-step manifest analysis & architecture planner (P1 semantics -> P2 backend/engine -> P3 UI/hooks).
 /// Keeps every 7B prompt under ~1,800 tokens (`safe` zone) and replaces noisy Markdown-line feature ledgers
 /// with clean LLM-extracted semantic features. Falls back cleanly (`None`) to monolithic expansion if Ollama fails.
@@ -13018,18 +13119,18 @@ async fn run_scoped_manifest_planning(
     feature_ledger: &mut FeatureLedger,
     proj_dir: &Path,
 ) -> Option<Vec<Value>> {
-    let distilled_desc: String = project_description.chars().take(1100).collect();
-    let distilled_specs: String = software_specs_block.chars().take(1600).collect();
+    let distilled_desc: String = project_description.chars().take(900).collect();
+    let distilled_specs = build_structural_spec_digest(software_specs_block, 3600);
 
     // ── Step P1: Semantic Feature, Entity & Domain Engine Extractor (Safe zone) ──
     let t_p1 = std::time::Instant::now();
     let p1_sys = "You are a Senior Domain Analyst. Respond ONLY with a single raw JSON object. No markdown fences.";
     let p1_usr = format!(
-        "Project: {} ({} / {})\nDescription: {}\n{}\n\nExtract the concrete product architecture as JSON:\n{{\n  \"features\": [\"8 to 14 crisp functional capabilities\"],\n  \"entities\": [\"3 to 7 domain Prisma model names in PascalCase\"],\n  \"engines\": [\"1 to 4 domain logic modules, e.g. src/lib/engine/evaluator.ts or src-tauri/src/commands.rs\"],\n  \"apiEndpoints\": [\"/api/<resource> endpoints needed by UI\"]\n}}",
+        "Project: {} ({} / {})\nDescription: {}\n{}\n\nExtract the concrete product architecture covering ALL numbered sections/layers above as JSON:\n{{\n  \"features\": [\"8 to 14 concrete functional subsystems/algorithms covering every section\"],\n  \"entities\": [\"3 to 7 domain Prisma model names in PascalCase\"],\n  \"engines\": [\"2 to 5 concrete domain logic modules, e.g. src/lib/engine/evaluator.ts, src/lib/engine/sanitizer.ts\"],\n  \"apiEndpoints\": [\"/api/<resource> endpoints needed by UI\"]\n}}",
         name, resolved_platform, project_type, distilled_desc, distilled_specs
     );
     let p1_chars = p1_sys.chars().count() + p1_usr.chars().count();
-    let p1_res = call_ollama_scoped_step(client, model_id, p1_sys, &p1_usr, 0.1, 900).await;
+    let p1_res = call_ollama_scoped_step(client, model_id, p1_sys, &p1_usr, 0.1, 1200).await;
     let (p1_json, p1_out_tok) = match p1_res {
         Some((raw, tok)) => match parse_json_object_robust(&raw) {
             Some(obj) => {
@@ -13086,7 +13187,7 @@ async fn run_scoped_manifest_planning(
     let is_tauri = crate::templates_tauri::is_tauri_project_type(project_type);
     let backend_rules = if is_tauri {
         "Target is RUST DESKTOP (TAURI v2 + Next.js):\n\
-         - Include `src-tauri/src/commands.rs` (Tauri v2 Rust commands), `src/lib/tauriBridge.ts`, `prisma/schema.prisma`, `src/types/index.ts`, `src/app/api/register/route.ts`, and real `src/app/api/<resource>/route.ts` fallback routes.\n\
+         - Include `src-tauri/src/commands.rs` (Tauri v2 Rust commands), `src/lib/tauriBridge.ts`, `prisma/schema.prisma`, `src/types/index.ts`, pure TypeScript engine modules `src/lib/engine/*.ts` (matching the Domain Engines list), `src/app/api/register/route.ts`, and real `src/app/api/<resource>/route.ts` routes.\n\
          - NEVER include `main.js` or `preload.js`."
     } else if project_type.eq_ignore_ascii_case("electron") {
         "Target is ELECTRON DESKTOP (Node.js + Next.js):\n\

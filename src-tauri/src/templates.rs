@@ -1119,19 +1119,32 @@ pub fn render_deterministic_file(
         );
     }
     let is_electron = project_type == "electron";
-    if project_type != "nextjs" && !is_electron {
+    let is_tauri = crate::templates_tauri::is_tauri_project_type(project_type);
+    if project_type != "nextjs" && !is_electron && !is_tauri {
         return None;
     }
     let p = file_path.replace('\\', "/").trim_start_matches("./").to_lowercase();
     let plain = |content: &str| Some(DeterministicFile { content: content.to_string(), side_files: Vec::new() });
 
     match p.as_str() {
-        "tsconfig.json" => return plain(TSCONFIG_TEMPLATE),
+        "tsconfig.json" => {
+            if is_tauri {
+                let with_tauri_exclude = TSCONFIG_TEMPLATE.replace(
+                    "\"exclude\": [\"node_modules\"]",
+                    "\"exclude\": [\"node_modules\", \"src-tauri\"]",
+                );
+                return Some(DeterministicFile { content: with_tauri_exclude, side_files: Vec::new() });
+            }
+            return plain(TSCONFIG_TEMPLATE);
+        }
         "next.config.js" => return plain(NEXT_CONFIG_TEMPLATE),
         "postcss.config.js" => return plain(POSTCSS_TEMPLATE),
         "tailwind.config.js" => return plain(TAILWIND_TEMPLATE),
         "main.js" if is_electron => return plain(ELECTRON_MAIN_TEMPLATE),
         "preload.js" if is_electron => return plain(ELECTRON_PRELOAD_TEMPLATE),
+        "src/lib/tauribridge.ts" | "lib/tauribridge.ts" if is_tauri => {
+            return plain(&crate::templates_tauri::render_tauri_bridge_ts());
+        }
         _ => {}
     }
 
@@ -1416,6 +1429,11 @@ mod tests {
         assert!(render_deterministic_file(&dir, "react_native", "tailwind.config.js", "").is_none());
         assert!(render_deterministic_file(&dir, "nextjs", "main.js", "").is_none());
         assert!(render_deterministic_file(&dir, "electron", "main.js", "").is_some());
+        assert!(render_deterministic_file(&dir, "tauri", "main.js", "").is_none());
+        let tauri_bridge = render_deterministic_file(&dir, "tauri", "src/lib/tauriBridge.ts", "").unwrap();
+        assert!(tauri_bridge.content.contains("@tauri-apps/api/core"));
+        let tauri_ts = render_deterministic_file(&dir, "tauri", "tsconfig.json", "").unwrap();
+        assert!(tauri_ts.content.contains("\"src-tauri\""));
 
         // No password field in User -> auth templates (including login/register pages) must fall back to the LLM.
         let schema_no_pw = SCHEMA.replace("  hashedPassword String?\n", "");

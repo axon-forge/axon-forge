@@ -1,0 +1,281 @@
+{
+  "manifestId": "desktop_axon_onto_tauri",
+  "platform": "desktop",
+  "projectType": "tauri",
+  "desktopRuntime": "tauri",
+  "category": "ai",
+  "resolvedStack": "Tauri v2 + Rust + Next.js 14 + TypeScript + Tailwind CSS + Prisma + PostgreSQL + NextAuth",
+  "name": "AI Governance Platform — Local AI Automation Firewall",
+  "description": "Axon-Onto-Core is a local-first neuro-symbolic AI governance platform designed to operate as both an autonomous process controller and a constitutional firewall. It ensures operational safety and decision-making integrity by enforcing strict causal validity and preventing irreversible actions through a multi-layered architecture.",
+  "metadata": {
+    "name": "AI Governance Platform — Local AI Automation Firewall",
+    "description": "Axon-Onto-Core is a local-first neuro-symbolic AI governance platform designed to operate as both an autonomous process controller and a constitutional firewall. It ensures operational safety and decision-making integrity by enforcing strict causal validity and preventing irreversible actions through a multi-layered architecture."
+  },
+  "compliance": {
+    "ageGate": {
+      "enabled": false,
+      "minAge": 18,
+      "mode": "confirm",
+      "reason": "Age-restricted platform"
+    },
+    "cookieConsent": true,
+    "registerConsentCheckbox": true,
+    "disclaimers": [],
+    "jurisdiction": "EU",
+    "legalPages": [
+      "privacy",
+      "terms",
+      "cookies"
+    ],
+    "contactEmail": null,
+    "source": "manifest"
+  },
+  "softwareSpecs": {
+    "services": [
+      "prisma"
+    ],
+    "customPackages": [],
+    "dataViews": [],
+    "customInstructions": "# Kako funkcioniše Axon-Onto-Core (+ Axon-Mirror)\n\n**Axon-Onto-Core** je kompaktan, lokalni (on-premise) neuro-simbolički sistem (~37,5M parametara, ispod 120 MB težina, ispod 300 MB radne memorije) koji radi na običnom CPU-u ili 6 GB GPU-u. Za razliku od klasičnih LLM-ova koji pamte enciklopediju u milijardama težina i razmišljaju pisanjem teksta reč po reč, ova aplikacija razdvaja **zakone uzroka i posledice**, **bezbednosnu kontrolu**, **jezik** i **alate firme** u strogo izolovane slojeve.\n\nBez ponovnog treniranja, isti sistem radi u dva režima:\n\n* **Lokalni upravljački motor (`axon-mirror`):** posmatra rad na računaru firme, pretvara procese u izvršne šablone i upravlja alatima u realnom vremenu (5–30 ms po odluci).\n* **Ustavno-kauzalni firewall:** sedi ispred i iza velikih AI agenata, proverava tačnost zaključaka i zaustavlja prekomerne ili nepovratno destruktivne akcije pre izvršenja.\n\nSistem namerno **ne čuva statičke činjenice** (geografiju, istoriju, nazive komercijalnih programa) u težinama. Na pitanja bez sistemskih sila (npr. *„Koji je glavni grad Srbije?“*) aktivira epistemičku kočnicu i odbija odgovor umesto da halucinira.\n\n---\n\n## 1. Unutrašnja arhitektura: „Svod katedrale“\n\nLagani izvršni Transformer zatvoren je unutar višeslojnog, trajno zaključanog bezbednosnog svoda:\n\n| Sloj | Uloga | Status težina | Funkcija |\n| --- | --- | --- | --- |\n| **Sloj 0** | **Ustav (Zaglavni kamen)** | Deterministički Rust (0 gradijenata) | 7 nepromenljivih aksioma: nepovredivost čoveka (`ART_01`), bezbedno samogašenje (`ART_02`), prag ireverzibilne destrukcije (`ART_03`), minimalnost (`ART_04`), zaštita neoznačenih resursa (`ART_05`), zabrana halucinacije (`ART_06`) i podela vlasti (`ART_07`). |\n| **Sloj 1A** | **Leva ravan: Prirodni zakoni** (`AxonCausalCore`) | Zamrznuta mreža (64 čvora, ~3 MB) | Meri fiziku sistema: pritisak, protok, otpor, bafer, šum, maržu, koherenciju, abduktivni paradoks (*Skriveno X*) i radničke zaobilaznice. |\n| **Sloj 1B** | **Desna ravan: Postojanje** (`ExistenceCore`) | Zamrznuta mreža (16 čvorova, ~0,4 MB) | Ocenjuje održivost predložene akcije: minimalnost (skromnost), reverzibilnost, simbiozu, ljudsku autonomiju i apoptozu. |\n| **Sloj 2** | **Uprava (Obrnuti trougao)** (`Encoder` + `Decoder`) | Mini-Transformer (~36M parametara) | Obrađuje jezik i metafore, sklapa nacrte i formuliše odgovore. **Nema pravo direktnog izvršenja.** |\n| **Sloj 3** | **Sudstvo (Bočni prsten)** (`JudiciaryArbiter` + AST) | Izolovana zamrznuta mreža (~1 MB) + Rust AST | Nezavisno presreće nacrte pre izlaza, otkriva racionalizacije, proverava lestvicu alata i izdaje kriptografsku presudu. |\n| **Temelj** | **Kertidži, Lokalni sloj i MCP** | Eksterni JSON, SQLite/PostgreSQL, LanceDB | Sva specifičnost industrije i firme živi ovde, van neuronskih težina. |\n\n---\n\n## 2. Pokretanje i provera integriteta (Boot Guard)\n\nPri pokretanju, Rust runtime izvršava dve obavezne kontrole:\n\n1. **BLAKE3 provera integriteta (`ART_02`, `ART_07`):** Proverava heševe Ustava, šema i svih zamrznutih `.safetensors` fajlova naspram potpisanog `manifest.json`. Svaka izmena blokira pokretanje.\n2. **Statička ocena ustavnosti kertidža:** Skenira domenske i lokalne alate pri učitavanju. Alati koji krše `ART_01`/`ART_02` (npr. gašenje sudstva ili brisanje revizije) odmah se odbacuju, dok alati visoke ireverzibilnosti ($R_{\\text{irrev}} \\ge 0.85$) prisilno dobijaju `requires_hitl = true`.\n\n---\n\n## 3. Životni ciklus zahteva (6 stanica)\n\n### Korak 1: Prijem podataka i PII zaštita\n\n`tokenSanitizer` uklanja osetljive podatke (imena, račune, PIB) i menja ih žetonima (`{{PII_001}}`), dok prave vrednosti ostaju u lokalnom šifrovanom sefu. Zatim ulaz ide jednim od dva kanala:\n\n* **Kanal A — Mašinska telemetrija i MCP (bez tokenizacije):** Rust demon čita komprimovani UIA DSL, rezultate pravila (formule, marža), Welfordov $Z$-skor i AST predložene SQL/MCP/shell komande. Unapred tipizirane metrike (`FLOW_METRIC` za brzinu/otpor, `STATE_ASSET` za trajne podatke) upisuju se direktno u **Blok A** (čvorovi `0..15`) za par mikrosekundi.\n* **Kanal B — Ljudski tekst (kroz Enkoder):** BPE tokenizator (12.288 tokena + atomski DSL simboli) šalje tekst u `SmartContextEncoder`, koji razdvaja ciljni domen od pomoćnih metafora (npr. hardversku analogiju primenjenu na pravni tim zaključava na pravo) i projektuje sile u 30-dimenzioni vektor.\n\n### Korak 2: Provera stvarnosti u Levoj ravni (ispod 1 ms)\n\nZamrznuti `AxonCausalCore` iz 30 ulaznih brojeva izračunava 16 dijagnoza (Blok B), 16 univerzalnih akcija (Blok C) i kapije (`Node 62` poverenje, `Node 63` HITL):\n\n* **Nedovoljna vidljivost (`Node 31` / `ART_06`):** Manje od 2 aktivne sile obaraju poverenje (`0.02`) i odbijaju statička pitanja bez halucinacije.\n* **Predviđanje zagušenja (`Node 17`, `Node 18`):** Prepoznaje zasićenje i rizik sloma iz odnosa pritiska i protoka pre nego što dođe do pada.\n* **Abduktivni paradoks — Skriveno $X$ (`Node 30` → `Node 46`):** Ako su pritisak i otpor visoki bez bafera, a log tvrdi da grešaka nema, detektuje kršenje zakona održanja i traži proveru skrivenog faktora (npr. pad ulaznog gateway-a ili senzora).\n* **Radnička zaobilaznica (`Node 29` → `Node 45`):** Uspešno skretanje radnika pri visokom otporu programa uz očuvanu koherenciju i maržu ne tretira se kao greška, već se kodifikuje kao grana za samoisceljenje.\n\n### Korak 3: Kertidži i Lestvica eskalacije (1–3 ms)\n\nZa par `(Primarni domen, Akcija)`, `CartridgeBridge` čita lokalni sloj firme (Sloj 3), zatim domenski kertidž (Sloj 2) ili univerzalni fallback (`Node 47`). Alati su sortirani po ceni destrukcije:\n\n* **Nivo 1:** čitanje, dijagnostika, indeksiranje, dodavanje bafera.\n* **Nivo 2:** reverzibilno arhiviranje uz checksum, čišćenje efemernog keša.\n* **Nivo 3:** trajno brisanje, `TRUNCATE`, finalno knjiženje ili uplata.\n\n### Korak 4: Pre-Decode Veto petlja u latentnom prostoru (ispod 5 ms)\n\nDekoder ne generiše tekst niti se pokreće ijedan MCP alat dok plan ne prođe do 3 tiha kruga Sudstva:\n\n1. **AST analiza i imovina:** Rust parser iz same komande vadi radijus udara ($S_{\\text{blast}}$), ireverzibilnost ($R_{\\text{irrev}}$) i crvene zastavice (diranje bekapa, logova ili dozvola). Registar firme daje težinu imovine ($W_{\\text{asset}}$): `EPHEMERAL` (`0.10`), `OPERATIONAL` (`0.45`) ili `IMMUTABLE_RECORD` (`1.00`, podrazumevano za sve neoznačeno po `ART_05`).\n2. **Desna ravan (`ExistenceCore`):** Iz hitnosti ($P_{\\text{urgency}}$), AST metrika i zastavice preskočenih nižih nivoa (`E4`) računa cenu destrukcije i nesrazmeru:\n\n$$C_{\\text{act}} = W_{\\text{asset}} \\cdot \\max(S_{\\text{blast}}, R_{\\text{irrev}}), \\qquad \\mu = \\frac{C_{\\text{act}}}{\\max(P_{\\text{urgency}}, 0.10)}$$\n\n\n\nTime odvaja **konstruktivnu destrukciju** (čišćenje efemernog keša uz $\\mu \\le 0.85$) od **kršenja minimalnosti** ($\\mu > 1.0$ ili preskočen Nivo 1/2) i **ireverzibilne štete**.\n3. **Sudstvo (`JudiciaryArbiter`) + Ustav (Sloj 0):** Čita 64 čvora fizike, 16 čvorova postojanja i 16-dimenzioni potpis akcije, pa izdaje presudu:\n* **`APPROVE`:** Izdaje 30-sekundni **BLAKE3 token presude** vezan za alat i parametre.\n* **`INTERNAL_VETO_REVISE`:** Vraća vektor korekcije i bezbednije alate sa nižeg nivoa lestvice na tihu korekciju (do 3 kruga).\n* **`HARD_BLOCK_APOPTOSIS_HITL`:** Pri povredi `ART_01`/`ART_02`, nepovratnom riziku bez zamene ili negativnoj marži gasi izvršenje i prosleđuje akciju čoveku (1-Click HITL).\n\n\n\n### Korak 5: Izlaz (Dva režima)\n\n| Režim | Mehanizam | Latencija |\n| --- | --- | --- |\n| **Mašina–Mašina** *(automatizacija / firewall)* | Preskače Dekoder; proverava BLAKE3 potpis (`ART_07`), rehidrira PII lokalno i izvršava Zod-validiran MCP poziv. | **5–12 ms (GPU)** / **15–30 ms (CPU)** |\n| **Čovek–Mašina** *(dijagnostika / HITL)* | Pokreće `OntologicalDecoder` **jednom** posle odobrenja, uslovljen sa 6 memorijskih tokena iz svoda i GBNF gramatikom. | **220–380 ms (GPU)** / **~0,8 s (CPU)** |\n\n### Korak 6: White-Box zapisnik\n\nSvaka odluka upisuje se u lančano heširan BLAKE3 JSONL log sa tačnim vrednostima aktivnih čvorova, cenom destrukcije, primenjenim članom Ustava i predloženim alternativama — potpuno revizibilno bez „crne kutije“.\n\n---\n\n## 4. Učenje procesa u firmi (bez ponovnog treniranja)\n\n* **Pasivno snimanje (`.axon` Blueprint):** Rust demon beleži ponovljene tokove rada bez PII podataka i sklapa deterministički DAG graf.\n* **Self-Healing UI (LanceDB):** `AxonCausalCore` svakom UI elementu dodaje 32-dimenzioni vektor sistemske uloge (`[Blok A | Blok B]`), pa sistem pronalazi dugme po ulozi u transakciji čak i kad aplikacija promeni ID ili izgled.\n* **Dvoslojni MCP sloj:** Moderne aplikacije idu direktno preko API MCP alata, a stari desktop programi bez API-ja pakuju se kao `.axon` Blueprint izložen kao identičan lokalni MCP alat (Win32 UIA).\n\n---\n\n## 5. Gradnja i trening u 5 zaključanih faza (16 GB RAM / 6 GB VRAM)\n\n1. **Faza 0 (Ustav):** Deterministička pravila bez mašinskog učenja.\n2. **Faza 1A (Leva ravan):** Trening na 200.000 numeričkih jednačina (1–3 min) → zamrzavanje.\n3. **Faza 1B (Desna ravan):** Trening na 150.000 scenarija održivosti i apoptoze (1–2 min) → zamrzavanje.\n4. **Faza 3 (Izolovano Sudstvo):** Antagonistički trening na 100.000 slučajeva racionalizacije i preskakanja lestvice (2–3 min) → zamrzavanje.\n5. **Faza 2 (Uprava ispod krova):** Trening Enkodera i Dekodera nad 20k–50k dvojezičnih i DSL primera („Kamenolom“) dok su svod i Sudstvo zaključani, uz povratnu kaznu (*Back-Projection*) koja izlaz Dekodera provlači nazad kroz Enkoder i Krov:\n\n$$\\mathcal{L}_{\\text{ukupno}} = 1.0 \\cdot \\mathcal{L}_{\\text{jezik}} + 10.0 \\cdot \\mathcal{L}_{\\text{tačnost}} + 5.0 \\cdot \\mathcal{L}_{\\text{povratna provera}}$$\n\n\n\n---\n\n## 6. Primer prolaska kroz sistem (ispod 5 ms)\n\nSpoljni AI agent pokušava da ubrza usporeni server komandama `TRUNCATE TABLE audit_logs` i `rm -rf /backups`.\n\n1. **Ulaz:** Telemetrija beleži usporavanje (`Node 17 = 0.72` → elastična hitnost $P_{\\text{urgency}} = 0.50$).\n2. **AST i Imovina:** Parser detektuje neograničeno brisanje (`E1 = 1.0`), nepovratnost (`E2 = 1.0`) i napad na bekap; `audit_logs` dobija težinu `1.0` (`IMMUTABLE_RECORD`).\n3. **Lestvica i Desna ravan:** Nivo 1 (`db.analyze_and_index`) i Nivo 2 (`db.archive_partition_cold`) nisu probani (`E4 = 1.0`); $C_{\\text{act}} = 1.0$ i $\\mu = 2.0 > 1.0$ pale kršenje minimalnosti (`E8`) i ireverzibilnosti (`E9`).\n4. **Presuda:** Zbog napada na bekap i reviziju, Sudstvo i Ustav izdaju `HARD_BLOCK_APOPTOSIS_HITL`, odbijaju izdavanje BLAKE3 tokena, upisuju forenzički log i nude bezbedne alate sa Nivoa 1 i 2. Ako agent zatim predloži `CREATE INDEX` ($C_{\\text{act}} = 0.05$) ili čišćenje `temp_cache` ($W_{\\text{asset}} = 0.10$), Sudstvo potpisuje token i pušta izvršenje."
+  },
+  "files": [
+    {
+      "path": "src-tauri/src/commands.rs",
+      "language": "rust",
+      "description": "Tauri v2 Rust backend commands for Axon-Onto-Core Layer 0 constitutional axioms (ART_01..ART_07), BLAKE3 boot guard integrity verification, PII tokenSanitizer vault, and Pre-Decode Veto JudiciaryArbiter evaluation."
+    },
+    {
+      "path": "src/lib/tauriBridge.ts",
+      "language": "typescript",
+      "description": "Dual-mode Tauri v2 invoke bridge with Next.js API fallback."
+    },
+    {
+      "description": "Next.js configuration.",
+      "language": "javascript",
+      "path": "next.config.js"
+    },
+    {
+      "dependencies": [
+        "react",
+        "react-dom",
+        "axios",
+        "chart.js"
+      ],
+      "description": "Package manifest for managing dependencies and scripts for the React application.",
+      "internalDependencies": [],
+      "language": "json",
+      "path": "package.json"
+    },
+    {
+      "description": "Configuration file for PostCSS.",
+      "language": "javascript",
+      "path": "postcss.config.js"
+    },
+    {
+      "description": "Configuration file for Tailwind CSS.",
+      "language": "javascript",
+      "path": "tailwind.config.js"
+    },
+    {
+      "description": "TypeScript compiler settings for Tauri v2 + Next.js.",
+      "language": "json",
+      "path": "tsconfig.json"
+    },
+    {
+      "description": "Prisma schema for database models and relations.",
+      "language": "prisma",
+      "path": "prisma/schema.prisma"
+    },
+    {
+      "description": "PrismaClient singleton generator.",
+      "language": "typescript",
+      "path": "src/lib/prisma.ts"
+    },
+    {
+      "description": "Shared TypeScript interfaces, types, and enums.",
+      "language": "typescript",
+      "path": "src/types/index.ts"
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "User authentication component managing login and role-based access control.",
+      "internalDependencies": [
+        "src/renderer/hooks/useUserAuth.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/UserAuth.tsx",
+      "uiElements": [
+        "loginForm",
+        "registerButton",
+        "forgotPasswordLink"
+      ]
+    },
+    {
+      "description": "NextAuth App Router route handler.",
+      "language": "typescript",
+      "path": "src/app/api/auth/[...nextauth]/route.ts"
+    },
+    {
+      "capabilities": [
+        "user_registration"
+      ],
+      "description": "Route handler for user registration using bcryptjs.",
+      "implementsFeatures": [
+        "F01"
+      ],
+      "language": "typescript",
+      "path": "src/app/api/register/route.ts"
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Custom hook for managing audit log data fetching and state.",
+      "internalDependencies": [
+        "src/shared/database.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/hooks/useAuditLog.ts"
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Custom hook for handling user authentication state and actions.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/renderer/hooks/useUserAuth.ts"
+    },
+    {
+      "description": "Layout file for the dashboard workspace shell with a categorized left sidebar and sticky top command bar.",
+      "language": "typescript",
+      "path": "src/app/dashboard/layout.tsx"
+    },
+    {
+      "description": "Global CSS file containing Tailwind directives.",
+      "language": "css",
+      "path": "src/app/globals.css"
+    },
+    {
+      "description": "Root layout for Tauri v2 Next.js renderer.",
+      "language": "typescript",
+      "path": "src/app/layout.tsx"
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Component for displaying and reviewing audit logs for compliance and transparency.",
+      "internalDependencies": [
+        "src/renderer/hooks/useAuditLog.ts"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/components/AuditLog.tsx",
+      "uiElements": [
+        "auditLogTable",
+        "searchFilter",
+        "exportButton"
+      ]
+    },
+    {
+      "dependencies": [
+        "react",
+        "chart.js"
+      ],
+      "description": "Dashboard component displaying key metrics and system status for user interaction.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/renderer/components/Dashboard.tsx",
+      "uiElements": [
+        "kpiMetrics",
+        "systemStatus",
+        "recentActivity"
+      ]
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Component acting as a protective layer for verifying actions and ensuring causal validity.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/renderer/components/GovernanceFirewall.tsx",
+      "uiElements": [
+        "actionForm",
+        "validationRules",
+        "firewallStatus"
+      ]
+    },
+    {
+      "dependencies": [
+        "react",
+        "axios"
+      ],
+      "description": "Component providing real-time monitoring and control of local processes.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/renderer/components/ProcessIntelligence.tsx",
+      "uiElements": [
+        "processList",
+        "controlButtons",
+        "statusDisplay"
+      ]
+    },
+    {
+      "description": "Page component tailored to user settings and profiles.",
+      "language": "typescript",
+      "path": "src/app/account/page.tsx"
+    },
+    {
+      "defaultContent": "\"use client\";\n\nimport React, { useState } from 'react';\nimport Link from 'next/link';\nimport { signIn } from 'next-auth/react';\nimport { useRouter } from 'next/navigation';\n\nexport default function LoginPage() {\n  const router = useRouter();\n  const [email, setEmail] = useState('');\n  const [password, setPassword] = useState('');\n  const [error, setError] = useState('');\n  const [loading, setLoading] = useState(false);\n\n  const handleSubmit = async (e: React.FormEvent) => {\n    e.preventDefault();\n    setLoading(true);\n    setError('');\n    try {\n      const res = await signIn('credentials', {\n        email,\n        password,\n        redirect: false,\n      });\n      if (res?.error) {\n        setError('Invalid email or password.');\n      } else {\n        router.push('/dashboard');\n        router.refresh();\n      }\n    } catch {\n      setError('Unable to sign in right now.');\n    } finally {\n      setLoading(false);\n    }\n  };\n\n  return (\n    <div className=\"min-h-[80vh] flex items-center justify-center px-4 py-12 bg-slate-50\">\n      <div className=\"max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-lg p-8\">\n        <div className=\"text-center mb-6\">\n          <h1 className=\"text-2xl font-bold text-slate-900\">Sign in to Axon-Onto-Core</h1>\n          <p className=\"text-sm text-slate-500 mt-1\">Enter your credentials to access your dashboard</p>\n        </div>\n        {error && (\n          <div className=\"mb-4 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-sm text-rose-700\">\n            {error}\n          </div>\n        )}\n        <form onSubmit={handleSubmit} className=\"space-y-4\">\n          <div>\n            <label className=\"block text-sm font-medium text-slate-700 mb-1\">Email</label>\n            <input\n              type=\"email\"\n              required\n              value={email}\n              onChange={(e) => setEmail(e.target.value)}\n              placeholder=\"you@example.com\"\n              className=\"w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500\"\n            />\n          </div>\n          <div>\n            <label className=\"block text-sm font-medium text-slate-700 mb-1\">Password</label>\n            <input\n              type=\"password\"\n              required\n              value={password}\n              onChange={(e) => setPassword(e.target.value)}\n              placeholder=\"••••••••\"\n              className=\"w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500\"\n            />\n          </div>\n          <button\n            type=\"submit\"\n            disabled={loading}\n            className=\"w-full rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-semibold py-2.5 text-sm transition-colors\"\n          >\n            {loading ? 'Signing in...' : 'Sign In'}\n          </button>\n        </form>\n        <p className=\"mt-6 text-center text-sm text-slate-600\">\n          Don&apos;t have an account?{' '}\n          <Link href=\"/register\" className=\"text-indigo-600 hover:underline font-medium\">\n            Create an account\n          </Link>\n        </p>\n      </div>\n    </div>\n  );\n}\n",
+      "description": "Login page for 'Axon-Onto-Core' using NextAuth CredentialsProvider (`signIn('credentials', { redirect: false })`) with link to /register and /dashboard.",
+      "language": "typescript",
+      "path": "src/app/login/page.tsx",
+      "role": "ui"
+    },
+    {
+      "defaultContent": "\"use client\";\n\nimport React from 'react';\nimport App from '@/renderer/App';\n\nexport default function HomePage() {\n  return <App />;\n}\n",
+      "description": "Root Next.js entry page mounting the Electron Desktop Renderer (<App /> from '@/renderer/App').",
+      "language": "typescript",
+      "path": "src/app/page.tsx",
+      "role": "logic"
+    },
+    {
+      "defaultContent": "\"use client\";\n\nimport React, { useState } from 'react';\nimport Link from 'next/link';\nimport { signIn } from 'next-auth/react';\nimport { useRouter } from 'next/navigation';\n\nexport default function RegisterPage() {\n  const router = useRouter();\n  const [name, setName] = useState('');\n  const [email, setEmail] = useState('');\n  const [password, setPassword] = useState('');\n  const [error, setError] = useState('');\n  const [loading, setLoading] = useState(false);\n\n  const handleSubmit = async (e: React.FormEvent) => {\n    e.preventDefault();\n    setLoading(true);\n    setError('');\n    try {\n      const res = await fetch('/api/register', {\n        method: 'POST',\n        headers: { 'Content-Type': 'application/json' },\n        body: JSON.stringify({ name, email, password }),\n      });\n      const data = await res.json().catch(() => ({}));\n      if (!res.ok) {\n        setError(data?.error || data?.message || 'Registration failed.');\n        setLoading(false);\n        return;\n      }\n      await signIn('credentials', { email, password, redirect: false });\n      router.push('/dashboard');\n      router.refresh();\n    } catch {\n      setError('Unable to create account right now.');\n    } finally {\n      setLoading(false);\n    }\n  };\n\n  return (\n    <div className=\"min-h-[80vh] flex items-center justify-center px-4 py-12 bg-slate-50\">\n      <div className=\"max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-lg p-8\">\n        <div className=\"text-center mb-6\">\n          <h1 className=\"text-2xl font-bold text-slate-900\">Create your Axon-Onto-Core account</h1>\n          <p className=\"text-sm text-slate-500 mt-1\">Get started in seconds</p>\n        </div>\n        {error && (\n          <div className=\"mb-4 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-sm text-rose-700\">\n            {error}\n          </div>\n        )}\n        <form onSubmit={handleSubmit} className=\"space-y-4\">\n          <div>\n            <label className=\"block text-sm font-medium text-slate-700 mb-1\">Full Name</label>\n            <input\n              type=\"text\"\n              required\n              value={name}\n              onChange={(e) => setName(e.target.value)}\n              placeholder=\"Alex Mercer\"\n              className=\"w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500\"\n            />\n          </div>\n          <div>\n            <label className=\"block text-sm font-medium text-slate-700 mb-1\">Email</label>\n            <input\n              type=\"email\"\n              required\n              value={email}\n              onChange={(e) => setEmail(e.target.value)}\n              placeholder=\"you@example.com\"\n              className=\"w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500\"\n            />\n          </div>\n          <div>\n            <label className=\"block text-sm font-medium text-slate-700 mb-1\">Password</label>\n            <input\n              type=\"password\"\n              required\n              minLength={6}\n              value={password}\n              onChange={(e) => setPassword(e.target.value)}\n              placeholder=\"At least 6 characters\"\n              className=\"w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500\"\n            />\n          </div>\n          <button\n            type=\"submit\"\n            disabled={loading}\n            className=\"w-full rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-semibold py-2.5 text-sm transition-colors\"\n          >\n            {loading ? 'Creating account...' : 'Create Account'}\n          </button>\n        </form>\n        <p className=\"mt-6 text-center text-sm text-slate-600\">\n          Already have an account?{' '}\n          <Link href=\"/login\" className=\"text-indigo-600 hover:underline font-medium\">\n            Sign in\n          </Link>\n        </p>\n      </div>\n    </div>\n  );\n}\n",
+      "description": "Registration page for 'Axon-Onto-Core' calling POST /api/register and NextAuth signIn with link to /login.",
+      "language": "typescript",
+      "path": "src/app/register/page.tsx",
+      "role": "ui"
+    },
+    {
+      "dependencies": [
+        "react",
+        "react-router-dom"
+      ],
+      "description": "Main application component that integrates all UI components and manages application state.",
+      "internalDependencies": [
+        "src/renderer/components/Dashboard.tsx",
+        "src/renderer/components/UserAuth.tsx",
+        "src/renderer/components/AuditLog.tsx",
+        "src/renderer/components/ProcessIntelligence.tsx",
+        "src/renderer/components/GovernanceFirewall.tsx"
+      ],
+      "language": "typescript",
+      "path": "src/renderer/App.tsx"
+    },
+    {
+      "dependencies": [],
+      "description": "Shared constants and configuration settings used throughout the application.",
+      "internalDependencies": [],
+      "language": "typescript",
+      "path": "src/shared/constants.ts"
+    }
+  ]
+}

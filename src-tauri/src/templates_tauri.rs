@@ -267,8 +267,10 @@ pub fn ensure_tauri_v2_scaffold(proj_dir: &Path, project_name: &str) {
     let tauri_dir = proj_dir.join("src-tauri");
     let src_dir = tauri_dir.join("src");
     let caps_dir = tauri_dir.join("capabilities");
+    let icons_dir = tauri_dir.join("icons");
     let _ = std::fs::create_dir_all(&src_dir);
     let _ = std::fs::create_dir_all(&caps_dir);
+    let _ = std::fs::create_dir_all(&icons_dir);
     let _ = std::fs::create_dir_all(proj_dir.join("src/lib"));
 
     let write_if_missing_or_placeholder = |path: &Path, content: String, force_if_v1: bool| {
@@ -277,7 +279,8 @@ pub fn ensure_tauri_v2_scaffold(proj_dir: &Path, project_name: &str) {
         } else if let Ok(existing) = std::fs::read_to_string(path) {
             existing.trim().is_empty()
                 || (force_if_v1
-                    && (existing.contains("version = \"1.")
+                    && (existing.contains("\"1.")
+                        || existing.contains("'1.")
                         || existing.contains("features = [\"api-all\"]")
                         || existing.contains("wasm-bindgen-cli")))
         } else {
@@ -296,6 +299,38 @@ pub fn ensure_tauri_v2_scaffold(proj_dir: &Path, project_name: &str) {
     write_if_missing_or_placeholder(&src_dir.join("lib.rs"), render_tauri_lib_rs(), false);
     write_if_missing_or_placeholder(&src_dir.join("commands.rs"), render_tauri_default_commands_rs(project_name), false);
     write_if_missing_or_placeholder(&proj_dir.join("src/lib/tauriBridge.ts"), render_tauri_bridge_ts(), false);
+
+    // Ensure valid Windows/desktop icons under src-tauri/icons/ so `tauri_build::build()` succeeds cleanly.
+    let icon_ico_path = icons_dir.join("icon.ico");
+    let icon_32_path = icons_dir.join("32x32.png");
+    let icon_128_path = icons_dir.join("128x128.png");
+    let needs_ico = !icon_ico_path.is_file() || std::fs::metadata(&icon_ico_path).map(|m| m.len() == 0).unwrap_or(true);
+    if needs_ico {
+        let public_ico = proj_dir.join("public").join("favicon.ico");
+        if public_ico.is_file() && std::fs::metadata(&public_ico).map(|m| m.len() > 22).unwrap_or(false) {
+            let _ = std::fs::copy(&public_ico, &icon_ico_path);
+        }
+    }
+    let still_needs_ico = !icon_ico_path.is_file() || std::fs::metadata(&icon_ico_path).map(|m| m.len() == 0).unwrap_or(true);
+    let needs_32 = !icon_32_path.is_file() || std::fs::metadata(&icon_32_path).map(|m| m.len() == 0).unwrap_or(true);
+    let needs_128 = !icon_128_path.is_file() || std::fs::metadata(&icon_128_path).map(|m| m.len() == 0).unwrap_or(true);
+    if still_needs_ico || needs_32 || needs_128 {
+        let fallback_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#4f46e5"/><path d="M20 44L32 18L44 44M25 35H39" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>"##;
+        if let Ok(png32) = crate::brand_logo::rasterize_svg_to_png(fallback_svg, 32, 32) {
+            if needs_32 {
+                let _ = std::fs::write(&icon_32_path, &png32);
+            }
+            if still_needs_ico {
+                let ico_bytes = crate::brand_logo::build_multi_size_ico(&[(32u8, png32)]);
+                let _ = std::fs::write(&icon_ico_path, ico_bytes);
+            }
+        }
+        if needs_128 {
+            if let Ok(png128) = crate::brand_logo::rasterize_svg_to_png(fallback_svg, 128, 128) {
+                let _ = std::fs::write(&icon_128_path, png128);
+            }
+        }
+    }
 }
 
 /// Sanitizes generated Rust Tauri v2 source files (cleans Tauri v1 leaks, ensures `use tauri::Emitter;`
@@ -309,6 +344,26 @@ pub fn sanitize_rust_tauri_file(rel_path: &str, content: &str) -> String {
     out = out
         .replace("window.electronAPI", "// removed window.electronAPI reference")
         .replace("tauri::api::", "tauri::");
+
+    // Normalize bare `#[command]` attribute to `#[tauri::command]` and drop unused `use tauri::command;`
+    if out.contains("#[command]") {
+        if let Ok(re_bare_cmd) = regex::Regex::new(r"(?m)^(\s*)#\[command\]") {
+            out = re_bare_cmd.replace_all(&out, "${1}#[tauri::command]").into_owned();
+        }
+    }
+    if !out.contains("#[command]") && out.contains("use tauri::command") {
+        if let Ok(re_unused_use) = regex::Regex::new(r"(?m)^\s*use\s+tauri::command;\s*\r?\n?") {
+            out = re_unused_use.replace_all(&out, "").into_owned();
+        }
+    }
+
+    // In commands.rs, promote top-level private `struct` / `enum` to `pub struct` / `pub enum`
+    // so public #[tauri::command] IPC signatures never fail with E0446.
+    if norm.ends_with("/commands.rs") {
+        if let Ok(re_priv_type) = regex::Regex::new(r"(?m)^([ \t]*)(struct|enum)\s+([A-Z][a-zA-Z0-9_]*)") {
+            out = re_priv_type.replace_all(&out, "${1}pub ${2} ${3}").into_owned();
+        }
+    }
 
     // Strip invalid Tauri v1 `Emitter::get(&tauri::api::app::global_state())` hallucinations
     if out.contains("Emitter::get(") {
@@ -328,7 +383,137 @@ pub fn sanitize_rust_tauri_file(rel_path: &str, content: &str) -> String {
         }
     }
 
+    // Promote synchronous `fn` / `pub fn` to `pub async fn` when its balanced body uses `.await`,
+    // strip premature `?` before `.map_err(...)`, and repair bare `spawn_blocking(...).await`.
+    if out.contains(".await") {
+        if let Ok(re_early_q) = regex::Regex::new(r"\.await\?(\s*)\.map_err\(") {
+            out = re_early_q.replace_all(&out, ".await${1}.map_err(").into_owned();
+        }
+
+        if let Ok(re_fn_head) = regex::Regex::new(r"(?m)^(\s*)(pub\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)") {
+            let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+            for cap in re_fn_head.captures_iter(&out) {
+                let m = cap.get(0).unwrap();
+                let sig_start = m.start();
+                let mut idx = m.end();
+                let bytes = out.as_bytes();
+                let mut open_brace = None;
+                while idx < bytes.len() {
+                    if bytes[idx] == b'{' {
+                        open_brace = Some(idx);
+                        break;
+                    }
+                    idx += 1;
+                }
+                let Some(brace_idx) = open_brace else { continue };
+                let mut depth = 0i32;
+                let mut end_idx = brace_idx;
+                while end_idx < bytes.len() {
+                    match bytes[end_idx] {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    end_idx += 1;
+                }
+                let body_end = (end_idx + 1).min(out.len());
+                let body = &out[brace_idx..body_end];
+                if body.contains(".await") {
+                    let indent = &cap[1];
+                    let fn_name = &cap[3];
+                    replacements.push((sig_start, m.end(), format!("{}pub async fn {}", indent, fn_name)));
+                }
+            }
+            for (s, e, rep) in replacements.into_iter().rev() {
+                out.replace_range(s..e, &rep);
+            }
+        }
+
+        if out.contains("spawn_blocking") && !out.contains(".await.map_err(") && !out.contains(".await\n    .map_err(") {
+            if let Ok(re_sb_await) = regex::Regex::new(r"(\)\s*\.await)\s*(\r?\n\s*\})") {
+                if out.contains("-> Result<") {
+                    out = re_sb_await
+                        .replace_all(&out, "${1}.map_err(|e| e.to_string()).and_then(|r| r)${2}")
+                        .into_owned();
+                }
+            }
+        }
+    }
+
     out
+}
+
+/// Sanitizes generated TypeScript/JavaScript files in Tauri v2 projects:
+/// upgrades legacy Tauri v1 imports (`@tauri-apps/api/tauri` -> `@tauri-apps/api/core`,
+/// `@tauri-apps/api/shell` -> `@tauri-apps/plugin-opener`) and strips server-only
+/// `PrismaClient` imports if a model hallucinates them into `src/lib/tauriBridge.ts`.
+pub fn sanitize_ts_tauri_file(rel_path: &str, content: &str) -> String {
+    let norm = rel_path.replace('\\', "/").to_ascii_lowercase();
+    if !(norm.ends_with(".ts") || norm.ends_with(".tsx") || norm.ends_with(".js") || norm.ends_with(".jsx")) {
+        return content.to_string();
+    }
+    if (norm.ends_with("/tauribridge.ts")
+        || norm == "src/lib/tauribridge.ts"
+        || norm.ends_with("/tauri-bridge.ts")
+        || norm == "lib/tauribridge.ts")
+        && (content.contains("@prisma/client") || content.contains("PrismaClient"))
+    {
+        return render_tauri_bridge_ts();
+    }
+    let mut out = content.to_string();
+    out = out
+        .replace("'@tauri-apps/api/tauri'", "'@tauri-apps/api/core'")
+        .replace("\"@tauri-apps/api/tauri\"", "\"@tauri-apps/api/core\"")
+        .replace("'@tauri-apps/api/shell'", "'@tauri-apps/plugin-opener'")
+        .replace("\"@tauri-apps/api/shell\"", "\"@tauri-apps/plugin-opener\"");
+    out
+}
+
+/// Walks `src/` in a Tauri v2 project and normalizes any legacy Tauri v1 JS/TS imports.
+pub fn reconcile_tauri_ts_imports_in_project(proj_dir: &Path) -> usize {
+    if !is_tauri_project_dir(proj_dir) {
+        return 0;
+    }
+    let src_dir = proj_dir.join("src");
+    if !src_dir.is_dir() {
+        return 0;
+    }
+    let mut fixed = 0usize;
+    let mut stack = vec![src_dir];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !matches!(name, "node_modules" | ".next" | "target") {
+                    stack.push(p);
+                }
+                continue;
+            }
+            let rel = p
+                .strip_prefix(proj_dir)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            if rel.is_empty() {
+                continue;
+            }
+            if let Ok(content) = std::fs::read_to_string(&p) {
+                let updated = sanitize_ts_tauri_file(&rel, &content);
+                if updated != content && std::fs::write(&p, updated).is_ok() {
+                    fixed += 1;
+                }
+            }
+        }
+    }
+    fixed
 }
 
 /// Scans `src-tauri/src/commands.rs` for all `#[tauri::command]` functions, ensures they are `pub fn`,
@@ -337,22 +522,23 @@ pub fn reconcile_tauri_commands_in_project(proj_dir: &Path) -> usize {
     if !is_tauri_project_dir(proj_dir) {
         return 0;
     }
+    let mut changes = reconcile_tauri_ts_imports_in_project(proj_dir);
     let cmd_path = proj_dir.join("src-tauri/src/commands.rs");
     let lib_path = proj_dir.join("src-tauri/src/lib.rs");
     if !cmd_path.is_file() || !lib_path.is_file() {
-        return 0;
+        return changes;
     }
     let Ok(cmd_src) = std::fs::read_to_string(&cmd_path) else {
-        return 0;
+        return changes;
     };
     let Ok(lib_src) = std::fs::read_to_string(&lib_path) else {
-        return 0;
+        return changes;
     };
 
-    // Promote bare `fn foo` right after `#[tauri::command]` to `pub fn foo` so `commands::foo` is visible from `lib.rs`
-    let mut updated_cmd = cmd_src.clone();
+    // Normalize attributes / async signatures first, then promote private #[tauri::command] fns
+    let mut updated_cmd = sanitize_rust_tauri_file("src-tauri/src/commands.rs", &cmd_src);
     if let Ok(re_priv_cmd) = regex::Regex::new(
-        r"(?m)(#\[tauri::command\]\s*(?:#\[[^\]]+\]\s*)*)\b(async\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+        r"(?m)(#\[(?:tauri::)?command\]\s*(?:#\[[^\]]+\]\s*)*)\b(async\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)",
     ) {
         updated_cmd = re_priv_cmd
             .replace_all(&updated_cmd, |caps: &regex::Captures| {
@@ -366,7 +552,7 @@ pub fn reconcile_tauri_commands_in_project(proj_dir: &Path) -> usize {
 
     let mut command_names: Vec<String> = Vec::new();
     if let Ok(re_pub_cmd) = regex::Regex::new(
-        r"(?s)#\[tauri::command\][^{};]*?\bpub\s+(?:async\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:<|\()",
+        r"(?s)#\[(?:tauri::)?command\][^{};]*?\bpub\s+(?:async\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:<|\()",
     ) {
         for cap in re_pub_cmd.captures_iter(&updated_cmd) {
             let name = cap[1].to_string();
@@ -376,7 +562,6 @@ pub fn reconcile_tauri_commands_in_project(proj_dir: &Path) -> usize {
         }
     }
 
-    let mut changes = 0usize;
     if updated_cmd != cmd_src && std::fs::write(&cmd_path, &updated_cmd).is_ok() {
         changes += 1;
     }
@@ -422,20 +607,41 @@ mod tests {
 
         assert!(dir.join("src-tauri/capabilities/default.json").is_file());
         assert!(dir.join("src/lib/tauriBridge.ts").is_file());
+        let ico_bytes = std::fs::read(dir.join("src-tauri/icons/icon.ico")).unwrap();
+        assert!(ico_bytes.len() > 22 && ico_bytes[0..4] == [0, 0, 1, 0], "Valid ICO header required for Windows tauri-build");
+        assert!(dir.join("src-tauri/icons/32x32.png").is_file());
+        assert!(dir.join("src-tauri/icons/128x128.png").is_file());
 
-        // Write custom private + async commands into commands.rs and verify lib.rs sync
+        // Write custom private + bare #[command] + spawn_blocking .await commands into commands.rs and verify sanitization + lib.rs sync
         std::fs::write(
             dir.join("src-tauri/src/commands.rs"),
             r#"use serde::Serialize;
+use tauri::command;
 
 #[derive(Serialize)]
-pub struct AuditMetric {
+struct AuditMetric {
     pub total: usize,
 }
 
-#[tauri::command]
+#[derive(Serialize)]
+struct PII {
+    pub token: String,
+}
+
+#[command]
 fn get_app_info() -> Result<String, String> {
-    Ok("ok".to_string())
+    tokio::task::spawn_blocking(|| {
+        Ok("ok".to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sanitize_pii_token(token: String) -> Result<PII, String> {
+    let clean = tokio::task::spawn_blocking(move || token)
+        .await?
+        .map_err(|e| e.to_string())?;
+    Ok(PII { token: clean })
 }
 
 #[tauri::command]
@@ -451,7 +657,13 @@ pub async fn scan_compliance_rules(domain: String) -> Result<AuditMetric, String
         assert!(changed >= 1, "Commands and lib handler must reconcile");
 
         let cmd_out = std::fs::read_to_string(dir.join("src-tauri/src/commands.rs")).unwrap();
-        assert!(cmd_out.contains("pub fn get_app_info("), "Private command must become pub:\n{}", cmd_out);
+        assert!(cmd_out.contains("#[tauri::command]"), "Bare #[command] must become #[tauri::command]:\n{}", cmd_out);
+        assert!(!cmd_out.contains("use tauri::command;"), "Unused `use tauri::command;` must be stripped:\n{}", cmd_out);
+        assert!(cmd_out.contains("pub struct PII"), "Private struct PII must become pub struct PII:\n{}", cmd_out);
+        assert!(cmd_out.contains("pub struct AuditMetric"), "Private struct AuditMetric must become pub:\n{}", cmd_out);
+        assert!(!cmd_out.contains(".await?\n") && !cmd_out.contains(".await?\r\n"), "Premature `?` before `.map_err` must be stripped:\n{}", cmd_out);
+        assert!(cmd_out.contains("pub async fn get_app_info("), "Sync fn using .await must become pub async fn:\n{}", cmd_out);
+        assert!(cmd_out.contains(".map_err(|e| e.to_string()).and_then(|r| r)"), "spawn_blocking .await must unwrap JoinError cleanly:\n{}", cmd_out);
 
         let lib_out = std::fs::read_to_string(dir.join("src-tauri/src/lib.rs")).unwrap();
         assert!(
@@ -465,6 +677,31 @@ pub async fn scan_compliance_rules(domain: String) -> Result<AuditMetric, String
             "pub fn notify(w: &tauri::Window) { let _ = w.emit(\"ping\", \"ok\"); }\n",
         );
         assert!(sanitized.starts_with("use tauri::Emitter;"));
+
+        // Verify repair_cargo_toml_dependencies upgrades legacy Tauri 1.x to v2 (never downgrading v2 -> 1.6)
+        std::fs::write(
+            dir.join("src-tauri/Cargo.toml"),
+            "[package]\nname = \"test\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[build-dependencies]\ntauri-build = \"1.6\"\n\n[dependencies]\ntauri = { version = \"1.6\", features = [\"api-all\"] }\n",
+        )
+        .unwrap();
+        crate::repair_cargo_toml_dependencies(&dir);
+        let upgraded = std::fs::read_to_string(dir.join("src-tauri/Cargo.toml")).unwrap();
+        assert!(upgraded.contains("tauri = { version = \"2\", features = [] }"), "Cargo.toml must upgrade tauri 1.6 -> 2:\n{}", upgraded);
+        assert!(upgraded.contains("tauri-build = { version = \"2\", features = [] }"), "Cargo.toml must upgrade tauri-build 1.6 -> 2:\n{}", upgraded);
+
+        // Verify TS Tauri v1 import upgrade and Prisma-polluted tauriBridge.ts recovery
+        let fixed_ts = sanitize_ts_tauri_file("src/hooks/useNative.ts", "import { invoke } from '@tauri-apps/api/tauri';");
+        assert!(fixed_ts.contains("@tauri-apps/api/core") && !fixed_ts.contains("@tauri-apps/api/tauri"));
+
+        std::fs::write(
+            dir.join("src/lib/tauriBridge.ts"),
+            "import { invoke } from '@tauri-apps/api/tauri';\nimport { PrismaClient } from '@prisma/client';\nconst prisma = new PrismaClient();\n",
+        )
+        .unwrap();
+        let ts_fixed_count = reconcile_tauri_ts_imports_in_project(&dir);
+        assert_eq!(ts_fixed_count, 1);
+        let clean_bridge = std::fs::read_to_string(dir.join("src/lib/tauriBridge.ts")).unwrap();
+        assert!(clean_bridge.contains("@tauri-apps/api/core") && !clean_bridge.contains("PrismaClient"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

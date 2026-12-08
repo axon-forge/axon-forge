@@ -13416,6 +13416,7 @@ export default function Home() {
             }
         }
         processed = sanitize_nextjs_and_zod_hallucinations(&processed, &normalized_path);
+        processed = crate::templates_tauri::sanitize_ts_tauri_file(&normalized_path, &processed);
         if crate::ast_engine::is_model_or_type_rel_path(&normalized_path) {
             if let Some(reconciled) = crate::ast_engine::reconcile_model_and_type_contracts_in_source(&processed, true) {
                 processed = reconciled;
