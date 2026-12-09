@@ -471,7 +471,7 @@ function Layout() {
         ...activeTask,
         phase: 'paused',
         status: 'paused',
-        message: 'Generisanje je pauzirano.'
+        message: t('floating.msgPaused')
       });
       await loadProjects();
     } catch (e) {
@@ -494,8 +494,8 @@ function Layout() {
         offlineWaiting: false,
         pausedReason: null,
         message: activeTask.offlineWaiting
-          ? 'Nastavljam instalaciju zavisnosti sa sačuvanog checkpoint-a...'
-          : 'Nastavak generisanja sa sačuvanog checkpoint-a...'
+          ? t('floating.msgResumingCheckpointDeps')
+          : t('floating.msgResumingCheckpointGen')
       });
       if (activeTask.projectId) {
         await window.electronAPI.task.resumeGeneration(activeTask.projectId);
@@ -509,7 +509,7 @@ function Layout() {
         ...prevTaskState,
         phase: 'stopped',
         status: 'stopped',
-        message: `Greška pri nastavku: ${e?.message || e}`
+        message: t('floating.msgResumeError', { error: e?.message || e })
       });
     } finally {
       setIsTaskActionLoading(false);
@@ -526,7 +526,7 @@ function Layout() {
         ...activeTask,
         phase: 'stopped',
         status: 'stopped',
-        message: 'Generisanje je zaustavljeno. Svi fajlovi su sačuvani.'
+        message: t('floating.msgStoppedSaved')
       });
       await loadProjects();
     } catch (e) {
@@ -599,12 +599,12 @@ function Layout() {
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h3 className="font-semibold text-sm text-white truncate">
-                    {hasCompletionWarnings ? 'Završeno sa upozorenjima' :
+                    {hasCompletionWarnings ? t('floating.completedWithWarnings') :
                      isComplete ? t('taskOverlay.complete') :
                      isError ? t('taskOverlay.failed') :
-                     isOfflineWaiting ? 'Čekam internet konekciju' :
-                     isPaused ? 'Generisanje pauzirano' :
-                     isStopped ? 'Generisanje prekinuto' :
+                     isOfflineWaiting ? t('floating.offlineWaitingTitle') :
+                     isPaused ? t('floating.pausedTitle') :
+                     isStopped ? t('floating.interruptedTitle') :
                      t('taskOverlay.forging')}
                   </h3>
                   {activeTask.totalFiles > 0 && (
@@ -646,7 +646,7 @@ function Layout() {
                   setIsDropdownOpen(!isDropdownOpen);
                 }}
                 className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
-                title={isDropdownOpen ? 'Skupi prikaz' : 'Prikaži detalje i kod uživo'}
+                title={isDropdownOpen ? t('floating.collapseDetails') : t('floating.expandDetails')}
               >
                 {isDropdownOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
               </button>
@@ -675,7 +675,7 @@ function Layout() {
                   <div className="flex items-center gap-1.5 min-w-0">
                     <FileCode className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                     <span className="text-xs font-mono font-semibold text-indigo-200 truncate">
-                      {activeTask.currentFile || 'Priprema pipeline-a...'}
+                      {activeTask.currentFile || t('floating.preparingPipeline')}
                     </span>
                   </div>
                   {activeTask.tokenCount > 0 && (
@@ -709,7 +709,7 @@ function Layout() {
                         }`}
                       />
                       <span className="text-[10px] font-mono uppercase tracking-wider font-semibold text-slate-300 truncate">
-                        {isRunning && !isPaused ? 'Uživo pisanje koda' : 'Poslednji generisani kod'}
+                        {isRunning && !isPaused ? t('floating.liveWriting') : t('floating.lastGeneratedCode')}
                       </span>
                     </div>
                     {activeTask.currentFile && (
@@ -742,7 +742,7 @@ function Layout() {
                   >
                     <span className="flex items-center gap-1.5">
                       <Terminal className="w-3 h-3 text-indigo-400" />
-                      Istorija koraka ({activeTask.logs.length})
+                      {t('floating.stepHistory', { count: activeTask.logs.length })}
                     </span>
                     {showLogs ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
                   </button>
@@ -809,7 +809,7 @@ function Layout() {
                         className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-lg shadow-indigo-600/20 transition-all"
                       >
                         <Play className="w-3.5 h-3.5" />
-                        Nastavi tamo gde je stao
+                        {t('floating.resumeWhereStopped')}
                       </button>
                       <button
                         type="button"
@@ -817,7 +817,7 @@ function Layout() {
                         disabled={isTaskActionLoading}
                         className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition-colors"
                       >
-                        Odbaci
+                        {t('common.dismiss')}
                       </button>
                     </>
                   )}
@@ -828,7 +828,7 @@ function Layout() {
                 <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 p-2.5 space-y-1 max-h-28 overflow-y-auto">
                   <p className="text-[11px] font-semibold text-amber-300 flex items-center gap-1.5">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    Preostala upozorenja ({activeWarnings.length})
+                    {t('floating.remainingWarnings', { count: activeWarnings.length })}
                   </p>
                   <ul className="space-y-0.5 text-[10.5px] text-amber-200/90 list-disc pl-4">
                     {activeWarnings.slice(0, 4).map((w, idx) => (

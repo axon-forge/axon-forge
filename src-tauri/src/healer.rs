@@ -481,7 +481,7 @@ pub async fn heal_prisma_schema_loop_opt(
     // (1) Deterministic pre-pass: fix known schema mistakes without the LLM
     if sanitize_prisma_schema_on_disk(&schema_path) {
         emit_win(serde_json::json!({
-            "text": "> [Prisma Validator] Deterministički popravljač je ispravio poznate greške u schema.prisma (pre AI-ja).\n",
+            "text": "> [Prisma Validator] Deterministic healer fixed known mistakes in schema.prisma (before AI).\n",
             "type": "info"
         }));
     }
@@ -523,7 +523,7 @@ pub async fn heal_prisma_schema_loop_opt(
     for _iter in 0..MAX_TOTAL_ITERATIONS {
         let display_check = (ai_attempts_used + 1).min(total_checks);
         emit_win(serde_json::json!({
-            "text": format!("> [Prisma Validator] Provera i generisanje Prisma klijenta (provera {}/{})...\n", display_check, total_checks),
+            "text": format!("> [Prisma Validator] Checking and generating Prisma client (check {}/{})...\n", display_check, total_checks),
             "type": "info"
         }));
 
@@ -615,7 +615,7 @@ pub async fn heal_prisma_schema_loop_opt(
                 );
             }
             emit_win(serde_json::json!({
-                "text": "> [Prisma Validator] Prisma Client uspešno generisan!\n",
+                "text": "> [Prisma Validator] Prisma Client generated successfully!\n",
                 "type": "info"
             }));
             return Ok(());
@@ -629,21 +629,21 @@ pub async fn heal_prisma_schema_loop_opt(
         ));
 
         emit_win(serde_json::json!({
-            "text": format!("> [Prisma Validator] Greška pri generisanju:\n{}\n", error_log),
+            "text": format!("> [Prisma Validator] Generation error:\n{}\n", error_log),
             "type": "error"
         }));
 
         if error_log.contains("is not recognized as an internal or external command")
             || error_log.contains("command not found")
         {
-            return Err("Node.js (npx) nije pronađen u sistemu. Proverite internet konekciju za automatsko preuzimanje Node.js-a.".to_string());
+            return Err("Node.js (npx) was not found on the system. Check your internet connection for automatic Node.js download.".to_string());
         }
 
         if error_log.contains("CLI.UNKNOWN_COMMAND")
             || error_log.contains("No command registered for")
             || error_log.contains("The \"path\" argument must be of type string")
         {
-            return Err("Neodgovarajuća verzija Prisma CLI paketa u kešu u odnosu na @prisma/client.".to_string());
+            return Err("Mismatched Prisma CLI package version in cache compared to @prisma/client.".to_string());
         }
 
         if let Ok(disk_schema) = std::fs::read_to_string(&schema_path) {
@@ -678,7 +678,7 @@ pub async fn heal_prisma_schema_loop_opt(
                     let _ = std::fs::write(&schema_path, &pf.before);
                     tried_katastar_ids.push(pf.entry_id.clone());
                     emit_win(serde_json::json!({
-                        "text": format!("> [Katastar] Pravilo '{}' nije uklonilo grešku u schema.prisma; vraćam prethodno stanje i nastavljam.\n", pf.entry_id),
+                        "text": format!("> [Katastar] Rule '{}' did not eliminate the error in schema.prisma; reverting previous state and continuing.\n", pf.entry_id),
                         "type": "warning"
                     }));
                 }
@@ -749,7 +749,7 @@ pub async fn heal_prisma_schema_loop_opt(
                         after: updated,
                     });
                     emit_win(serde_json::json!({
-                        "text": "> [Prisma Validator] Deterministički sinhronizujem provider = \"postgresql\" za podršku enum tipova. Ponovo testiram...\n",
+                        "text": "> [Prisma Validator] Deterministically synchronizing provider = \"postgresql\" to support enum types. Re-testing...\n",
                         "type": "info"
                     }));
                     continue;
@@ -805,7 +805,7 @@ pub async fn heal_prisma_schema_loop_opt(
                     after: deterministically_fixed,
                 });
                 emit_win(serde_json::json!({
-                    "text": "> [Prisma Validator] Deterministički popravljena schema.prisma (relacije / referencijalne akcije). Ponovo testiram...\n",
+                    "text": "> [Prisma Validator] Deterministically fixed schema.prisma (relations / referential actions). Re-testing...\n",
                     "type": "info"
                 }));
                 continue;
@@ -848,7 +848,7 @@ pub async fn heal_prisma_schema_loop_opt(
                     after: fixed_after_prune,
                 });
                 emit_win(serde_json::json!({
-                    "text": "> [Prisma Validator] Uklanjam nedeklarisane relacione reference nakon AI pokušaja i ponovo testiram šemu...\n",
+                    "text": "> [Prisma Validator] Removing undeclared relation references after AI attempt and re-testing schema...\n",
                     "type": "info"
                 }));
                 continue;
@@ -882,7 +882,7 @@ pub async fn heal_prisma_schema_loop_opt(
                     after: sanitized_candidate,
                 });
                 emit_win(serde_json::json!({
-                    "text": format!("> [Katastar] Primenjeno verifikovano pravilo '{}' na schema.prisma pre AI poziva. Ponovo testiram...\n", best.entry_id),
+                    "text": format!("> [Katastar] Applied verified rule '{}' to schema.prisma before AI call. Re-testing...\n", best.entry_id),
                     "type": "info"
                 }));
                 continue;
@@ -895,7 +895,7 @@ pub async fn heal_prisma_schema_loop_opt(
         ai_attempts_used += 1;
 
         emit_win(serde_json::json!({
-            "text": format!("> [Prisma Validator] Započinjem AI auto-healing za schema.prisma (pokušaj {}/{})...\n", ai_attempts_used, MAX_AI_HEALS),
+            "text": format!("> [Prisma Validator] Starting AI auto-healing for schema.prisma (attempt {}/{})...\n", ai_attempts_used, MAX_AI_HEALS),
             "type": "info"
         }));
 
@@ -999,7 +999,7 @@ pub async fn heal_prisma_schema_loop_opt(
                 if unchanged {
                     previous_ai_unchanged = true;
                     emit_win(serde_json::json!({
-                        "text": "> [Prisma Validator] AI je vratio identičnu šemu. Sledeći pokušaj koristi ciljani prompt sa tačnim linijama greške.\n",
+                        "text": "> [Prisma Validator] AI returned an identical schema. The next attempt will use a targeted prompt with the exact error lines.\n",
                         "type": "warning"
                     }));
                 } else {
@@ -1028,14 +1028,14 @@ pub async fn heal_prisma_schema_loop_opt(
                         after: sanitized,
                     });
                     emit_win(serde_json::json!({
-                        "text": "> [Prisma Validator] schema.prisma ažuriran (AI predlog + deterministički popravljač). Ponovo testiram...\n",
+                        "text": "> [Prisma Validator] schema.prisma updated (AI proposal + deterministic healer). Re-testing...\n",
                         "type": "info"
                     }));
                 }
             }
             None => {
                 emit_win(serde_json::json!({
-                    "text": format!("> [Prisma Validator] AI model '{}' nije vratio upotrebljiv odgovor.\n", resolved_model),
+                    "text": format!("> [Prisma Validator] AI model '{}' did not return a usable response.\n", resolved_model),
                     "type": "warning"
                 }));
             }
@@ -2422,7 +2422,7 @@ pub fn apply_semantic_ensure_import_edit(
         || edit_lower.ends_with(".cjs"))
     {
         return Err(format!(
-            "Semantički 'import' edit nije podržan za fajl bez JS/TS ekstenzije: '{}'.",
+            "Semantic 'import' edit is not supported for files without a JS/TS extension: '{}'.",
             edit_path
         ));
     }
@@ -2433,7 +2433,7 @@ pub fn apply_semantic_ensure_import_edit(
         .unwrap_or("")
         .trim();
     if raw_module.is_empty() || has_prose_leak_in_code(raw_module) || raw_module.contains('\n') {
-        return Err(format!("Neispravan 'module' u semantičkom importu: '{}'.", raw_module));
+        return Err(format!("Invalid 'module' in semantic import: '{}'.", raw_module));
     }
 
     let mut mod_spec = normalize_local_specifier_for_import(raw_module);
@@ -2491,7 +2491,7 @@ pub fn apply_semantic_ensure_import_edit(
     let side_effect = mod_spec.ends_with(".css") || mod_spec.ends_with(".scss");
 
     if named_imports.is_empty() && default_import.is_none() && namespace_import.is_none() && !side_effect {
-        return Err(format!("Semantički 'import' za '{}' nema nijedan simbol za uvoz.", mod_spec));
+        return Err(format!("Semantic 'import' for '{}' has no symbols to import.", mod_spec));
     }
 
     // Verify local default-vs-named export when importing `@/...`
@@ -2804,17 +2804,17 @@ pub async fn project_heal_compile_error(
     window: tauri::Window,
 ) -> Result<bool, String> {
     let _ = window.emit("server:heal-status", serde_json::json!({
-        "status": "Inicijalizacija popravke..."
+        "status": "Initializing repair..."
     }));
     let _ = window.emit("server:log", serde_json::json!({
-        "text": format!("> [AI Auto-Healing] Započinjem analizu greške (hint: {})...\n", file_path),
+        "text": format!("> [AI Auto-Healing] Starting error analysis (hint: {})...\n", file_path),
         "type": "info"
     }));
 
     let proj_dir = get_project_path(&project_id);
     if !proj_dir.exists() {
-        let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Greška: Projekat ne postoji" }));
-        return Err("Direktorijum projekta ne postoji.".to_string());
+        let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Error: Project not found" }));
+        return Err("Project directory does not exist.".to_string());
     }
     crate::sanitizer::ensure_valid_tsconfig(&proj_dir);
     ensure_directory_barrel_files(&proj_dir);
@@ -2826,7 +2826,7 @@ pub async fn project_heal_compile_error(
             let fp = proj_dir.join(&norm_loc);
             if fp.exists() && fp.is_file() && fp.starts_with(&proj_dir) {
                 let _ = window.emit("server:log", serde_json::json!({
-                    "text": format!("> [AI Auto-Healing] Lociran fajl greške: {} ({})\n", norm_loc, loc.matched_by),
+                    "text": format!("> [AI Auto-Healing] Located error file: {} ({})\n", norm_loc, loc.matched_by),
                     "type": "info"
                 }));
                 (norm_loc, fp)
@@ -2849,8 +2849,8 @@ pub async fn project_heal_compile_error(
                     &entry_id,
                     "runtime_catcher",
                 );
-                let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Greška: Fajl ne postoji" }));
-                return Err(format!("Fajl {} ne postoji.", file_path));
+                let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Error: File not found" }));
+                return Err(format!("File {} does not exist.", file_path));
             }
         }
         None => {
@@ -2872,8 +2872,8 @@ pub async fn project_heal_compile_error(
                 &entry_id,
                 "runtime_catcher",
             );
-            let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Greška: Fajl ne postoji" }));
-            return Err(format!("Nije moguće locirati fajl za grešku ({}).", file_path));
+            let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Error: File not found" }));
+            return Err(format!("Could not locate file for error ({}).", file_path));
         }
     };
 
@@ -2907,8 +2907,8 @@ pub async fn project_heal_compile_error(
 
     let raw_file_content = std::fs::read_to_string(&full_path)
         .map_err(|e| {
-            let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Greška pri čitanju" }));
-            format!("Greška pri čitanju fajla: {}", e)
+            let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Read error" }));
+            format!("Error reading file: {}", e)
         })?;
 
     let raw_clean = strip_axiom_inspector_script(&raw_file_content);
@@ -3013,9 +3013,9 @@ pub async fn project_heal_compile_error(
                     &format!("Deterministic pre-heal verified ({})", vkind),
                 );
                 ensure_axiom_inspector_injected(&proj_dir);
-                let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Uspešno popravljeno!" }));
+                let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Fixed successfully!" }));
                 let _ = window.emit("server:log", serde_json::json!({
-                    "text": format!("> [AI Auto-Healing] Deterministički saniran i verifikovan ({}) fajl: {}\n", vkind, rel_file_path),
+                    "text": format!("> [AI Auto-Healing] Deterministically healed and verified ({}) file: {}\n", vkind, rel_file_path),
                     "type": "info"
                 }));
                 return Ok(true);
@@ -3039,9 +3039,9 @@ pub async fn project_heal_compile_error(
                     "Deterministic pre-heal applied (pending Next.js dev runtime verification)",
                 );
                 ensure_axiom_inspector_injected(&proj_dir);
-                let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Uspešno popravljeno!" }));
+                let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Fixed successfully!" }));
                 let _ = window.emit("server:log", serde_json::json!({
-                    "text": format!("> [AI Auto-Healing] Deterministički saniran kod i zavisnosti u: {}\n", rel_file_path),
+                    "text": format!("> [AI Auto-Healing] Deterministically healed code and dependencies in: {}\n", rel_file_path),
                     "type": "info"
                 }));
                 return Ok(true);
@@ -3065,9 +3065,9 @@ pub async fn project_heal_compile_error(
                     "Deterministic AST component prop defaults applied (pending Next.js dev runtime verification)",
                 );
                 ensure_axiom_inspector_injected(&proj_dir);
-                let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Uspešno popravljeno!" }));
+                let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Fixed successfully!" }));
                 let _ = window.emit("server:log", serde_json::json!({
-                    "text": format!("> [AI Auto-Healing] Deterministički AST dodao bezbedne default propove u '{}' (čeka runtime verifikaciju)...\n", rel_file_path),
+                    "text": format!("> [AI Auto-Healing] Deterministic AST added safe default props in '{}' (awaiting runtime verification)...\n", rel_file_path),
                     "type": "info"
                 }));
                 return Ok(true);
@@ -3102,7 +3102,7 @@ pub async fn project_heal_compile_error(
                 );
                 cached_baseline_verify = Some(verify_detail);
                 let _ = window.emit("server:log", serde_json::json!({
-                    "text": format!("> [AI Auto-Healing] Deterministički prolaz je očistio importe/direktive u '{}', nastavljam sa popravkom runtime greške...\n", rel_file_path),
+                    "text": format!("> [AI Auto-Healing] Deterministic pass cleaned imports/directives in '{}', continuing with runtime error repair...\n", rel_file_path),
                     "type": "info"
                 }));
             }
@@ -3137,7 +3137,7 @@ pub async fn project_heal_compile_error(
                 );
                 cached_baseline_verify = Some(verify_detail);
                 let _ = window.emit("server:log", serde_json::json!({
-                    "text": format!("> [AI Auto-Healing] Deterministički prolaz je sredio lokalne importe/sintaksu, ali '{}' i dalje ima greške ({}); nastavljam sa Katastrom i verifikovanom AI petljom...\n", rel_file_path, vkind),
+                    "text": format!("> [AI Auto-Healing] Deterministic pass fixed local imports/syntax, but '{}' still has errors ({}); continuing with Katastar and verified AI loop...\n", rel_file_path, vkind),
                     "type": "info"
                 }));
             }
@@ -3205,7 +3205,7 @@ pub async fn project_heal_compile_error(
                         );
                     }
                     let _ = window.emit("server:log", serde_json::json!({
-                        "text": format!("> [Katastar] Pravilo '{}' nije rešilo '{}' ({}), vraćam prethodno stanje i pozivam AI...\n", best.entry_id, rel_file_path, vkind),
+                        "text": format!("> [Katastar] Rule '{}' did not resolve '{}' ({}), reverting previous state and calling AI...\n", best.entry_id, rel_file_path, vkind),
                         "type": "warning"
                     }));
                 }
@@ -3230,9 +3230,9 @@ pub async fn project_heal_compile_error(
                         &format!("Katastar rule '{}' verified ({})", best.entry_id, vkind),
                     );
                     ensure_axiom_inspector_injected(&proj_dir);
-                    let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Uspešno popravljeno!" }));
+                    let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Fixed successfully!" }));
                     let _ = window.emit("server:log", serde_json::json!({
-                        "text": format!("> [Katastar] Primenjeno i verifikovano pravilo '{}' ({}) bez pozivanja AI modela na: {}\n", best.entry_id, vkind, rel_file_path),
+                        "text": format!("> [Katastar] Applied and verified rule '{}' ({}) without calling AI model on: {}\n", best.entry_id, vkind, rel_file_path),
                         "type": "info"
                     }));
                     return Ok(true);
@@ -3256,9 +3256,9 @@ pub async fn project_heal_compile_error(
                         &format!("Katastar rule '{}' applied (pending runtime verification)", best.entry_id),
                     );
                     ensure_axiom_inspector_injected(&proj_dir);
-                    let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Uspešno popravljeno!" }));
+                    let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Fixed successfully!" }));
                     let _ = window.emit("server:log", serde_json::json!({
-                        "text": format!("> [Katastar] Primenjeno verifikovano pravilo '{}' bez pozivanja AI modela na: {}\n", best.entry_id, rel_file_path),
+                        "text": format!("> [Katastar] Applied verified rule '{}' without calling AI model on: {}\n", best.entry_id, rel_file_path),
                         "type": "info"
                     }));
                     return Ok(true);
@@ -3445,7 +3445,7 @@ pub async fn project_heal_compile_error(
     };
 
     let _ = window.emit("server:heal-status", serde_json::json!({
-        "status": "Dijagnostika uzroka greške..."
+        "status": "Diagnosing error root cause..."
     }));
     if let Some(diagnosis_plan) = diagnose_error_root_cause_and_fix(
         &client,
@@ -3468,15 +3468,15 @@ pub async fn project_heal_compile_error(
 
     const MAX_AI_ATTEMPTS: usize = 3;
     let mut attempt_feedback = String::new();
-    let mut last_failure_reason = "Model nije uspeo da proizvede verifikovanu ispravku.".to_string();
+    let mut last_failure_reason = "Model failed to produce a verified fix.".to_string();
     let mut recorded_any_failure_in_katastar = false;
 
     for ai_attempt in 1..=MAX_AI_ATTEMPTS {
         let _ = window.emit("server:heal-status", serde_json::json!({
-            "status": format!("Pozivanje AI modela ({}, pokušaj {}/{})...", model, ai_attempt, MAX_AI_ATTEMPTS)
+            "status": format!("Calling AI model ({}, attempt {}/{})...", model, ai_attempt, MAX_AI_ATTEMPTS)
         }));
         let _ = window.emit("server:log", serde_json::json!({
-            "text": format!("> [AI Auto-Healing] Pozivam model '{}' (pokušaj {}/{}) sa opisom greške...\n", model, ai_attempt, MAX_AI_ATTEMPTS),
+            "text": format!("> [AI Auto-Healing] Calling model '{}' (attempt {}/{}) with error description...\n", model, ai_attempt, MAX_AI_ATTEMPTS),
             "type": "info"
         }));
 
@@ -3679,10 +3679,10 @@ pub async fn project_heal_compile_error(
         let resp = match client.post("http://127.0.0.1:11434/api/chat").json(&ollama_req).send().await {
             Ok(r) => r,
             Err(e) => {
-                last_failure_reason = format!("Greška u komunikaciji sa Ollama serverom: {}", e);
+                last_failure_reason = format!("Error communicating with Ollama server: {}", e);
                 attempt_feedback = last_failure_reason.clone();
                 let _ = window.emit("server:log", serde_json::json!({
-                    "text": format!("> [AI Auto-Healing] Pokušaj {}/{}: {}\n", ai_attempt, MAX_AI_ATTEMPTS, last_failure_reason),
+                    "text": format!("> [AI Auto-Healing] Attempt {}/{}: {}\n", ai_attempt, MAX_AI_ATTEMPTS, last_failure_reason),
                     "type": "warning"
                 }));
                 let _ = ollama_start_server().await;
@@ -3697,25 +3697,25 @@ pub async fn project_heal_compile_error(
         }
 
         let Ok(resp_json) = resp.json::<serde_json::Value>().await else {
-            last_failure_reason = "Neispravan JSON odgovor sa Ollama servera.".to_string();
+            last_failure_reason = "Invalid JSON response from Ollama server.".to_string();
             attempt_feedback = last_failure_reason.clone();
             continue;
         };
 
         let Some(ai_msg) = resp_json.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_str()) else {
-            last_failure_reason = "Model je vratio prazan odgovor.".to_string();
+            last_failure_reason = "Model returned an empty response.".to_string();
             attempt_feedback = last_failure_reason.clone();
             continue;
         };
 
         let _ = window.emit("server:heal-status", serde_json::json!({
-            "status": format!("Validacija i provera koda (pokušaj {}/{})...", ai_attempt, MAX_AI_ATTEMPTS)
+            "status": format!("Validating and checking code (attempt {}/{})...", ai_attempt, MAX_AI_ATTEMPTS)
         }));
         debug_log_to_file(format!("[AI Auto-Healing Attempt {}/{}] Raw AI response:\n{}", ai_attempt, MAX_AI_ATTEMPTS, ai_msg));
         let clean_content = extract_code_content(ai_msg);
 
         let mut resolved_edits: Vec<Value> = Vec::new();
-        let mut explanation = "Popravka generisana od strane AI modela".to_string();
+        let mut explanation = "Fix generated by AI model".to_string();
 
         let maybe_json: Option<serde_json::Value> = serde_json::from_str(&clean_content).ok().or_else(|| {
             if let (Some(s), Some(e)) = (clean_content.find('{'), clean_content.rfind('}')) {
@@ -3757,7 +3757,7 @@ pub async fn project_heal_compile_error(
             if let Some(malformed_edits) = extract_code_from_malformed_json_response(&clean_content, &rel_file_path) {
                 debug_log_to_file(format!("[AI Auto-Healing] Extracted embedded code from malformed JSON for: {}", rel_file_path));
                 resolved_edits = malformed_edits;
-                explanation = "Izvučen popravljen kod iz AI odgovora".to_string();
+                explanation = "Extracted fixed code from AI response".to_string();
             }
         }
 
@@ -3783,7 +3783,7 @@ pub async fn project_heal_compile_error(
                         "target": "",
                         "replacement": if is_tiny_snippet { trimmed.to_string() } else { clean_content.clone() }
                     }));
-                    explanation = "Primenjen kompletan popravljen kod iz AI odgovora".to_string();
+                    explanation = "Applied complete fixed code from AI response".to_string();
                 }
             }
         }
@@ -3807,9 +3807,9 @@ pub async fn project_heal_compile_error(
                 || raw_lower.contains("\"start\":")
                 || raw_lower.contains("\"line\":");
             last_failure_reason = if used_coords {
-                "Odbijena izmena zasnovana na brojevima linija/koordinatama (startLine/endLine/line/range). Za izmenu postojećeg fajla obavezno navedi tačan postojeći 'target' blok iz fajla i 'replacement'.".to_string()
+                "Rejected edit based on line numbers/coordinates (startLine/endLine/line/range). To edit an existing file, you must provide the exact existing 'target' block from the file and a 'replacement'.".to_string()
             } else {
-                "AI odgovor nije sadržao validan kod ili ciljanu izmenu (odbijena proza, neispravna putanja bez ekstenzije ili nevažeći JSON).".to_string()
+                "AI response did not contain valid code or a targeted edit (rejected prose, invalid path without extension, or malformed JSON).".to_string()
             };
             attempt_feedback = if used_coords {
                 "Your previous response used line numbers/coordinates (`startLine`/`endLine`/`start`/`range`/`line`) without a verbatim `'target'` substring. Coordinate edits are FORBIDDEN. Copy the exact existing line(s) from `File Current Content` into `'target'` and provide the fixed line(s) in `'replacement'`.".to_string()
@@ -3817,7 +3817,7 @@ pub async fn project_heal_compile_error(
                 last_failure_reason.clone()
             };
             let _ = window.emit("server:log", serde_json::json!({
-                "text": format!("> [AI Auto-Healing] Pokušaj {}/{} odbijen: {}\n", ai_attempt, MAX_AI_ATTEMPTS, last_failure_reason),
+                "text": format!("> [AI Auto-Healing] Attempt {}/{} rejected: {}\n", ai_attempt, MAX_AI_ATTEMPTS, last_failure_reason),
                 "type": "warning"
             }));
             continue;
@@ -3843,7 +3843,7 @@ pub async fn project_heal_compile_error(
 
             if !is_valid_file_path(&edit_path) {
                 edit_reject_reason = Some(format!(
-                    "Neispravna ciljana putanja fajla '{}' (putanja mora imati ekstenziju npr. .ts/.tsx i ne sme biti go import specifer).",
+                    "Invalid target file path '{}' (path must include an extension such as .ts/.tsx and must not be a bare import specifier).",
                     edit_path
                 ));
                 break;
@@ -3851,7 +3851,7 @@ pub async fn project_heal_compile_error(
 
             let target_full_path = proj_dir.join(&edit_path);
             if !target_full_path.starts_with(&proj_dir) {
-                edit_reject_reason = Some(format!("Putanja '{}' izlazi van direktorijuma projekta.", edit_path));
+                edit_reject_reason = Some(format!("Path '{}' resolves outside the project directory.", edit_path));
                 break;
             }
 
@@ -3873,7 +3873,7 @@ pub async fn project_heal_compile_error(
                             modified_files.insert(edit_path.clone(), content);
                         }
                         Err(e) => {
-                            edit_reject_reason = Some(format!("Greška pri čitanju fajla {}: {}", edit_path, e));
+                            edit_reject_reason = Some(format!("Error reading file {}: {}", edit_path, e));
                             break;
                         }
                     }
@@ -3896,17 +3896,17 @@ pub async fn project_heal_compile_error(
             }
 
             let Some(target) = edit.get("target").and_then(|t| t.as_str()) else {
-                edit_reject_reason = Some("Editu nedostaje polje 'target'.".to_string());
+                edit_reject_reason = Some("Edit is missing the 'target' field.".to_string());
                 break;
             };
             let Some(replacement) = edit.get("replacement").and_then(|r| r.as_str()) else {
-                edit_reject_reason = Some("Editu nedostaje polje 'replacement'.".to_string());
+                edit_reject_reason = Some("Edit is missing the 'replacement' field.".to_string());
                 break;
             };
 
             if !is_md && has_prose_leak_in_code(replacement) {
                 edit_reject_reason = Some(format!(
-                    "Odbijena izmena za '{}': model je ubacio prozu/objašnjenje u polje 'replacement'.",
+                    "Rejected edit for '{}': model inserted prose/explanation into the 'replacement' field.",
                     edit_path
                 ));
                 break;
@@ -3925,7 +3925,7 @@ pub async fn project_heal_compile_error(
                 };
                 if !payload_ok {
                     edit_reject_reason = Some(format!(
-                        "Odbijena puna zamena za '{}': sadržaj nije validan kod ili JSON.",
+                        "Rejected full replacement for '{}': content is not valid code or JSON.",
                         edit_path
                     ));
                     break;
@@ -3996,7 +3996,7 @@ pub async fn project_heal_compile_error(
                         && !repl_trimmed.contains("export ");
                     if starts_mid_expr || loses_default_export || loses_module_exports {
                         edit_reject_reason = Some(format!(
-                            "Za izmenu dela postojećeg fajla '{}' moraš navesti tačan postojeći 'target' string iz fajla.",
+                            "To edit part of existing file '{}', you must provide the exact existing 'target' string from the file.",
                             edit_path
                         ));
                         break;
@@ -4011,7 +4011,7 @@ pub async fn project_heal_compile_error(
                     || (!target.contains('\n') && edit_path.ends_with(&format!("/{}", norm_target_path)))
                 {
                     edit_reject_reason = Some(format!(
-                        "Ciljani 'target' u '{}' ne sme biti putanja fajla ('{}'). Kopiraj tačne linije koda iz fajla u 'target'.",
+                        "The 'target' in '{}' cannot be a file path ('{}'). Copy the exact lines of code from the file into 'target'.",
                         edit_path, target.trim()
                     ));
                     break;
@@ -4022,7 +4022,7 @@ pub async fn project_heal_compile_error(
                     }
                     Err(err) => {
                         edit_reject_reason = Some(format!(
-                            "Ciljani 'target' blok nije pronađen u '{}': {}. Proveri tačan tekst linija iz fajla.",
+                            "Targeted 'target' block was not found in '{}': {}. Verify the exact line text from the file.",
                             edit_path, err
                         ));
                         break;
@@ -4045,7 +4045,7 @@ pub async fn project_heal_compile_error(
                 &last_failure_reason,
             );
             let _ = window.emit("server:log", serde_json::json!({
-                "text": format!("> [AI Auto-Healing] Pokušaj {}/{} odbijen pre upisa: {}\n", ai_attempt, MAX_AI_ATTEMPTS, last_failure_reason),
+                "text": format!("> [AI Auto-Healing] Attempt {}/{} rejected before write: {}\n", ai_attempt, MAX_AI_ATTEMPTS, last_failure_reason),
                 "type": "warning"
             }));
             continue;
@@ -4066,7 +4066,7 @@ pub async fn project_heal_compile_error(
             processed = sanitize_unhandled_session_loading(&processed);
 
             if let Err(val_err) = crate::orchestrator::validate_file_with_project_context(&proj_dir, &edit_path, &processed, &model).await {
-                validation_reject = Some(format!("Statička validacija odbila kandidat za '{}': {}", edit_path, val_err));
+                validation_reject = Some(format!("Static validation rejected candidate for '{}': {}", edit_path, val_err));
                 break;
             }
 
@@ -4099,14 +4099,14 @@ pub async fn project_heal_compile_error(
                 &last_failure_reason,
             );
             let _ = window.emit("server:log", serde_json::json!({
-                "text": format!("> [AI Auto-Healing] Pokušaj {}/{} pao statičku kontrolu: {}\n", ai_attempt, MAX_AI_ATTEMPTS, last_failure_reason),
+                "text": format!("> [AI Auto-Healing] Attempt {}/{} failed static check: {}\n", ai_attempt, MAX_AI_ATTEMPTS, last_failure_reason),
                 "type": "warning"
             }));
             continue;
         }
 
         if !any_effective_change {
-            last_failure_reason = "AI predložena izmena nije promenila sadržaj fajla.".to_string();
+            last_failure_reason = "AI-proposed edit did not change file contents.".to_string();
             attempt_feedback = last_failure_reason.clone();
             crate::katastar::record_project_heal_round(
                 &proj_dir,
@@ -4119,14 +4119,14 @@ pub async fn project_heal_compile_error(
                 &last_failure_reason,
             );
             let _ = window.emit("server:log", serde_json::json!({
-                "text": format!("> [AI Auto-Healing] Pokušaj {}/{} nije doneo efektivnu promenu koda.\n", ai_attempt, MAX_AI_ATTEMPTS),
+                "text": format!("> [AI Auto-Healing] Attempt {}/{} produced no effective code change.\n", ai_attempt, MAX_AI_ATTEMPTS),
                 "type": "warning"
             }));
             continue;
         }
 
         let _ = window.emit("server:heal-status", serde_json::json!({
-            "status": format!("Upisivanje i verifikacija popravke (pokušaj {}/{})...", ai_attempt, MAX_AI_ATTEMPTS)
+            "status": format!("Writing and verifying fix (attempt {}/{})...", ai_attempt, MAX_AI_ATTEMPTS)
         }));
 
         let mut written_changes: Vec<(String, String, String)> = Vec::new();
@@ -4138,8 +4138,8 @@ pub async fn project_heal_compile_error(
             }
             if let Err(e) = std::fs::write(&target_full_path, &processed) {
                 restore_attempt_snapshots(&proj_dir, &attempt_snapshots);
-                let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Greška pri upisu" }));
-                return Err(format!("Greška pri upisu fajla {} na disk: {}", edit_path, e));
+                let _ = window.emit("server:heal-status", serde_json::json!({ "status": "Write error" }));
+                return Err(format!("Error writing file {} to disk: {}", edit_path, e));
             }
             if before_clean != after_clean && !after_clean.trim().is_empty() {
                 written_changes.push((edit_path.clone(), before_clean, after_clean));
@@ -4214,13 +4214,13 @@ pub async fn project_heal_compile_error(
                 ensure_axiom_inspector_injected(&proj_dir);
                 for ep in &edited_paths {
                     let _ = window.emit("server:log", serde_json::json!({
-                        "text": format!("> [AI Auto-Healing] Uspešno popravljen i verifikovan ({}) fajl: {}\n", vkind, ep),
+                        "text": format!("> [AI Auto-Healing] Successfully fixed and verified ({}) file: {}\n", vkind, ep),
                         "type": "info"
                     }));
                     debug_log_to_file(format!("[AI Auto-Healing] Verified ({}) heal on file: {}", vkind, ep));
                 }
                 let _ = window.emit("server:heal-status", serde_json::json!({
-                    "status": "Završeno!"
+                    "status": "Completed!"
                 }));
                 return Ok(true);
             }
@@ -4247,12 +4247,12 @@ pub async fn project_heal_compile_error(
                 ensure_axiom_inspector_injected(&proj_dir);
                 for ep in &edited_paths {
                     let _ = window.emit("server:log", serde_json::json!({
-                        "text": format!("> [AI Auto-Healing] Primenjena AI analiza ({}) na fajl: {}\n", explanation, ep),
+                        "text": format!("> [AI Auto-Healing] Applied AI analysis ({}) to file: {}\n", explanation, ep),
                         "type": "info"
                     }));
                 }
                 let _ = window.emit("server:heal-status", serde_json::json!({
-                    "status": "Završeno!"
+                    "status": "Completed!"
                 }));
                 return Ok(true);
             }
@@ -4297,12 +4297,12 @@ pub async fn project_heal_compile_error(
                     ensure_axiom_inspector_injected(&proj_dir);
                     for ep in &edited_paths {
                         let _ = window.emit("server:log", serde_json::json!({
-                            "text": format!("> [AI Auto-Healing] Primenjena runtime zaštita bez novih TS grešaka ({}) na fajl: {}\n", explanation, ep),
+                            "text": format!("> [AI Auto-Healing] Applied runtime guard without new TS errors ({}) to file: {}\n", explanation, ep),
                             "type": "info"
                         }));
                     }
                     let _ = window.emit("server:heal-status", serde_json::json!({
-                        "status": "Završeno!"
+                        "status": "Completed!"
                     }));
                     return Ok(true);
                 }
@@ -4350,7 +4350,7 @@ pub async fn project_heal_compile_error(
                     baseline_tsc_diags = verify_detail.file_errors.clone();
                     current_error_context = err_summary.clone();
                     last_failure_reason = format!(
-                        "Delimična popravka zadržana (preostale greške {}): {}",
+                        "Partial fix kept (remaining errors: {}): {}",
                         baseline_tsc_diags.len(),
                         err_summary
                     );
@@ -4360,7 +4360,7 @@ pub async fn project_heal_compile_error(
                         err_summary
                     );
                     let _ = window.emit("server:log", serde_json::json!({
-                        "text": format!("> [AI Auto-Healing] Pokušaj {}/{} rešio {} grešku/e; zadržavam napredak i nastavljam sa preostalim ({})...\n", ai_attempt, MAX_AI_ATTEMPTS, diff.resolved.len(), baseline_tsc_diags.len()),
+                        "text": format!("> [AI Auto-Healing] Attempt {}/{} resolved {} error(s); keeping progress and continuing with remaining ({})...\n", ai_attempt, MAX_AI_ATTEMPTS, diff.resolved.len(), baseline_tsc_diags.len()),
                         "type": "info"
                     }));
                 } else {
@@ -4393,7 +4393,7 @@ pub async fn project_heal_compile_error(
                         &coi_unresolved,
                         &format!("Rolled back ({}): {}", vkind, err_summary),
                     );
-                    last_failure_reason = format!("Verifikacija ({}) pala: {}", vkind, err_summary);
+                    last_failure_reason = format!("Verification ({}) failed: {}", vkind, err_summary);
                     attempt_feedback = format!(
                         "Previous AI edit failed {} check and was ROLLED BACK. Exact compiler errors:\n{}",
                         vkind, err_summary
@@ -4405,7 +4405,7 @@ pub async fn project_heal_compile_error(
                         );
                     }
                     let _ = window.emit("server:log", serde_json::json!({
-                        "text": format!("> [AI Auto-Healing] Pokušaj {}/{} nije prošao verifikaciju ({}). Vraćam fajl na prethodno stanje i pokušavam ponovo...\n", ai_attempt, MAX_AI_ATTEMPTS, vkind),
+                        "text": format!("> [AI Auto-Healing] Attempt {}/{} failed verification ({}). Reverting file to previous state and retrying...\n", ai_attempt, MAX_AI_ATTEMPTS, vkind),
                         "type": "warning"
                     }));
                     debug_log_to_file(format!(
@@ -4440,13 +4440,13 @@ pub async fn project_heal_compile_error(
     }
 
     let _ = window.emit("server:heal-status", serde_json::json!({
-        "status": "Greška: Popravka nije uspela"
+        "status": "Error: Repair failed"
     }));
     let _ = window.emit("server:log", serde_json::json!({
-        "text": format!("> [AI Auto-Healing Error] Nije uspela verifikovana popravka fajla '{}' posle {} pokušaja: {}\n", rel_file_path, MAX_AI_ATTEMPTS, last_failure_reason),
+        "text": format!("> [AI Auto-Healing Error] Failed verified repair for file '{}' after {} attempts: {}\n", rel_file_path, MAX_AI_ATTEMPTS, last_failure_reason),
         "type": "error"
     }));
-    Err(format!("Nije uspela popravka fajla {} posle {} pokušaja: {}", rel_file_path, MAX_AI_ATTEMPTS, last_failure_reason))
+    Err(format!("Failed to repair file {} after {} attempts: {}", rel_file_path, MAX_AI_ATTEMPTS, last_failure_reason))
 }
 
 #[tauri::command]
@@ -4472,11 +4472,11 @@ pub async fn project_install_package(
 
     if looks_like_file_or_local {
         let msg = format!(
-            "'{}' je lokalna putanja modula u projektu, a ne npm paket. Koristi 'Popravi sa AI' za ispravku importa ili kreiranje fajla.",
+            "'{}' is a local module path inside the project, not an npm package. Use 'Fix with AI' to repair the import or create the file.",
             raw_pkg
         );
         let _ = window.emit("server:heal-status", serde_json::json!({
-            "status": "Nije npm paket"
+            "status": "Not an npm package"
         }));
         let _ = window.emit("server:log", serde_json::json!({
             "text": format!("> [Self-Healing Guard] {}\n", msg),
@@ -4496,10 +4496,10 @@ pub async fn project_install_package(
     };
 
     let _ = window.emit("server:heal-status", serde_json::json!({
-        "status": format!("Instalacija paketa {}...", root_pkg)
+        "status": format!("Installing package {}...", root_pkg)
     }));
     let _ = window.emit("server:log", serde_json::json!({
-        "text": format!("> [AI Auto-Healing] Detektovan nedostajući paket. Pokrećem instalaciju: {}\n", root_pkg),
+        "text": format!("> [AI Auto-Healing] Detected missing package. Starting installation: {}\n", root_pkg),
         "type": "info"
     }));
 
@@ -4512,13 +4512,13 @@ pub async fn project_install_package(
     let pkg_json_path = proj_dir.join("package.json");
     if sanitize_package_json_for_offline(&pkg_json_path) {
         let _ = window.emit("server:log", serde_json::json!({
-            "text": "> [Offline Sanitizer] Očišćen package.json od konfliktnih dev/linter paketa pre instalacije.\n".to_string(),
+            "text": "> [Offline Sanitizer] Cleaned package.json of conflicting dev/linter packages before installation.\n".to_string(),
             "type": "info"
         }));
     }
 
     let _ = window.emit("server:log", serde_json::json!({
-        "text": "> [AI Auto-Healing] Pokrećem npm install za paket...\n".to_string(),
+        "text": "> [AI Auto-Healing] Running npm install for package...\n".to_string(),
         "type": "info"
     }));
 
@@ -4590,10 +4590,10 @@ pub async fn project_install_package(
                         "",
                     );
                     let _ = window.emit("server:heal-status", serde_json::json!({
-                        "status": "Instalirano!"
+                        "status": "Installed!"
                     }));
                     let _ = window.emit("server:log", serde_json::json!({
-                        "text": format!("> [AI Auto-Healing] Uspešno instaliran paket {}.\n", root_pkg),
+                        "text": format!("> [AI Auto-Healing] Successfully installed package {}.\n", root_pkg),
                         "type": "info"
                     }));
                     return Ok(true);
@@ -4606,7 +4606,7 @@ pub async fn project_install_package(
 
                     if is_npm_network_error(&combined_err) {
                         let offline_msg = format!(
-                            "Nema internet konekcije ili je npm registar nedostupan — nastavljamo sa instalacijom paketa '{}' kada budemo ponovo online.",
+                            "No internet connection or npm registry unreachable — will resume installing package '{}' once back online.",
                             root_pkg
                         );
                         last_err = Some(offline_msg.clone());
@@ -4620,7 +4620,7 @@ pub async fn project_install_package(
                     if prefer_offline {
                         prefer_offline = false;
                         let _ = window.emit("server:log", serde_json::json!({
-                            "text": format!("> [AI Auto-Healing] Offline npm cache nije uspeo za {}, prelazim na online instalaciju...\n", root_pkg),
+                            "text": format!("> [AI Auto-Healing] Offline npm cache failed for {}, switching to online installation...\n", root_pkg),
                             "type": "info"
                         }));
                         continue;
@@ -4632,12 +4632,12 @@ pub async fn project_install_package(
                             NpmFailureAction::SetWildcard(conflict_pkg) => {
                                 if is_core_framework_package(&conflict_pkg) {
                                     let _ = window.emit("server:log", serde_json::json!({
-                                        "text": format!("> [Core Lock] Paket '{}' je zaključani core framework paket i neće biti spušten na '*' tokom instalacije '{}'.\n", conflict_pkg, root_pkg),
+                                        "text": format!("> [Core Lock] Package '{}' is a locked core framework package and will not be downgraded to '*' while installing '{}'.\n", conflict_pkg, root_pkg),
                                         "type": "error"
                                     }));
                                 } else if apply_npm_etarget_heal(&pkg_json_path, &conflict_pkg, Some(&combined_err)) {
                                     let _ = window.emit("server:log", serde_json::json!({
-                                        "text": format!("> [Self-Healing] Primenjen bezbedan dependency/parent-scoped override za konfliktan paket '{}' tokom instalacije '{}'. Ponovo pokušavam...\n", conflict_pkg, root_pkg),
+                                        "text": format!("> [Self-Healing] Applied safe dependency/parent-scoped override for conflicting package '{}' while installing '{}'. Retrying...\n", conflict_pkg, root_pkg),
                                         "type": "info"
                                     }));
                                     healed_conflict = true;
@@ -4646,12 +4646,12 @@ pub async fn project_install_package(
                             NpmFailureAction::Remove(conflict_pkg) if conflict_pkg != root_pkg => {
                                 if is_core_framework_package(&conflict_pkg) {
                                     let _ = window.emit("server:log", serde_json::json!({
-                                        "text": format!("> [Core Lock] Paket '{}' je zaključani core framework paket i neće biti uklonjen tokom instalacije '{}'.\n", conflict_pkg, root_pkg),
+                                        "text": format!("> [Core Lock] Package '{}' is a locked core framework package and will not be removed while installing '{}'.\n", conflict_pkg, root_pkg),
                                         "type": "error"
                                     }));
                                 } else if remove_package_from_json(&pkg_json_path, &conflict_pkg) {
                                     let _ = window.emit("server:log", serde_json::json!({
-                                        "text": format!("> [Self-Healing] Uklonjen nepostojeći/nevažeći paket '{}' iz package.json tokom instalacije '{}'. Ponovo pokušavam...\n", conflict_pkg, root_pkg),
+                                        "text": format!("> [Self-Healing] Removed nonexistent/invalid package '{}' from package.json while installing '{}'. Retrying...\n", conflict_pkg, root_pkg),
                                         "type": "info"
                                     }));
                                     healed_conflict = true;
@@ -4725,7 +4725,7 @@ pub async fn project_install_package(
     );
 
     let _ = window.emit("server:heal-status", serde_json::json!({
-        "status": "Greška pri instalaciji"
+        "status": "Installation error"
     }));
     Err(last_err.unwrap_or_else(|| "npm install failed".to_string()))
 }

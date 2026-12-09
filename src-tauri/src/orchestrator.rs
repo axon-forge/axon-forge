@@ -9165,9 +9165,9 @@ pub async fn run_orchestrator_opt(
             "fetch-manifest"
         },
         if resuming_install_deps {
-            "Nastavljam instalaciju zavisnosti i završne provere..."
+            "Resuming dependency installation and final checks..."
         } else if files_to_generate_from_cp.is_some() {
-            "Nastavljam generisanje sa sačuvanog checkpoint-a..."
+            "Resuming generation from saved checkpoint..."
         } else {
             "Initializing generation pipeline..."
         },
@@ -9592,7 +9592,7 @@ pub async fn run_orchestrator_opt(
         debug_log_to_file(format!("[Orchestrator] Reusing {} expanded files from checkpoint.", saved_files.len()));
         emit_progress(
             "generate-files",
-            &format!("Učitan checkpoint: {}/{} fajlova već sačuvano.", completed_files.len(), saved_files.len()),
+            &format!("Loaded checkpoint: {}/{} files already saved.", completed_files.len(), saved_files.len()),
             resume_base_pct.unwrap_or(14.0),
         );
         saved_files.clone()
@@ -9629,7 +9629,7 @@ pub async fn run_orchestrator_opt(
             expansion_success = true;
             emit_progress(
                 "manifest-expansion",
-                &format!("4-korak Safe-zone DeepTech arhitektura spremna ({} fajlova).", files_to_generate.len()),
+                &format!("4-step Safe-zone DeepTech architecture ready ({} files).", files_to_generate.len()),
                 14.0,
             );
         } else {
@@ -9640,7 +9640,7 @@ pub async fn run_orchestrator_opt(
             expansion_success = true;
             emit_progress(
                 "manifest-expansion",
-                &format!("Deterministička DeepTech arhitektura spremna ({} fajlova).", files_to_generate.len()),
+                &format!("Deterministic DeepTech architecture ready ({} files).", files_to_generate.len()),
                 14.0,
             );
         }
@@ -9663,7 +9663,7 @@ pub async fn run_orchestrator_opt(
             expansion_success = true;
             emit_progress(
                 "manifest-expansion",
-                &format!("3-korak Safe-zone arhitektura spremna ({} fajlova).", files_to_generate.len()),
+                &format!("3-step Safe-zone architecture ready ({} files).", files_to_generate.len()),
                 14.0,
             );
         }
@@ -9732,10 +9732,10 @@ pub async fn run_orchestrator_opt(
                                                         let preview = extract_live_code_preview(&accumulated_response);
                                                         emit_live_code(
                                                             "manifest-expansion",
-                                                            &format!("AI projektuje arhitekturu manifesta... ({} tokena)", manifest_token_count),
+                                                            &format!("AI designing manifest architecture... ({} tokens)", manifest_token_count),
                                                             13.0,
                                                             ".axiom/manifest.json",
-                                                            "Proširivanje arhitekture projekta, ruta, modela baze i UI komponenti",
+                                                            "Expanding project architecture, routes, database models, and UI components",
                                                             0,
                                                             0,
                                                             manifest_token_count,
@@ -10100,7 +10100,7 @@ pub async fn run_orchestrator_opt(
     if let Some(pct) = resume_base_pct {
         emit_progress(
             "generate-files",
-            &format!("Nastavljam generisanje od fajla {}/{}...", completed_files.len() + 1, files_to_generate.len()),
+            &format!("Resuming generation from file {}/{}...", completed_files.len() + 1, files_to_generate.len()),
             pct,
         );
     } else {
@@ -10263,7 +10263,7 @@ pub async fn run_orchestrator_opt(
             i + 1,
             files_to_generate.len(),
             0,
-            "// AI analizira kontekst i započinje pisanje koda...",
+            "// AI analyzing context and starting code generation...",
         );
 
         let overrides_desc_str = if !overrides_desc.trim().is_empty() {
@@ -10614,7 +10614,7 @@ pub async fn run_orchestrator_opt(
                     let sub_progress = current_progress + ((token_count as f64 / 600.0).min(0.9) * (55.0 / total_files.max(1.0)));
                     emit_live_code(
                         "paused",
-                        &format!("Generisanje pauzirano na fajlu {}/{} ({} tokena)", i + 1, files_to_generate.len(), token_count),
+                        &format!("Generation paused at file {}/{} ({} tokens)", i + 1, files_to_generate.len(), token_count),
                         sub_progress,
                         file_path,
                         desc,
@@ -11013,7 +11013,7 @@ pub async fn run_orchestrator_opt(
                 "status": "paused",
                 "offlineWaiting": true,
                 "pausedReason": "offline_npm_install",
-                "message": "Nema internet konekcije — nastavljamo sa instalacijom paketa kada budemo ponovo online.",
+                "message": "No internet connection — will resume installing packages once back online.",
                 "progress": 75.0
             });
             if let Some(ref win) = window {
@@ -11113,7 +11113,7 @@ pub async fn run_orchestrator_opt(
 
         // Refresh structural graphs & cross-file contracts BEFORE compiler self-healing so healer gets complete disk state
         if let Err(e) = generate_axiom_map(&proj_dir) {
-            debug_log_to_file(format!("[Axiom Map] Greška pri pre-heal kreiranju axiom-map.json: {}", e));
+            debug_log_to_file(format!("[Axiom Map] Error creating pre-heal axiom-map.json: {}", e));
         }
         generate_project_metadata(&proj_dir, &project_id, &files_to_generate);
         generate_axiom_features_json(&proj_dir, name, &files_to_generate);
@@ -11174,7 +11174,7 @@ pub async fn run_orchestrator_opt(
     }
 
     if let Err(e) = generate_axiom_map(&proj_dir) {
-        debug_log_to_file(format!("[Axiom Map] Greška pri kreiranju axiom-map.json: {}", e));
+        debug_log_to_file(format!("[Axiom Map] Error creating axiom-map.json: {}", e));
     }
     generate_project_metadata(&proj_dir, &project_id, &files_to_generate);
     generate_axiom_features_json(&proj_dir, name, &files_to_generate);
@@ -11324,9 +11324,9 @@ pub async fn task_start_generation(
                 (25.0 + (completed_len as f64 / total_len as f64) * 55.0).min(99.0)
             };
             let resume_msg = if prev_phase == "install-deps" {
-                "Internet konekcija aktivna — nastavljam instalaciju zavisnosti i završne provere...".to_string()
+                "Internet connection restored — resuming dependency installation and final checks...".to_string()
             } else {
-                format!("Nastavljam generisanje ({}/{} fajlova)...", completed_len, total_len)
+                format!("Resuming generation ({}/{} files)...", completed_len, total_len)
             };
             cp["taskId"] = serde_json::json!(task_id);
             cp["status"] = serde_json::json!("generating");

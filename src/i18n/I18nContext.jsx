@@ -25,13 +25,51 @@ const translations = { en, sr, es, pt, it, de };
 
 const I18nContext = createContext(null);
 
+const getNestedValue = (obj, keyPath) => {
+  if (!obj || !keyPath) return null;
+  const parts = keyPath.split('.');
+  let current = obj;
+  for (const part of parts) {
+    if (current && typeof current === 'object' && part in current) {
+      current = current[part];
+    } else {
+      return null;
+    }
+  }
+  return typeof current === 'string' ? current : null;
+};
+
+const formatTranslation = (localeCode, key, params = {}) => {
+  const safeLocale = translations[localeCode] ? localeCode : 'en';
+  let text = getNestedValue(translations[safeLocale], key);
+  if (text === null && safeLocale !== 'en') {
+    text = getNestedValue(translations.en, key);
+  }
+  if (text === null) {
+    return typeof params === 'string' && params.length > 0 ? params : key;
+  }
+  if (params && typeof params === 'object') {
+    Object.entries(params).forEach(([paramKey, paramVal]) => {
+      text = text.replace(new RegExp(`\\{${paramKey}\\}`, 'g'), String(paramVal));
+    });
+  }
+  return text;
+};
+
+export function translateStatic(key, params = {}) {
+  let saved = 'en';
+  try {
+    const raw = localStorage.getItem('axiom_forge_locale');
+    if (raw && translations[raw]) saved = raw;
+  } catch (e) {}
+  return formatTranslation(saved, key, params);
+}
+
 export function I18nProvider({ children }) {
   const [locale, setLocaleState] = useState(() => {
     try {
       const saved = localStorage.getItem('axiom_forge_locale');
       if (saved && translations[saved]) return saved;
-      const navLang = navigator.language?.split('-')[0]?.toLowerCase();
-      if (navLang && translations[navLang]) return navLang;
     } catch (e) {
       // Fallback
     }
@@ -47,38 +85,8 @@ export function I18nProvider({ children }) {
     }
   }, []);
 
-  const getNestedValue = (obj, keyPath) => {
-    if (!obj || !keyPath) return null;
-    const parts = keyPath.split('.');
-    let current = obj;
-    for (const part of parts) {
-      if (current && typeof current === 'object' && part in current) {
-        current = current[part];
-      } else {
-        return null;
-      }
-    }
-    return typeof current === 'string' ? current : null;
-  };
-
   const t = useCallback((key, params = {}) => {
-    // 1. Look in active locale
-    let text = getNestedValue(translations[locale], key);
-    // 2. Fallback to English if missing
-    if (text === null && locale !== 'en') {
-      text = getNestedValue(translations.en, key);
-    }
-    // 3. Fallback to string default if provided, otherwise key itself
-    if (text === null) {
-      return typeof params === 'string' && params.length > 0 ? params : key;
-    }
-    // Interpolate {param}
-    if (params && typeof params === 'object') {
-      Object.entries(params).forEach(([paramKey, paramVal]) => {
-        text = text.replace(new RegExp(`\\{${paramKey}\\}`, 'g'), String(paramVal));
-      });
-    }
-    return text;
+    return formatTranslation(locale, key, params);
   }, [locale]);
 
   const value = useMemo(() => ({

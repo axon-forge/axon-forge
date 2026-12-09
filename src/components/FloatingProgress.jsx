@@ -19,21 +19,21 @@ import {
 } from 'lucide-react';
 import { useI18n, LanguageSelector } from '../i18n/I18nContext';
 
-// Progress phase display
+// Progress phase display (uses i18n keys)
 const PHASE_DISPLAY = {
-  'fetch-manifest': { label: 'Fetching Manifest', icon: Loader2 },
-  'manifest-expansion': { label: 'Expanding Structure', icon: Loader2 },
-  'generate-files': { label: 'Generating Code', icon: Loader2 },
-  'install-deps': { label: 'Configuring Environment', icon: Loader2 },
-  'pull-model': { label: 'Pulling Model', icon: Loader2 },
-  'save-project': { label: 'Saving Project', icon: Loader2 },
-  'push-github': { label: 'Pushing to GitHub', icon: Loader2 },
-  'deploy-vercel': { label: 'Deploying to Vercel', icon: Loader2 },
-  'verify-deployment': { label: 'Verifying Deployment', icon: Loader2 },
-  'paused': { label: 'Pauzirano', icon: Pause },
-  'stopped': { label: 'Prekinuto', icon: AlertCircle },
-  'complete': { label: 'Complete!', icon: CheckCircle2 },
-  'error': { label: 'Error', icon: AlertCircle }
+  'fetch-manifest': { key: 'floating.phaseFetchManifest', icon: Loader2 },
+  'manifest-expansion': { key: 'floating.phaseExpanding', icon: Loader2 },
+  'generate-files': { key: 'floating.phaseGenerating', icon: Loader2 },
+  'install-deps': { key: 'floating.phaseInstalling', icon: Loader2 },
+  'pull-model': { key: 'floating.phasePullingModel', icon: Loader2 },
+  'save-project': { key: 'floating.phaseSaving', icon: Loader2 },
+  'push-github': { key: 'floating.phasePushingGithub', icon: Loader2 },
+  'deploy-vercel': { key: 'floating.phaseDeployingVercel', icon: Loader2 },
+  'verify-deployment': { key: 'floating.phaseVerifying', icon: Loader2 },
+  'paused': { key: 'floating.phasePaused', icon: Pause },
+  'stopped': { key: 'floating.phaseStopped', icon: AlertCircle },
+  'complete': { key: 'floating.phaseComplete', icon: CheckCircle2 },
+  'error': { key: 'floating.phaseError', icon: AlertCircle }
 };
 
 function FloatingProgress() {
@@ -162,7 +162,7 @@ function FloatingProgress() {
           status: 'paused',
           offlineWaiting: false,
           pausedReason: null,
-          message: 'Generisanje je pauzirano.'
+          message: t('floating.msgPaused')
         }));
       }
     } catch (err) {
@@ -182,7 +182,7 @@ function FloatingProgress() {
           status: 'generating',
           offlineWaiting: false,
           pausedReason: null,
-          message: 'Nastavljam instalaciju zavisnosti i završne provere...'
+          message: t('floating.msgResumingDeps')
         }));
         await window.electronAPI.task.resumeGeneration(progress.projectId);
         return;
@@ -205,7 +205,7 @@ function FloatingProgress() {
           status: 'generating',
           offlineWaiting: false,
           pausedReason: null,
-          message: 'Generisanje se nastavlja...'
+          message: t('floating.msgResumingGen')
         }));
       }
     } catch (err) {
@@ -232,7 +232,7 @@ function FloatingProgress() {
           status: 'stopped',
           offlineWaiting: false,
           pausedReason: null,
-          message: 'Generisanje je prekinuto. Svi do sada generisani fajlovi su sačuvani na disku.'
+          message: t('floating.msgStoppedDisk')
         }));
       }
     } catch (err) {
@@ -252,7 +252,7 @@ function FloatingProgress() {
           status: 'generating',
           offlineWaiting: false,
           pausedReason: null,
-          message: 'Učitavanje sačuvanog stanja sa diska i nastavak...'
+          message: t('floating.msgLoadingCheckpoint')
         }));
         await window.electronAPI.task.resumeGeneration(progress.projectId);
       }
@@ -281,6 +281,7 @@ function FloatingProgress() {
   const isCompleteWarn = isComplete && hasWarnings;
 
   const phaseInfo = PHASE_DISPLAY[progress.phase] || PHASE_DISPLAY['fetch-manifest'];
+  const phaseLabel = t(phaseInfo.key);
   const PhaseIcon = isOfflineWaiting ? WifiOff : isCompleteWarn ? AlertCircle : phaseInfo.icon;
 
   if (isMinimized) {
@@ -293,7 +294,7 @@ function FloatingProgress() {
           <div className="flex items-center gap-2">
             <PhaseIcon className={`w-4 h-4 ${isRunning && !isPaused ? 'text-indigo-400 animate-spin' : isPaused || isCompleteWarn ? 'text-amber-400' : isComplete ? 'text-emerald-400' : 'text-slate-400'}`} />
             <span className="text-xs font-medium text-slate-300 truncate">
-              {isOfflineWaiting ? 'Offline Pause' : isPaused ? 'Pauzirano' : isCompleteWarn ? 'Upozorenja' : phaseInfo.label}
+              {isOfflineWaiting ? t('floating.offlinePause') : isPaused ? t('floating.pausedShort') : isCompleteWarn ? t('floating.warningsShort') : phaseLabel}
             </span>
           </div>
           <button
@@ -328,22 +329,22 @@ function FloatingProgress() {
           <div className="w-10 h-10 rounded-full bg-rose-500/20 text-rose-400 flex items-center justify-center mb-3">
             <AlertCircle className="w-5 h-5" />
           </div>
-          <h4 className="text-sm font-semibold text-white mb-1.5">Da li ste sigurni da želite da prekinete?</h4>
+          <h4 className="text-sm font-semibold text-white mb-1.5">{t('floating.stopConfirmTitle')}</h4>
           <p className="text-xs text-slate-400 mb-5 leading-relaxed max-w-[280px]">
-            Svi do sada generisani fajlovi ostaju sačuvani na disku. U bilo kom trenutku možete nastaviti generisanje tačno tamo gde ste stali.
+            {t('floating.stopConfirmDesc')}
           </p>
           <div className="flex gap-2 w-full justify-center">
             <button
               onClick={() => setShowStopConfirm(false)}
               className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-medium transition-colors"
             >
-              Odustani
+              {t('common.cancel')}
             </button>
             <button
               onClick={handleConfirmStop}
               className="px-4 py-2 rounded-lg bg-rose-600 text-white hover:bg-rose-500 text-xs font-semibold shadow-lg shadow-rose-600/20 transition-colors"
             >
-              Da, prekini generisanje
+              {t('floating.confirmStopBtn')}
             </button>
           </div>
         </div>
@@ -371,7 +372,7 @@ function FloatingProgress() {
           </div>
           <div>
             <h3 className="font-semibold text-white text-sm">
-              {isOfflineWaiting ? 'Čekam internet konekciju' : isPaused ? 'Generisanje pauzirano' : isStopped ? 'Generisanje zaustavljeno' : isCompleteWarn ? 'Završeno sa upozorenjima' : phaseInfo.label}
+              {isOfflineWaiting ? t('floating.offlineWaitingTitle') : isPaused ? t('floating.pausedTitle') : isStopped ? t('floating.interruptedTitle') : isCompleteWarn ? t('floating.completedWithWarnings') : phaseLabel}
             </h3>
             <div className="flex items-center gap-2">
               <p className="text-xs text-slate-500">Axon Forge</p>
@@ -421,7 +422,7 @@ function FloatingProgress() {
         <div className="space-y-1">
           <div className="flex items-center justify-between text-xs">
             <span className="text-slate-500">
-              {isOfflineWaiting ? 'Čekanje mreže' : isPaused ? 'Pauzirano' : isStopped ? 'Prekinuto' : isCompleteWarn ? 'Završeno uz upozorenja' : 'Progress'}
+              {isOfflineWaiting ? t('floating.waitingNetwork') : isPaused ? t('floating.pausedShort') : isStopped ? t('floating.stoppedShort') : isCompleteWarn ? t('floating.completedWithWarnings') : t('taskOverlay.progress')}
             </span>
             <span className="text-slate-400">{Math.round(progress.progress)}%</span>
           </div>
@@ -445,7 +446,7 @@ function FloatingProgress() {
           <div className="p-3 bg-amber-500/10 border border-amber-500/25 rounded-lg space-y-1.5 max-h-32 overflow-y-auto window-no-drag">
             <p className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              Preostala upozorenja ({warningsList.length})
+              {t('floating.remainingWarnings', { count: warningsList.length })}
             </p>
             <ul className="space-y-1 text-[11px] text-amber-200/90 list-disc pl-4">
               {warningsList.map((w, idx) => (
@@ -554,16 +555,16 @@ function FloatingProgress() {
                 title={t('floating.resumeTooltip')}
               >
                 <Play className="w-3.5 h-3.5" />
-                {isOfflineWaiting ? 'Nastavi sada' : t('common.resume')}
+                {isOfflineWaiting ? t('floating.resumeNow') : t('common.resume')}
               </button>
               <button
                 onClick={handleRequestStop}
                 disabled={isActionLoading}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 transition-colors text-xs font-medium"
-                title="Prekini generisanje"
+                title={t('floating.stopTooltip')}
               >
                 <X className="w-3.5 h-3.5" />
-                Prekini
+                {t('common.stop')}
               </button>
             </>
           )}
@@ -576,7 +577,7 @@ function FloatingProgress() {
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 shadow-md shadow-indigo-600/20 transition-colors text-xs font-semibold"
             >
               <Play className="w-3.5 h-3.5" />
-              Nastavi tamo gde je stao
+              {t('floating.resumeWhereStopped')}
             </button>
           )}
 
@@ -588,7 +589,7 @@ function FloatingProgress() {
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500/20 transition-colors text-xs font-medium"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Pokušaj ponovo
+              {t('common.retry')}
             </button>
           )}
         </div>
@@ -604,7 +605,7 @@ function FloatingProgress() {
             }`}
           >
             {isCompleteWarn ? <AlertCircle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-            {isCompleteWarn ? 'Zatvori' : 'Završi'}
+            {isCompleteWarn ? t('common.close') : t('common.finish')}
           </button>
         )}
       </div>

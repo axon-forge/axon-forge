@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { translateStatic } from '../i18n/I18nContext';
 
 let activeProjectId = null;
 
@@ -536,11 +537,11 @@ window.electronAPI = {
               liveCode: savedCodePreview,
               message: checkpoint.status === 'paused'
                 ? (checkpoint.offlineWaiting
-                    ? 'Nema internet konekcije — nastavljamo sa instalacijom paketa kada budemo ponovo online.'
-                    : `Generisanje pauzirano (${completedCount}/${totalCount} fajlova)`)
+                    ? translateStatic('ipc.offlineWaiting')
+                    : translateStatic('ipc.pausedCount', { completed: completedCount, total: totalCount }))
                 : checkpoint.status === 'stopped'
-                ? `Generisanje prekinuto (${completedCount}/${totalCount} fajlova sačuvano)`
-                : `Checkpoint: ${completedCount}/${totalCount} fajlova generisano`,
+                ? translateStatic('ipc.stoppedCount', { completed: completedCount, total: totalCount })
+                : translateStatic('ipc.checkpointCount', { completed: completedCount, total: totalCount }),
               progress: calcProgress,
               hasWarnings: Boolean(checkpoint.hasWarnings || (Array.isArray(checkpoint.warnings) && checkpoint.warnings.length > 0)),
               warnings: Array.isArray(checkpoint.warnings) ? checkpoint.warnings : [],

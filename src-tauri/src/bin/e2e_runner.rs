@@ -53,7 +53,7 @@ async fn main() {
             "projectId": project_id,
             "phase": "initializing",
             "status": "generating",
-            "message": format!("Pokretanje headless E2E generisanja za manifest '{}' (model: {})...", manifest_id, model_id),
+            "message": format!("Starting headless E2E generation for manifest '{}' (model: {})...", manifest_id, model_id),
             "progress": 0.5
         })
     );

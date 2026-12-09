@@ -2,9 +2,11 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useAppStore } from '../hooks/useAppStore';
 import ReviewModal from '../components/ReviewModal';
 import { GitPullRequest, CheckCircle2, Clock, XCircle, RefreshCw, Layers } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 
 export default function AgencyDashboard() {
   const { projects, loadProjects } = useAppStore();
+  const { t } = useI18n();
   const [proposals, setProposals] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedProposal, setSelectedProposal] = useState(null);
@@ -65,10 +67,10 @@ export default function AgencyDashboard() {
         <div>
           <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-3">
             <GitPullRequest className="w-7 h-7 text-indigo-400" />
-            Agency Master Review Dashboard
+            {t('agency.title')}
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Pregled pristiglih klijentskih predloga, koda i odobravanje izmena u repozitorijum.
+            {t('agency.subtitle')}
           </p>
         </div>
 
@@ -77,7 +79,7 @@ export default function AgencyDashboard() {
           className="btn-secondary text-xs px-4 py-2 flex items-center gap-2 self-start md:self-auto"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-          Osveži Predloge
+          {t('agency.refreshProposals')}
         </button>
       </div>
 
@@ -85,7 +87,7 @@ export default function AgencyDashboard() {
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="card p-4 flex items-center justify-between">
           <div>
-            <p className="text-xs font-medium text-slate-400">Na Čekanju Pregleda</p>
+            <p className="text-xs font-medium text-slate-400">{t('agency.pendingReview')}</p>
             <p className="text-2xl font-bold text-amber-400 mt-1">{pendingCount}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-400">
@@ -95,7 +97,7 @@ export default function AgencyDashboard() {
 
         <div className="card p-4 flex items-center justify-between">
           <div>
-            <p className="text-xs font-medium text-slate-400">Odobreni Predlozi</p>
+            <p className="text-xs font-medium text-slate-400">{t('agency.approvedProposals')}</p>
             <p className="text-2xl font-bold text-emerald-400 mt-1">{approvedCount}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-400">
@@ -105,7 +107,7 @@ export default function AgencyDashboard() {
 
         <div className="card p-4 flex items-center justify-between">
           <div>
-            <p className="text-xs font-medium text-slate-400">Odbijeni Predlozi</p>
+            <p className="text-xs font-medium text-slate-400">{t('agency.rejectedProposals')}</p>
             <p className="text-2xl font-bold text-rose-400 mt-1">{rejectedCount}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-rose-500/10 flex items-center justify-center text-rose-400">
@@ -115,7 +117,7 @@ export default function AgencyDashboard() {
 
         <div className="card p-4 flex items-center justify-between">
           <div>
-            <p className="text-xs font-medium text-slate-400">Ukupno Projekata</p>
+            <p className="text-xs font-medium text-slate-400">{t('agency.totalProjects')}</p>
             <p className="text-2xl font-bold text-indigo-400 mt-1">{projects.length}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-indigo-500/10 flex items-center justify-center text-indigo-400">
@@ -136,7 +138,7 @@ export default function AgencyDashboard() {
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
             }`}
           >
-            {filter === 'all' ? 'Svi Predlozi' : filter.replace('_', ' ')}
+            {filter === 'all' ? t('agency.allProposals') : filter.replace('_', ' ')}
           </button>
         ))}
       </div>
@@ -167,7 +169,7 @@ export default function AgencyDashboard() {
                   "{proposal.prompt}"
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Projekat: <span className="font-mono text-slate-300">{proposal.projectId}</span>
+                  {t('agency.projectLabel')} <span className="font-mono text-slate-300">{proposal.projectId}</span>
                 </p>
               </div>
 
@@ -179,7 +181,7 @@ export default function AgencyDashboard() {
                   onClick={() => setSelectedProposal(proposal)}
                   className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg transition-colors shadow-md shadow-indigo-600/20"
                 >
-                  Pregledaj Izmene
+                  {t('agency.reviewChangesBtn')}
                 </button>
               </div>
             </div>
@@ -188,9 +190,9 @@ export default function AgencyDashboard() {
       ) : (
         <div className="card p-12 text-center text-slate-500 space-y-2">
           <GitPullRequest className="w-10 h-10 mx-auto text-slate-600" />
-          <p className="font-medium text-slate-400">Nema pronađenih klijentskih predloga u ovom filteru.</p>
+          <p className="font-medium text-slate-400">{t('agency.emptyTitle')}</p>
           <p className="text-xs text-slate-500 max-w-sm mx-auto">
-            Kada klijenti u Client Mode-u pošalju izmenu, njihove predložene grane i diff-ovi će se pojaviti ovde za vaš pregled.
+            {t('agency.emptyDesc')}
           </p>
         </div>
       )}

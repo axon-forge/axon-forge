@@ -235,7 +235,7 @@ pub async fn run_deeptech_rust_check_test_and_heal(
         return RustVerifyReport {
             cargo_available: false,
             warnings: vec![
-                "Rust toolchain (`cargo`) nije pronađen na PATH-u — instaliraj rustup/cargo za automatsku DeepTech proveru i testiranje.".to_string(),
+                "Rust toolchain (`cargo`) not found on PATH — install rustup/cargo for automated DeepTech compilation and testing.".to_string(),
             ],
             ..Default::default()
         };
@@ -284,7 +284,7 @@ pub async fn run_deeptech_rust_check_test_and_heal(
                         .flat_map(|(f, errs)| errs.into_iter().take(1).map(move |e| format!("{}: {}", f, e)))
                         .take(4)
                         .collect();
-                    report.warnings.push(format!("DeepTech Rust cargo check greške: {}", summary.join(" | ")));
+                    report.warnings.push(format!("DeepTech Rust cargo check errors: {}", summary.join(" | ")));
                     return report;
                 }
 
@@ -363,7 +363,7 @@ pub async fn run_deeptech_rust_check_test_and_heal(
                     reconcile_deeptech_runtime_modules(proj_dir);
                 } else {
                     if !err_summary.is_empty() {
-                        report.warnings.push(format!("DeepTech Rust cargo check greške: {}", err_summary.join(" | ")));
+                        report.warnings.push(format!("DeepTech Rust cargo check errors: {}", err_summary.join(" | ")));
                     }
                     break;
                 }
@@ -403,7 +403,7 @@ pub async fn run_deeptech_rust_check_test_and_heal(
                 }
                 if test_round == 2 {
                     report.warnings.push(format!(
-                        "DeepTech `cargo test --workspace` neuspešan ({} passed, {} failed).",
+                        "DeepTech `cargo test --workspace` failed ({} passed, {} failed).",
                         passed, failed
                     ));
                     return report;
@@ -463,7 +463,7 @@ pub async fn run_deeptech_rust_check_test_and_heal(
                     }
                 }
                 report.warnings.push(format!(
-                    "DeepTech `cargo test --workspace` neuspešan ({} passed, {} failed).",
+                    "DeepTech `cargo test --workspace` failed ({} passed, {} failed).",
                     passed, failed
                 ));
                 return report;
@@ -480,14 +480,15 @@ pub async fn run_deeptech_rust_check_test_and_heal(
 
 pub fn build_python_degraded_recommendation(torch_available: bool, pytest_available: bool) -> String {
     let missing = match (torch_available, pytest_available) {
-        (false, false) => "PyTorch (`torch`) i `pytest`",
+        (false, false) => "PyTorch (`torch`) and `pytest`",
         (false, true) => "PyTorch (`torch`)",
         (true, false) => "`pytest`",
         (true, true) => "",
     };
+    let verb = if !torch_available && !pytest_available { "are" } else { "is" };
     format!(
-        "Python /lab prošao `py_compile` + AST proveru bez grešaka (degradirani režim jer {} nisu instalirani lokalno). Preporuka za punu verifikaciju tenzora i `.safetensors` eksporta: `pip install -r lab/requirements.txt` (ili `pip install torch safetensors tokenizers pydantic pytest`).",
-        missing
+        "Python /lab passed `py_compile` + AST syntax verification cleanly (degraded mode because {} {} not installed locally). Recommended for full tensor and `.safetensors` verification: `pip install -r lab/requirements.txt` (or `pip install torch safetensors tokenizers pydantic pytest`).",
+        missing, verb
     )
 }
 
@@ -566,7 +567,7 @@ pub async fn run_deeptech_python_verify_and_heal(
     }
 
     let Some((prog, prefix_args)) = find_python_binary() else {
-        let rec = "Python 3.10+ nije pronađen na PATH-u — preskačem py_compile/pytest proveru. Instaliraj Python 3.10+ i pokreni: `pip install -r lab/requirements.txt`.".to_string();
+        let rec = "Python 3.10+ not found on PATH — skipping py_compile/pytest verification. Install Python 3.10+ and run: `pip install -r lab/requirements.txt`.".to_string();
         return PythonVerifyReport {
             python_available: false,
             degraded_mode: true,
@@ -624,7 +625,7 @@ pub async fn run_deeptech_python_verify_and_heal(
                         .map(|(f, e)| format!("{}: {}", f, e))
                         .collect::<Vec<_>>()
                         .join(" | ");
-                    report.warnings.push(format!("Python py_compile/AST greške: {}", msg));
+                    report.warnings.push(format!("Python py_compile/AST errors: {}", msg));
                     return report;
                 }
                 report.heal_rounds = round;
@@ -718,7 +719,7 @@ pub async fn run_deeptech_python_verify_and_heal(
                 if pt_round == 2 {
                     report.pytest_ok = Some(false);
                     let snippet: String = combined.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
-                    report.warnings.push(format!("Python pytest neuspešan: {}", snippet));
+                    report.warnings.push(format!("Python pytest failed: {}", snippet));
                     return report;
                 }
 
@@ -782,7 +783,7 @@ pub async fn run_deeptech_python_verify_and_heal(
                     }
                 }
                 report.pytest_ok = Some(false);
-                report.warnings.push("Python pytest neuspešan; pogledaj `.axiom/deeptech_verify_report.json`.".to_string());
+                report.warnings.push("Python pytest failed; inspect `.axiom/deeptech_verify_report.json`.".to_string());
                 return report;
             }
             Err(e) => {
@@ -871,7 +872,7 @@ mod tests {
         assert_eq!(parse_cargo_test_counts(test_out), (10, 2));
 
         let rec = build_python_degraded_recommendation(false, false);
-        assert!(rec.contains("PyTorch (`torch`) i `pytest`") && rec.contains("pip install -r lab/requirements.txt"));
+        assert!(rec.contains("PyTorch (`torch`) and `pytest`") && rec.contains("pip install -r lab/requirements.txt"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

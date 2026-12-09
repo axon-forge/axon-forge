@@ -10,6 +10,7 @@ import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import Editor, { DiffEditor, loader } from '@monaco-editor/react';
 import CopilotWidget from '../components/CopilotWidget';
 import GeneralTestsModal from '../components/GeneralTestsModal';
+import { useI18n } from '../i18n/I18nContext';
 
 // Configure Monaco to load locally from public/vs folder to prevent any CDN network errors or offline crashes
 loader.config({
@@ -179,6 +180,7 @@ function AIPanel({
   externalPrompt,
   onClearExternalPrompt
 }) {
+  const { t } = useI18n();
   const [messages, setMessages] = useState([
     { role: 'assistant', content: 'Hello! I\'m connected to your local Ollama model. Tell me what you\'d like to change.' }
   ]);
@@ -199,17 +201,17 @@ function AIPanel({
   }, [externalPrompt]);
 
   useEffect(() => {
-    // Slušamo direktivu
+    // Listen for AI directive
     console.log("[AIPanel] Registering onAiDirective listener");
     const unsubDirective = window.electronAPI.editor.onAiDirective(({ directive, optimizedPrompt, scope }) => {
       console.log("[AIPanel] Received directive:", directive, "Scope:", scope);
       setMessages(m => [...m, { 
         role: 'system', 
-        content: `**IK Firewall Audit Završen**\n\n**Identifikovan Opseg (Scope):**\n\`${scope || 'ceo fajl'}\`\n\n**Optimizovan Prompt:**\n${optimizedPrompt}\n\n**Agent Directive:**\n${directive}` 
+        content: `**${t('editor.ikFirewallTitle')}**\n\n**${t('editor.ikFirewallScope')}**\n\`${scope || t('editor.ikFirewallWholeFile')}\`\n\n**${t('editor.ikFirewallOptPrompt')}**\n${optimizedPrompt}\n\n**${t('editor.ikFirewallDirective')}**\n${directive}` 
       }]);
     });
 
-    // Slušamo strim
+    // Listen for AI chunk stream
     console.log("[AIPanel] Registering onAiChunk listener");
     const unsubChunk = window.electronAPI.editor.onAiChunk(({ token }) => {
       setMessages(m => {
@@ -493,7 +495,7 @@ function AIPanel({
               <button
                 onClick={onClearVisualContext}
                 className="text-slate-400 hover:text-white ml-2 text-xs font-bold shrink-0"
-                title="Ukloni vizuelni element"
+                title={t('editor.removeVisualElement')}
               >
                 ✕
               </button>
@@ -536,6 +538,7 @@ export default function EditorPage() {
   const { projectId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const { t } = useI18n();
 
   const queryParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const proposalId = queryParams.get('proposalId');
@@ -562,7 +565,7 @@ export default function EditorPage() {
       navigate('/agency-dashboard');
     } catch (err) {
       console.error('Failed to approve proposal from editor:', err);
-      alert('Greška pri spajanju predloga: ' + (err?.message || err));
+      alert(t('editor.mergeError', { error: err?.message || err }));
     }
   };
 
@@ -1345,7 +1348,7 @@ export default function EditorPage() {
       : compileError;
     if (!errObj) return false;
     setHealingInProgress(true);
-    setHealStatus('Započinjem popravku...');
+    setHealStatus(t('editor.healingStart'));
     try {
       const locatedPath = await window.electronAPI?.server?.locateErrorFile?.(
         projectId,
@@ -1384,9 +1387,9 @@ export default function EditorPage() {
       return false;
     } catch (err) {
       console.error("Auto-healing error:", err);
-      setHealStatus('Greška pri popravci: ' + err.toString());
+      setHealStatus(t('editor.healingFailed', { error: err.toString() }));
       setServerLogs(prev => [...prev, {
-        text: '> [AI Auto-Healing Greška] ' + err.toString(),
+        text: t('editor.healingTerminalPrefix', { error: err.toString() }),
         type: 'error',
         id: Date.now()
       }]);
@@ -1464,9 +1467,9 @@ export default function EditorPage() {
         return;
       }
 
-      setHealStatus('AI priprema ispravku u asistentu...');
+      setHealStatus(t('editor.healingAiAssist'));
       setAiExternalPrompt(
-        `Popravi tačnu compile/runtime grešku u fajlu \`${errFilePath}\` bez promene UI dizajna ili funkcionalnosti:\n\n${errMessage}\n\nPronađi uzrok greške (npr. nedostajući import, pogrešan tip ili eksport) i ispravi isključivo ono što uzrokuje grešku.`
+        t('editor.healPrompt', { filePath: errFilePath, errMessage })
       );
       setTimeout(() => setHealStatus(''), 2500);
       return;
@@ -1490,7 +1493,7 @@ export default function EditorPage() {
 
     const promptText = explicitPrompt
       ? explicitPrompt
-      : `Unapredi prikaz i funkcionalnost ovog fajla (${targetFile?.path || 'trenutna stranica'}): 1) Ukloni sve early-return blokade za sesiju (if (!session) return Loading ili if (status === 'unauthenticated') return Log in) kako bi se stranica odmah prikazala u preview modu; 2) Inicijalizuj useState sa 4 do 6 realističnih domenskih mock stavki (ili kompletnim podacima za grafikone) tako da interfejs nikada ne bude prazan; 3) Primeni moderan, responzivan Tailwind dizajn (max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8, kartice sa rounded-xl border shadow-sm, dugmad sa inline-flex items-center gap-2).`;
+      : t('editor.improvePrompt', { filePath: targetFile?.path || 'current page' });
 
     setAiExternalPrompt(promptText);
   }, [activeTab, activePreviewFile, compileError, currentPreviewRoute, extractErrorSourceCandidate, files, handleHealError, openFile, previewRuntimeError, projectId, resolveLocalFileBySuffixOrBasename, resolveRouteToFile]);
@@ -1534,7 +1537,7 @@ export default function EditorPage() {
       if (tracker.inFlight) return;
       tracker.inFlight = true;
       tracker.attemptsBySig[activeSig] = prevAttempts + 1;
-      setHealStatus(`⚡ Automatska AI popravka (${prevAttempts + 1}/2)...`);
+      setHealStatus(t('editor.healingAutoStatus', { attempt: prevAttempts + 1 }));
       try {
         await handleAIFixCurrentPage();
       } catch (err) {
@@ -1556,18 +1559,18 @@ export default function EditorPage() {
     if (!missingPackage) return;
     if (!window.electronAPI.server.installPackage) {
       console.error("installPackage API is not defined.");
-      setInstallStatus('Greška: API nije učitan. Osvežite stranu (Ctrl+R/F5).');
+      setInstallStatus(t('editor.pkgApiMissing'));
       return;
     }
     setInstallingPackage(true);
-    setInstallStatus('Instaliram paket...');
+    setInstallStatus(t('editor.pkgInstalling'));
     try {
       const success = await window.electronAPI.server.installPackage(
         projectId,
         missingPackage
       );
       if (success) {
-        setInstallStatus('Paket uspešno instaliran! Ponovo pokrećem server...');
+        setInstallStatus(t('editor.pkgInstalledRestart'));
         setMissingPackage(null);
         
         if (serverRunning) {
@@ -1584,11 +1587,11 @@ export default function EditorPage() {
           }
         }
       } else {
-        setInstallStatus('Greška pri instalaciji: npm install nije uspeo.');
+        setInstallStatus(t('editor.pkgInstallFailed'));
       }
     } catch (err) {
-      console.error("Greška pri instalaciji paketa:", err);
-      setInstallStatus('Greška pri instalaciji: ' + err.toString());
+      console.error("Package installation failed:", err);
+      setInstallStatus(t('editor.pkgInstallErr', { error: err.toString() }));
     } finally {
       setInstallingPackage(false);
     }
@@ -1884,7 +1887,7 @@ export default function EditorPage() {
           || detailsStackFile;
         const errTime = Date.now();
         setPreviewRuntimeError({
-          message: data.message || 'Nepoznata runtime greška',
+          message: data.message || t('editor.unknownRuntimeError'),
           details: data.details || data.message || '',
           sourceFile: cleanSourceFile,
           path: routeRef,
@@ -1966,7 +1969,10 @@ export default function EditorPage() {
           if (promptInput) {
             promptInput.focus();
             if (payload.text) {
-              promptInput.placeholder = `Opiši izmenu za <${payload.tagName || 'element'}> "${payload.text.substring(0, 25)}..."`;
+              promptInput.placeholder = t('editor.visualPlaceholder', {
+                tag: payload.tagName || 'element',
+                text: payload.text.substring(0, 25)
+              });
             }
           }
         }, 100);
@@ -2609,7 +2615,7 @@ export default function EditorPage() {
                 setIsEditingTitle(true);
               }}
               className="text-sm font-semibold text-white hover:text-indigo-300 cursor-pointer flex items-center gap-1.5 group select-none transition-colors"
-              title="Klikni da preimenuješ projekat"
+              title={t('editor.renameProjectTooltip')}
             >
               {project?.name || projectId}
               <span className="text-[11px] text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity">✏️</span>
@@ -2656,13 +2662,13 @@ export default function EditorPage() {
           }`}
         >
           {isServerStarting ? (
-            <><Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" /> Pokretanje servera...</>
+            <><Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" /> {t('editor.startingServer')}</>
           ) : isServerStopping ? (
-            <><Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" /> Zaustavljanje...</>
+            <><Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" /> {t('editor.stoppingServer')}</>
           ) : serverRunning ? (
-            <><div className="w-2 h-2 rounded-sm bg-red-400" /> Stop Server</>
+            <><div className="w-2 h-2 rounded-sm bg-red-400" /> {t('editor.stopServerBtn')}</>
           ) : (
-            <><div className="w-0 h-0 border-t-[5px] border-t-transparent border-l-[8px] border-l-emerald-400 border-b-[5px] border-b-transparent ml-0.5" /> Start Server</>
+            <><div className="w-0 h-0 border-t-[5px] border-t-transparent border-l-[8px] border-l-emerald-400 border-b-[5px] border-b-transparent ml-0.5" /> {t('editor.startDevServer')}</>
           )}
         </button>
         
@@ -2717,7 +2723,7 @@ export default function EditorPage() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-white uppercase tracking-wider">
-                  Režim Dorade Klijentskog Predloga
+                  {t('editor.proposalRefineMode')}
                 </span>
                 <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
                   {proposalBranch}
@@ -2725,7 +2731,7 @@ export default function EditorPage() {
               </div>
               {proposalPrompt && (
                 <p className="text-xs text-slate-400 truncate mt-0.5">
-                  Zahtev klijenta: <span className="text-slate-200 font-medium">"{proposalPrompt}"</span>
+                  {t('editor.clientRequest')} <span className="text-slate-200 font-medium">"{proposalPrompt}"</span>
                 </p>
               )}
             </div>
@@ -2736,7 +2742,7 @@ export default function EditorPage() {
               onClick={handleCancelProposalReview}
               className="px-3.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-xs font-medium transition-colors"
             >
-              Otkaži / Vrati na Main
+              {t('editor.cancelReturnMain')}
             </button>
 
             <button
@@ -2744,7 +2750,7 @@ export default function EditorPage() {
               className="px-4 py-1.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white text-xs font-semibold shadow-lg shadow-emerald-600/20 transition-all flex items-center gap-1.5"
             >
               <Check className="w-3.5 h-3.5" />
-              Odobri i Spoji u Main
+              {t('editor.approveMergeMain')}
             </button>
           </div>
         </div>
@@ -2847,8 +2853,8 @@ export default function EditorPage() {
               if (usesResend) {
                 integrationsList.push({
                   id: 'resend',
-                  name: 'Resend (Email)',
-                  desc: 'Detektovan je servis za slanje e-pošte. Potrebno je da kreirate nalog i preuzmete API ključ.',
+                  name: t('editor.resendName'),
+                  desc: t('editor.resendDesc'),
                   signupUrl: 'https://resend.com/signup',
                   envVar: 'RESEND_API_KEY'
                 });
@@ -2859,8 +2865,8 @@ export default function EditorPage() {
               if (usesStripe) {
                 integrationsList.push({
                   id: 'stripe',
-                  name: 'Stripe (Naplata)',
-                  desc: 'Detektovana je Stripe integracija za plaćanja. Potrebno je da postavite API ključ i webhook tajnu.',
+                  name: t('editor.stripeName'),
+                  desc: t('editor.stripeDesc'),
                   signupUrl: 'https://dashboard.stripe.com/register',
                   envVar: 'STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET'
                 });
@@ -2871,8 +2877,8 @@ export default function EditorPage() {
               if (usesSupabase) {
                 integrationsList.push({
                   id: 'supabase',
-                  name: 'Supabase (Baza & Auth)',
-                  desc: 'Detektovana je Supabase integracija. Potrebno je da unesete URL projekta i anonimni ključ.',
+                  name: t('editor.supabaseName'),
+                  desc: t('editor.supabaseDesc'),
                   signupUrl: 'https://supabase.com/dashboard/sign-in',
                   envVar: 'NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY'
                 });
@@ -2883,8 +2889,8 @@ export default function EditorPage() {
               if (usesPrisma) {
                 integrationsList.push({
                   id: 'prisma',
-                  name: 'Prisma (Baza podataka)',
-                  desc: 'Detektovano je upravljanje bazom podataka preko Prisma. Osigurajte da je baza sinhronizovana.',
+                  name: t('editor.prismaName'),
+                  desc: t('editor.prismaDesc'),
                   signupUrl: null,
                   envVar: 'DATABASE_URL'
                 });
@@ -2892,13 +2898,13 @@ export default function EditorPage() {
 
               const handlePrismaGenerate = async () => {
                 setIsPrismaGenerating(true);
-                setPrismaResult({ type: 'info', message: 'Generisanje Prisma klijenta je u toku...' });
+                setPrismaResult({ type: 'info', message: t('editor.prismaGenerating') });
                 const res = await window.electronAPI.project.runPrismaGenerate(projectId);
                 setIsPrismaGenerating(false);
                 if (res.success) {
-                  setPrismaResult({ type: 'success', message: 'Prisma klijent je uspešno generisan!' });
+                  setPrismaResult({ type: 'success', message: t('editor.prismaSuccess') });
                 } else {
-                  setPrismaResult({ type: 'error', message: `Greška pri generisanju: ${res.error}` });
+                  setPrismaResult({ type: 'error', message: t('editor.prismaError', { error: res.error }) });
                 }
               };
 
@@ -2916,7 +2922,7 @@ export default function EditorPage() {
                         onClick={goPreviewBack}
                         disabled={previewHistoryIdx <= 0}
                         className="p-1 text-slate-500 hover:text-indigo-600 hover:bg-slate-200/70 rounded transition-colors disabled:opacity-30 disabled:pointer-events-none"
-                        title="Nazad"
+                        title={t('common.back')}
                       >
                         <ChevronLeft className="w-3.5 h-3.5" />
                       </button>
@@ -2925,7 +2931,7 @@ export default function EditorPage() {
                         onClick={goPreviewForward}
                         disabled={previewHistoryIdx >= previewHistory.length - 1}
                         className="p-1 text-slate-500 hover:text-indigo-600 hover:bg-slate-200/70 rounded transition-colors disabled:opacity-30 disabled:pointer-events-none"
-                        title="Napred"
+                        title={t('editor.forward')}
                       >
                         <ChevronRight className="w-3.5 h-3.5" />
                       </button>
@@ -2961,7 +2967,7 @@ export default function EditorPage() {
                         <button
                           onClick={handleReloadPreview}
                           className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded transition-colors"
-                          title="Osveži Preview stranicu"
+                          title={t('editor.reloadPreviewTitle')}
                         >
                           <RotateCw className={`w-3 h-3 ${iframeLoading ? 'animate-spin text-indigo-600' : ''}`} />
                         </button>
@@ -2973,7 +2979,7 @@ export default function EditorPage() {
                             window.electronAPI?.shell?.openExternal?.(target);
                           }}
                           className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded transition-colors"
-                          title="Otvori u sistemskom browser-u"
+                          title={t('editor.openExternalBrowserTitle')}
                         >
                           <ExternalLink className="w-3 h-3" />
                         </button>
@@ -2989,10 +2995,10 @@ export default function EditorPage() {
                           } catch {}
                         }}
                         className="flex items-center gap-1 px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded text-[10px] font-mono shrink-0 transition-colors"
-                        title={`Kopiraj Expo Go link: ${expoGoUrl}`}
+                        title={t('editor.copyExpoGoTitle', { url: expoGoUrl })}
                       >
                         {expoUrlCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                        <span>{expoUrlCopied ? 'Kopirano' : 'Expo Go'}</span>
+                        <span>{expoUrlCopied ? t('editor.copied') : 'Expo Go'}</span>
                       </button>
                     )}
                     <div className="flex items-center bg-slate-200 p-0.5 rounded gap-1 text-[10px]">
@@ -3003,9 +3009,9 @@ export default function EditorPage() {
                             ? 'bg-white text-indigo-600 font-bold shadow-sm'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
-                        title="Interakcija: Kliktanje na dugmad, menije, forme i linkove radi normalno u pregledaču"
+                        title={t('editor.interactTitle')}
                       >
-                        <MousePointer className="w-3 h-3" /> Interakcija
+                        <MousePointer className="w-3 h-3" /> {t('editor.interactLabel')}
                       </button>
                       <button
                         onClick={() => setIsInspectMode(true)}
@@ -3014,7 +3020,7 @@ export default function EditorPage() {
                             ? 'bg-indigo-600 text-white font-bold shadow-sm'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
-                        title="Live Edit mod: Klikni na bilo koji element u aplikaciji da ga izmeniš pomoću AI asistenta"
+                        title={t('editor.liveEditTitle')}
                       >
                         <Crosshair className="w-3 h-3" /> Live Edit
                       </button>
@@ -3024,17 +3030,17 @@ export default function EditorPage() {
                       onClick={() => handleAIFixCurrentPage()}
                       disabled={healingInProgress}
                       className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded shadow-sm transition-all shrink-0 ml-1 disabled:opacity-50"
-                      title="Zatraži od AI-ja da analizira i popravi trenutnu stranicu ako je prazna ili ima problem sa prikazom"
+                      title={t('editor.aiFixPageTitle')}
                     >
                       {healingInProgress ? (
                         <>
                           <Loader2 className="w-3 h-3 animate-spin text-indigo-200" />
-                          <span>{healStatus || 'Analiziram...'}</span>
+                          <span>{healStatus || t('editor.analyzing')}</span>
                         </>
                       ) : (
                         <>
                           <Sparkles className="w-3 h-3 text-indigo-200" />
-                          <span>AI Popravi prikaz</span>
+                          <span>{t('editor.aiFixPageBtn')}</span>
                         </>
                       )}
                     </button>
@@ -3042,14 +3048,14 @@ export default function EditorPage() {
                       <button
                         onClick={async () => {
                           setShowTerminal(true);
-                          setStatusMsg('Pokrećem native Rust/Tauri prozor...');
+                          setStatusMsg(t('editor.launchingTauri'));
                           const res = await window.electronAPI.server.launchNativeTauri(projectId);
                           if (!res?.success && res?.error) {
-                            setStatusMsg(`Tauri greška: ${res.error}`);
+                            setStatusMsg(t('editor.tauriError', { error: res.error }));
                           }
                         }}
                         className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-semibold text-amber-100 bg-amber-600 hover:bg-amber-500 rounded shadow-sm transition-all shrink-0 ml-1"
-                        title="Pokreni native Rust / Tauri v2 desktop prozor (sa deljenim Cargo kešom)"
+                        title={t('editor.tauriLaunchTitle')}
                       >
                         <Play className="w-3 h-3" />
                         <span>Run Native Rust</span>
@@ -3063,20 +3069,20 @@ export default function EditorPage() {
                       <div className="flex items-center justify-between text-xs font-semibold">
                         <div className="flex items-center gap-2">
                           <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                          <span>Detektovani servisi ({integrationsList.length}): {integrationsList.map(i => i.name).join(', ')}</span>
+                          <span>{t('editor.detectedServices', { count: integrationsList.length, services: integrationsList.map(i => i.name).join(', ') })}</span>
                         </div>
                         <div className="flex items-center gap-3">
                           <button 
                             onClick={() => setIntegrationsExpanded(!integrationsExpanded)}
                             className="text-[10px] text-amber-700 hover:text-amber-900 underline font-bold uppercase"
                           >
-                            {integrationsExpanded ? 'Sakrij detalje' : 'Prikaži detalje'}
+                            {integrationsExpanded ? t('editor.hideDetails') : t('editor.showDetails')}
                           </button>
                           <button 
                             onClick={() => navigate(`/projects/${projectId}/config`)}
                             className="flex items-center gap-1 bg-amber-600 hover:bg-amber-700 text-white px-2 py-0.5 rounded text-[10px] font-bold shadow-sm transition-colors"
                           >
-                            <Settings className="w-3 h-3" /> Podesi ENV
+                            <Settings className="w-3 h-3" /> {t('editor.configureEnv')}
                           </button>
                         </div>
                       </div>
@@ -3100,7 +3106,7 @@ export default function EditorPage() {
                                     onClick={() => window.electronAPI.shell.openExternal(item.signupUrl)}
                                     className="text-[10px] font-bold text-indigo-600 hover:text-indigo-850 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 px-2 py-1 rounded transition-colors"
                                   >
-                                    Registracija
+                                    {t('editor.register')}
                                   </button>
                                 )}
                                 
@@ -3113,10 +3119,10 @@ export default function EditorPage() {
                                     {isPrismaGenerating ? (
                                       <>
                                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                        Generisanje...
+                                        {t('editor.generatingShort')}
                                       </>
                                     ) : (
-                                      'Generiši Prisma Client'
+                                      t('editor.generatePrismaClient')
                                     )}
                                   </button>
                                 )}
@@ -3131,7 +3137,7 @@ export default function EditorPage() {
                               'bg-blue-50 text-blue-855 border-blue-200'
                             }`}>
                               <span className="truncate">{prismaResult.message}</span>
-                              <button onClick={() => setPrismaResult(null)} className="hover:text-slate-950 font-bold">Zatvori</button>
+                              <button onClick={() => setPrismaResult(null)} className="hover:text-slate-950 font-bold">{t('common.close')}</button>
                             </div>
                           )}
                         </div>
@@ -3166,11 +3172,11 @@ export default function EditorPage() {
                             <span className="truncate font-medium">
                               {previewRuntimeError ? (
                                 <>
-                                  Runtime greška na ruti <code className="bg-rose-900/60 px-1 py-0.5 rounded text-rose-300 font-mono">{previewRuntimeError.path || currentPreviewRoute}</code>: {previewRuntimeError.message}
+                                  {t('editor.runtimeRouteError')} <code className="bg-rose-900/60 px-1 py-0.5 rounded text-rose-300 font-mono">{previewRuntimeError.path || currentPreviewRoute}</code>: {previewRuntimeError.message}
                                 </>
                               ) : (
                                 <>
-                                  Greška u <code className="bg-rose-900/60 px-1 py-0.5 rounded text-rose-300 font-mono">{compileError.filePath}</code>: {String(compileError.errorMessage || '').split('\n')[0]}
+                                  {t('editor.errorInFile')} <code className="bg-rose-900/60 px-1 py-0.5 rounded text-rose-300 font-mono">{compileError.filePath}</code>: {String(compileError.errorMessage || '').split('\n')[0]}
                                 </>
                               )}
                             </span>
@@ -3184,22 +3190,22 @@ export default function EditorPage() {
                               {healingInProgress ? (
                                 <>
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  <span>{healStatus || 'Popravljam...'}</span>
+                                  <span>{healStatus || t('editor.fixing')}</span>
                                 </>
                               ) : (
                                 <>
                                   <Sparkles className="w-3.5 h-3.5" />
-                                  <span>AI Popravi grešku</span>
+                                  <span>{t('editor.aiFixErrorBtn')}</span>
                                 </>
                               )}
                             </button>
                             <button
                               onClick={toggleServer}
                               className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-800/80 font-semibold rounded text-[11px] shadow transition-colors"
-                              title="Zaustavi dev server"
+                              title={t('editor.stopDevServerTitle')}
                             >
                               <div className="w-2 h-2 rounded-sm bg-rose-400" />
-                              <span>Zaustavi Server</span>
+                              <span>{t('editor.stopServerBtn')}</span>
                             </button>
                           </div>
                         </div>
@@ -3213,18 +3219,18 @@ export default function EditorPage() {
                             <Monitor className="w-14 h-14 text-indigo-400/40 mb-4" />
                           )}
                           <h3 className="text-lg font-bold text-white mb-2">
-                            {isMobileExpo ? 'Expo Metro server nije pokrenut' : 'Razvojni server nije pokrenut'}
+                            {isMobileExpo ? t('editor.expoNotRunningTitle') : t('editor.devNotRunningTitle')}
                           </h3>
                           <p className="text-slate-400 text-sm max-w-md mb-5">
                             {isMobileExpo
-                              ? 'Pokrenite lokalni Expo Metro server kako biste videli interaktivni mobilni prikaz (Preview) aplikacije u realnom vremenu.'
-                              : 'Pokrenite lokalni Next.js dev server kako biste videli interaktivni prikaz (Preview) aplikacije u realnom vremenu.'}
+                              ? t('editor.expoNotRunningDesc')
+                              : t('editor.devNotRunningDesc')}
                           </p>
                           <button
                             onClick={toggleServer}
                             className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-semibold text-xs shadow-lg shadow-indigo-600/30 transition-all"
                           >
-                            <Play className="w-4 h-4 fill-white" /> {isMobileExpo ? 'Pokreni Expo Server' : 'Pokreni Dev Server'}
+                            <Play className="w-4 h-4 fill-white" /> {isMobileExpo ? t('editor.startExpoServer') : t('editor.startDevServer')}
                           </button>
                         </div>
                       )}
@@ -3242,13 +3248,13 @@ export default function EditorPage() {
                           </div>
                           <h4 className="text-sm font-semibold text-white mb-1">
                             {isServerStarting
-                              ? (isMobileExpo ? 'Inicijalizacija Expo Metro servera...' : 'Inicijalizacija servera...')
-                              : (isMobileExpo ? 'Pakovanje mobilnog prikaza u toku...' : 'Kompajliranje projekta u toku...')}
+                              ? (isMobileExpo ? t('editor.initExpoServer') : t('editor.initServer'))
+                              : (isMobileExpo ? t('editor.bundlingMobile') : t('editor.compilingProject'))}
                           </h4>
                           <p className="text-xs text-slate-400 max-w-sm">
                             {isMobileExpo
-                              ? 'Expo Metro priprema mobilne ekrane i resurse. Prikaz u okviru telefona će se automatski učitati čim bude spreman.'
-                              : 'Next.js priprema rute, komponente i bazu. Stranica će se automatski prikazati čim bude spremna.'}
+                              ? t('editor.expoPreparingDesc')
+                              : t('editor.nextPreparingDesc')}
                           </p>
                         </div>
                       )}
@@ -3390,7 +3396,7 @@ export default function EditorPage() {
               <div
                 onMouseDown={handleTerminalResizeStart}
                 className="absolute -top-1 left-0 right-0 h-2 cursor-row-resize bg-transparent hover:bg-indigo-500/80 active:bg-indigo-500 transition-colors z-30"
-                title="Povuci gore/dole za promenu visine Dev Server Logs panela"
+                title={t('editor.resizeLogsTitle')}
               />
               <div className="px-3 py-1.5 bg-slate-800/80 border-b border-slate-700/50 flex justify-between items-center shrink-0">
                 <span className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-2">
@@ -3401,10 +3407,10 @@ export default function EditorPage() {
                     <button
                       onClick={toggleServer}
                       className="flex items-center gap-1 px-2 py-0.5 bg-red-500/20 hover:bg-red-500/30 text-red-400 border border-red-500/30 rounded text-[10px] font-bold transition-colors"
-                      title="Zaustavi Dev Server"
+                      title={t('editor.stopDevServerTitle')}
                     >
                       <div className="w-1.5 h-1.5 rounded-sm bg-red-400" />
-                      Zaustavi Server
+                      {t('editor.stopServerBtn')}
                     </button>
                   )}
                   <button onClick={() => setShowTerminal(false)} className="text-slate-400 hover:text-white">
@@ -3417,7 +3423,7 @@ export default function EditorPage() {
                 <div className="bg-red-950/90 border-b border-red-500/50 p-2.5 text-white flex flex-col gap-1.5 shrink-0 shadow-md">
                   <div className="flex justify-between items-center">
                     <span className="text-xs font-bold text-red-300 flex items-center gap-2">
-                      ⚠️ Greška pri kompajliranju u: <code className="bg-red-900/60 px-1.5 py-0.5 rounded text-yellow-300 font-mono text-[10px]">{compileError.filePath}</code>
+                      ⚠️ {t('editor.compileErrorIn')} <code className="bg-red-900/60 px-1.5 py-0.5 rounded text-yellow-300 font-mono text-[10px]">{compileError.filePath}</code>
                     </span>
                     <div className="flex gap-2">
                       <button 
@@ -3428,17 +3434,17 @@ export default function EditorPage() {
                         {healingInProgress ? (
                           <>
                             <Loader2 className="w-3 h-3 animate-spin" />
-                            <span>{healStatus || 'Popravljam...'}</span>
+                            <span>{healStatus || t('editor.fixing')}</span>
                           </>
                         ) : (
-                          <>✨ Popravi sa AI</>
+                          <>✨ {t('editor.aiFixWithBtn')}</>
                         )}
                       </button>
                       <button 
                         onClick={() => setCompileError(null)} 
                         className="text-slate-400 hover:text-white text-[10px] px-1"
                       >
-                        Ignoriši
+                        {t('common.ignore')}
                       </button>
                     </div>
                   </div>
@@ -3452,7 +3458,7 @@ export default function EditorPage() {
                 <div className="bg-amber-950/95 border-b border-amber-500/50 p-2.5 text-white flex flex-col gap-1.5 shrink-0 shadow-md transition-all duration-300">
                   <div className="flex justify-between items-center">
                     <span className="text-xs font-bold text-amber-300 flex items-center gap-2">
-                      <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" /> Nedostaje paket: <code className="bg-amber-900/60 px-1.5 py-0.5 rounded text-yellow-300 font-mono text-[10px]">{missingPackage}</code>
+                      <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" /> {t('editor.missingPackageLabel')} <code className="bg-amber-900/60 px-1.5 py-0.5 rounded text-yellow-300 font-mono text-[10px]">{missingPackage}</code>
                     </span>
                     <div className="flex gap-2">
                       <button 
@@ -3461,9 +3467,9 @@ export default function EditorPage() {
                         className="bg-amber-600 hover:bg-amber-500 text-white font-semibold px-3 py-1 rounded text-[10px] flex items-center gap-1.5 disabled:opacity-50 transition-colors shadow-sm cursor-pointer"
                       >
                         {installingPackage ? (
-                          <>⏳ {installStatus || 'Instaliram...'}</>
+                          <>⏳ {installStatus || t('editor.installingShort')}</>
                         ) : (
-                          <>⚡ Instaliraj paket</>
+                          <>⚡ {t('editor.installPackageBtn')}</>
                         )}
                       </button>
                       <button 
@@ -3473,7 +3479,7 @@ export default function EditorPage() {
                         }} 
                         className="text-slate-400 hover:text-white text-[10px] px-1 cursor-pointer"
                       >
-                        Ignoriši
+                        {t('common.ignore')}
                       </button>
                     </div>
                   </div>

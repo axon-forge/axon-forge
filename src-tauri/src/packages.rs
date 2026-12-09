@@ -2377,7 +2377,7 @@ pub async fn ensure_node_toolchain_ready(window: Option<&tauri::Window>, log_eve
         }
 
         // 3. Node.js is missing! Automatically download & extract Portable Node.js v20.18.1 LTS
-        emit_msg("> [Auto-Setup] Node.js nije pronaÄ‘en na sistemu. Automatski preuzimam i instaliram Node.js v20.18.1 LTS...\n", false);
+        emit_msg("> [Auto-Setup] Node.js was not found on the system. Automatically downloading and installing Node.js v20.18.1 LTS...\n", false);
 
         let base_toolchain = get_base_dir().join("toolchain").join("node");
         let _ = std::fs::create_dir_all(&base_toolchain);
@@ -2413,7 +2413,7 @@ pub async fn ensure_node_toolchain_ready(window: Option<&tauri::Window>, log_eve
         }
 
         if download_ok {
-            emit_msg("> [Auto-Setup] Raspakujem Node.js v20.18.1 LTS okruÅ¾enje...\n", false);
+            emit_msg("> [Auto-Setup] Extracting Node.js v20.18.1 LTS environment...\n", false);
             let mut tar_cmd = tokio::process::Command::new("tar.exe");
             tar_cmd
                 .arg("-xf")
@@ -2448,10 +2448,10 @@ pub async fn ensure_node_toolchain_ready(window: Option<&tauri::Window>, log_eve
 
             let new_path = format!("{};{}", node_bin_str, current_path);
             std::env::set_var("PATH", &new_path);
-            emit_msg("> [Auto-Setup] Node.js v20.18.1 LTS (node, npm, npx) je uspeÅ¡no instaliran i spreman!\n", false);
+            emit_msg("> [Auto-Setup] Node.js v20.18.1 LTS (node, npm, npx) has been installed and is ready!\n", false);
             return new_path;
         } else {
-            emit_msg("> [Auto-Setup Error] Automatsko preuzimanje Node.js-a nije uspelo. Proverite internet konekciju.\n", true);
+            emit_msg("> [Auto-Setup Error] Automatic Node.js download failed. Check your internet connection.\n", true);
         }
     }
 
@@ -2497,7 +2497,7 @@ pub async fn run_npm_install_with_auto_healing_opt(
         if let Some(mut child) = child_opt {
             if !log_event.is_empty() {
                 let _ = window.emit(log_event, serde_json::json!({
-                    "text": format!("> [Self-Healing] Zaustavljanje aktivnog dev servera za projekat '{}' radi spreÄavanja EPERM file lock-a...\n", project_id),
+                    "text": format!("> [Self-Healing] Stopping active dev server for project '{}' to prevent EPERM file lock...\n", project_id),
                     "type": "info"
                 }));
             }
@@ -2713,7 +2713,7 @@ pub async fn run_npm_install_with_auto_healing_opt(
         // preserve package-lock.json and pause cleanly so execution resumes once back online.
         if is_network_err {
             emit_log(
-                "> [Offline / Network Error] Nema internet konekcije ili je npm registar nedostupan. Sačuvan je postojeći package-lock.json — nastavljamo sa instalacijom paketa kada budemo ponovo online.\n",
+                "> [Offline / Network Error] No internet connection or npm registry unreachable. Preserved existing package-lock.json — package installation will resume once back online.\n",
                 true,
             );
             return NpmInstallOutcome::OfflinePaused;
@@ -2738,7 +2738,7 @@ pub async fn run_npm_install_with_auto_healing_opt(
                 "",
             );
             pending_npm_repair = Some((eid, cur_sig_info.error_signature, "deterministic".to_string()));
-            emit_log("> [Self-Healing] Offline npm cache nije uspeo (moguć zastareo cache packument). Prelazim na online npm rezoluciju bez --prefer-offline...\n", false);
+            emit_log("> [Self-Healing] Offline npm cache failed (possibly stale cached packument). Switching to online npm resolution without --prefer-offline...\n", false);
             continue;
         }
 
@@ -2756,7 +2756,7 @@ pub async fn run_npm_install_with_auto_healing_opt(
                     if is_core_framework_package(&pkg_name) {
                         emit_log(
                             &format!(
-                                "> [Core Lock] Paket '{}' je zaključani core framework paket i neće biti spušten na '*' u package.json.\n",
+                                "> [Core Lock] Package '{}' is a locked core framework package and will not be downgraded to '*' in package.json.\n",
                                 pkg_name
                             ),
                             true,
@@ -2790,7 +2790,7 @@ pub async fn run_npm_install_with_auto_healing_opt(
                     if is_core_framework_package(&pkg_name) {
                         emit_log(
                             &format!(
-                                "> [Core Lock] Paket '{}' je zaključani core framework paket i neće biti uklonjen iz package.json.\n",
+                                "> [Core Lock] Package '{}' is a locked core framework package and will not be removed from package.json.\n",
                                 pkg_name
                             ),
                             true,

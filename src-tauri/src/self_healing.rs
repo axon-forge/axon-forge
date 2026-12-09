@@ -4968,7 +4968,7 @@ pub async fn perform_self_healing_loop(
     let has_local_tsc = local_tsc_js.exists();
 
     if !has_local_next && !has_local_tsc && !is_expo {
-        let msg = "TypeScript i Next.js nisu pronađeni u node_modules (npm install nije završen).".to_string();
+        let msg = "TypeScript and Next.js were not found in node_modules (npm install did not complete).".to_string();
         debug_log_to_file(format!("[Self-Healing] Skipping build loop: {}", msg));
         unresolved_warnings.push(msg);
         return unresolved_warnings;
@@ -5285,7 +5285,7 @@ pub async fn perform_self_healing_loop(
                     .take(4)
                     .map(|d| format!("{}:{} {} ({})", d.file, d.line, d.code, d.message.chars().take(70).collect::<String>()))
                     .collect();
-                unresolved_warnings.push(format!("TypeScript greške ({}): {}", diags.len(), sample.join(" | ")));
+                unresolved_warnings.push(format!("TypeScript errors ({}): {}", diags.len(), sample.join(" | ")));
                 break;
             }
 
@@ -5327,7 +5327,7 @@ pub async fn perform_self_healing_loop(
                     .take(4)
                     .map(|d| format!("{}:{} {} ({})", d.file, d.line, d.code, d.message.chars().take(70).collect::<String>()))
                     .collect();
-                unresolved_warnings.push(format!("TypeScript greške ({}): {}", diags.len(), sample.join(" | ")));
+                unresolved_warnings.push(format!("TypeScript errors ({}): {}", diags.len(), sample.join(" | ")));
                 debug_log_to_file("[Self-Healing] Stopping Tier 1 tsc loop: all remaining failing files reached max failure/stagnation threshold (2).".to_string());
                 break;
             }
@@ -5914,23 +5914,23 @@ pub async fn perform_self_healing_loop(
                             .map(|l| l.chars().take(120).collect())
                             .collect();
                         let hint = if err_lines.is_empty() {
-                            "expo export --platform web nije uspeo (proveri dev logove)".to_string()
+                            "expo export --platform web failed (check dev logs)".to_string()
                         } else {
-                            format!("expo export --platform web greška: {}", err_lines.join(" | "))
+                            format!("expo export --platform web error: {}", err_lines.join(" | "))
                         };
                         debug_log_to_file(format!("[Self-Healing] Expo Tier 2 export failed: {}", hint));
                         unresolved_warnings.push(hint);
                     }
                 }
                 Err(e) => {
-                    let msg = format!("Nije moguće pokrenuti expo export --platform web: {}", e);
+                    let msg = format!("Unable to run expo export --platform web: {}", e);
                     debug_log_to_file(format!("[Self-Healing] {}", msg));
                     unresolved_warnings.push(msg);
                 }
             }
             let _ = std::fs::remove_dir_all(&verify_dir);
         } else {
-            let msg = "Expo CLI nije pronađen u node_modules (npm install nije završen).".to_string();
+            let msg = "Expo CLI was not found in node_modules (npm install did not complete).".to_string();
             debug_log_to_file(format!("[Self-Healing] {}", msg));
             unresolved_warnings.push(msg);
         }
@@ -6138,9 +6138,9 @@ pub async fn perform_self_healing_loop(
                 .map(|l| l.chars().take(120).collect())
                 .collect();
             let tail_hint = if err_lines.is_empty() {
-                "next build nije uspeo (proveri dev logove)".to_string()
+                "next build failed (check dev logs)".to_string()
             } else {
-                format!("next build greška: {}", err_lines.join(" | "))
+                format!("next build error: {}", err_lines.join(" | "))
             };
             if !unresolved_warnings.iter().any(|w| w.contains("next build")) {
                 unresolved_warnings.push(tail_hint);
@@ -6355,9 +6355,9 @@ pub async fn perform_self_healing_loop(
                 .map(|l| l.chars().take(120).collect())
                 .collect();
             let tail_hint = if err_lines.is_empty() {
-                "next build nije uspeo (proveri dev logove)".to_string()
+                "next build failed (check dev logs)".to_string()
             } else {
-                format!("next build greška: {}", err_lines.join(" | "))
+                format!("next build error: {}", err_lines.join(" | "))
             };
             if !unresolved_warnings.iter().any(|w| w.contains("next build")) {
                 unresolved_warnings.push(tail_hint);
@@ -6367,7 +6367,7 @@ pub async fn perform_self_healing_loop(
         ai_repairs += 1;
 
         if files_with_errors.is_empty() {
-            unresolved_warnings.push("next build nije uspeo bez prepoznate putanje fajla u logu".to_string());
+            unresolved_warnings.push("next build failed without a recognized file path in logs".to_string());
             break;
         }
 
@@ -7180,9 +7180,9 @@ pub async fn ensure_local_postgres_running_for_project(
                 update_env_database_url(proj_dir, &db_url);
             }
             let status_msg = if was_ready {
-                format!("Lokalna PostgreSQL baza je aktivna na portu 54321 (baza '{}').", db_name)
+                format!("Local PostgreSQL database is active on port 54321 (database '{}').", db_name)
             } else {
-                format!("Lokalna PostgreSQL baza je automatski pokrenuta na portu 54321 (baza '{}').", db_name)
+                format!("Local PostgreSQL database was automatically started on port 54321 (database '{}').", db_name)
             };
             return Ok(Some(status_msg));
         }
@@ -7195,7 +7195,7 @@ pub async fn ensure_local_postgres_running_for_project(
             update_env_database_url(proj_dir, &db_url);
         }
         return Ok(Some(format!(
-            "Lokalna PostgreSQL baza je aktivna na portu 54321 (baza '{}').",
+            "Local PostgreSQL database is active on port 54321 (database '{}').",
             db_name
         )));
     }
@@ -7206,7 +7206,7 @@ pub async fn ensure_local_postgres_running_for_project(
         update_env_database_url(proj_dir, &db_url);
     }
     Ok(Some(format!(
-        "Lokalna PostgreSQL baza je inicijalizovana i pokrenuta na portu 54321 (baza '{}').",
+        "Local PostgreSQL database has been initialized and started on port 54321 (database '{}').",
         db_name
     )))
 }
@@ -7512,14 +7512,14 @@ pub async fn run_generation_auto_test_suite_opt(
     if let Some(w) = window {
         let _ = w.emit("orchestrator:progress", serde_json::json!({
             "phase": "auto-testing",
-            "message": "> [Auto-Test Suite] Započinjem automatsko testiranje ruta, importa i Prisma šeme...",
+            "message": "> [Auto-Test Suite] Starting automated route, import, and Prisma schema verification...",
             "progress": 74.0
         }));
     } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
         println!("__AXIOM_PROGRESS__:{}", serde_json::json!({
             "phase": "auto-testing",
             "status": "generating",
-            "message": "Auto-Test Suite: verifikacija ruta, importa i Prisma šeme...",
+            "message": "Auto-Test Suite: verifying routes, imports, and Prisma schema...",
             "progress": 96.0
         }));
     }
@@ -7534,7 +7534,7 @@ pub async fn run_generation_auto_test_suite_opt(
         if app_dir.join("_layout.tsx").is_file() || app_dir.join("_layout.jsx").is_file() {
             screen_count += 1;
         } else {
-            warnings.push("Nedostaje app/_layout.tsx za Expo Router.".to_string());
+            warnings.push("Missing app/_layout.tsx for Expo Router.".to_string());
         }
         let mut has_screen = false;
         let tabs_dir = app_dir.join("(tabs)");
@@ -7556,12 +7556,12 @@ pub async fn run_generation_auto_test_suite_opt(
             }
         }
         if !has_screen {
-            warnings.push("Nedostaje početni Expo ekran (npr. app/(tabs)/index.tsx).".to_string());
+            warnings.push("Missing initial Expo screen (e.g., app/(tabs)/index.tsx).".to_string());
         }
         let summary_msg = if warnings.is_empty() {
-            format!("> [Auto-Test Suite] Verifikovano {} Expo fajlova/ekrana. Statičke i Expo Router provere su prošle.", screen_count)
+            format!("> [Auto-Test Suite] Verified {} Expo files/screens. Static and Expo Router checks passed.", screen_count)
         } else {
-            format!("> [Auto-Test Suite] Verifikovano {} Expo fajlova, upozorenja: {}.", screen_count, warnings.join("; "))
+            format!("> [Auto-Test Suite] Verified {} Expo files, warnings: {}.", screen_count, warnings.join("; "))
         };
         if let Some(w) = window {
             let _ = w.emit("orchestrator:progress", serde_json::json!({
@@ -7738,20 +7738,20 @@ pub async fn run_generation_auto_test_suite_opt(
         }
 
         if !prose_leak_files.is_empty() {
-            warnings.push(format!("detektovana proza u kodu ({})", prose_leak_files.join(", ")));
+            warnings.push(format!("prose detected in code ({})", prose_leak_files.join(", ")));
         }
         if !client_prisma_files.is_empty() {
-            warnings.push(format!("nedozvoljen Prisma import u klijentskom fajlu ({})", client_prisma_files.join(", ")));
+            warnings.push(format!("disallowed Prisma import in client file ({})", client_prisma_files.join(", ")));
         }
         if !bare_src_import_files.is_empty() {
-            warnings.push(format!("nekonvertovani 'src/' importi ({})", bare_src_import_files.join(", ")));
+            warnings.push(format!("unconverted 'src/' imports ({})", bare_src_import_files.join(", ")));
         }
 
         if src_dir.exists() {
             let mut remaining_missing = Vec::new();
             collect_missing_imports(&src_dir, &src_dir, &mut remaining_missing);
             if !remaining_missing.is_empty() {
-                warnings.push(format!("nerazrešeni lokalni importi ({})", remaining_missing.len()));
+                warnings.push(format!("unresolved local imports ({})", remaining_missing.len()));
             }
         }
     }
@@ -7760,7 +7760,7 @@ pub async fn run_generation_auto_test_suite_opt(
         let nm_dir = proj_dir.join("node_modules");
         let is_next_proj = proj_dir.join("next.config.js").exists() || proj_dir.join("next.config.mjs").exists();
         if !nm_dir.exists() || (is_next_proj && !nm_dir.join("next").exists()) {
-            warnings.push("node_modules nije instaliran/kompletan".to_string());
+            warnings.push("node_modules is not installed/complete".to_string());
         } else {
             let local_tsc_js = nm_dir.join("typescript").join("bin").join("tsc");
             if local_tsc_js.exists() {
@@ -7814,7 +7814,7 @@ pub async fn run_generation_auto_test_suite_opt(
                             .map(|d| format!("{}:{} {}", d.file, d.line, d.code))
                             .collect();
                         warnings.push(format!(
-                            "TypeScript provera prijavila {} grešaka ({})",
+                            "TypeScript check reported {} errors ({})",
                             diags.len(),
                             sample.join(" | ")
                         ));
@@ -7857,23 +7857,23 @@ pub async fn run_generation_auto_test_suite_opt(
                         );
                     }
                 }
-                Ok(_) => warnings.push("prisma validate nije prošao".to_string()),
-                Err(_) => warnings.push("nije moguće pokrenuti prisma validate".to_string()),
+                Ok(_) => warnings.push("prisma validate failed".to_string()),
+                Err(_) => warnings.push("unable to run prisma validate".to_string()),
             }
         } else {
-            warnings.push("Prisma CLI nije instaliran u node_modules".to_string());
+            warnings.push("Prisma CLI is not installed in node_modules".to_string());
         }
     }
 
     let total_routes = page_routes.len() + api_routes.len();
     let summary_msg = if warnings.is_empty() {
         format!(
-            "> [Auto-Test Suite] Verifikovano {} ruta i endpoint-a (sanirano {} fajlova). Statičke, import i Prisma provere su prošle.",
+            "> [Auto-Test Suite] Verified {} routes and endpoints (healed {} files). Static, import, and Prisma checks passed.",
             total_routes, auto_healed_count
         )
     } else {
         format!(
-            "> [Auto-Test Suite] Verifikovano {} ruta i endpoint-a (sanirano {} fajlova), sa upozorenjima: {}.",
+            "> [Auto-Test Suite] Verified {} routes and endpoints (healed {} files), with warnings: {}.",
             total_routes,
             auto_healed_count,
             warnings.join("; ")
@@ -8187,7 +8187,7 @@ pub async fn run_tauri_cargo_check_and_heal(proj_dir: &std::path::Path, model_id
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !cargo_ver_ok {
-        return vec!["Rust toolchain (cargo) nije instaliran — preskačem cargo check; web preview radi normalno.".to_string()];
+        return vec!["Rust toolchain (cargo) is not installed — skipping cargo check; web preview works normally.".to_string()];
     }
 
     let shared_target = crate::templates_tauri::shared_tauri_target_dir();
@@ -8240,7 +8240,7 @@ pub async fn run_tauri_cargo_check_and_heal(proj_dir: &std::path::Path, model_id
             Ok((false, errs)) => {
                 if round == 3 || errs.is_empty() {
                     let summary = errs.into_iter().take(4).collect::<Vec<_>>().join(" | ");
-                    return vec![format!("Tauri Rust cargo check greške: {}", summary)];
+                    return vec![format!("Tauri Rust cargo check errors: {}", summary)];
                 }
                 let cmd_path = proj_dir.join("src-tauri/src/commands.rs");
                 if let Ok(cmd_src) = std::fs::read_to_string(&cmd_path) {

@@ -8,7 +8,7 @@ import { HashRouter, Routes, Route } from 'react-router-dom';
 import App from './App';
 import FloatingProgress from './components/FloatingProgress';
 import ErrorBoundary from './components/ErrorBoundary';
-import { I18nProvider } from './i18n/I18nContext';
+import { I18nProvider, translateStatic } from './i18n/I18nContext';
 import './styles/index.css';
 import './lib/ipc-bridge';
 
@@ -32,7 +32,7 @@ const displayError = (msg, err) => {
   div.innerHTML = `
     <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.3); padding-bottom: 1rem; margin-bottom: 1.5rem;">
       <h2 style="margin: 0; font-size: 1.25rem;">CRASH LOG</h2>
-      <button id="close-crash-log" style="background: white; color: #dc2626; border: none; padding: 0.4rem 1rem; border-radius: 4px; font-weight: bold; cursor: pointer;">Zatvori i nastavi rad</button>
+      <button id="close-crash-log" style="background: white; color: #dc2626; border: none; padding: 0.4rem 1rem; border-radius: 4px; font-weight: bold; cursor: pointer;">${translateStatic('crashOverlay.closeAndContinue')}</button>
     </div>
     <pre style="white-space: pre-wrap; font-size: 0.85rem; line-height: 1.5;">${msg}\n\n${err}</pre>
   `;

@@ -1117,7 +1117,7 @@ impl LogThrottler {
         if self.lines_in_window > 60 {
             if !self.storm_reported {
                 self.storm_reported = true;
-                return Some("... [Prekomeran broj logova sa servera u sekundi - privremeno sažeto] ...".to_string());
+                return Some("... [Excessive server log output per second - temporarily collapsed] ...".to_string());
             }
             return None;
         }
@@ -1126,16 +1126,16 @@ impl LogThrottler {
         if trimmed == self.last_line {
             self.repeat_count += 1;
             if self.repeat_count == 2 {
-                return Some(format!("{} (ponavlja se...)", trimmed));
+                return Some(format!("{} (repeating...)", trimmed));
             } else if self.repeat_count % 30 == 0 {
-                return Some(format!("... [Linija ponovljena {} puta]: {}", self.repeat_count, trimmed));
+                return Some(format!("... [Line repeated {} times]: {}", self.repeat_count, trimmed));
             }
             return None;
         }
 
         // Line changed
         let prefix = if self.repeat_count > 2 && (self.repeat_count % 30 != 0) {
-            format!("... [Prethodna poruka ponovljena ukupno {} puta]\n", self.repeat_count)
+            format!("... [Previous message repeated {} times in total]\n", self.repeat_count)
         } else {
             String::new()
         };
@@ -1292,9 +1292,9 @@ pub async fn server_start(
     if needs_install {
         let install_outcome = run_npm_install_with_auto_healing(&proj_dir, &window, "server:log", None).await;
         if install_outcome == NpmInstallOutcome::OfflinePaused {
-            let err_msg = "Nema internet konekcije ili je npm registar nedostupan. Nastavljamo sa instalacijom paketa kada budemo ponovo online.".to_string();
+            let err_msg = "No internet connection or npm registry unreachable. Package installation will resume once back online.".to_string();
             let _ = window.emit("server:log", serde_json::json!({
-                "text": format!("> [Offline Pause] Pokretanje servera pauzirano: {}\n", err_msg),
+                "text": format!("> [Offline Pause] Server startup paused: {}\n", err_msg),
                 "type": "error"
             }));
             return Err(err_msg);
@@ -1318,11 +1318,11 @@ pub async fn server_start(
 
             if !missing_runtime_pkgs.is_empty() {
                 let err_msg = format!(
-                    "Automatska instalacija npm zavisnosti nije uspela. Nedostaju kritični paketi: {}",
+                    "Automatic npm dependency installation failed. Missing critical packages: {}",
                     missing_runtime_pkgs.join(", ")
                 );
                 let _ = window.emit("server:log", serde_json::json!({
-                    "text": format!("> [NPM Critical Error] Pokretanje servera otkazano: {}\n", err_msg),
+                    "text": format!("> [NPM Critical Error] Server startup canceled: {}\n", err_msg),
                     "type": "error"
                 }));
                 return Err(err_msg);
@@ -1341,16 +1341,16 @@ pub async fn server_start(
     if has_prisma {
         if let Err(e) = heal_prisma_schema_loop(&proj_dir, &window, &model_id, "server:log").await {
             let _ = window.emit("server:log", serde_json::json!({
-                "text": format!("> [Prisma Critical Error] Pokretanje servera otkazano: {}\n", e),
+                "text": format!("> [Prisma Critical Error] Server startup canceled: {}\n", e),
                 "type": "error"
             }));
             return Err(e);
         }
 
-        // Osiguraj da je lokalna PostgreSQL baza (port 54321) pokrenuta pre `prisma db push`
+        // Ensure local PostgreSQL database (port 54321) is running before `prisma db push`
         if crate::self_healing::extract_local_postgres_db_name_from_env(&proj_dir).is_some() {
             let _ = window.emit("server:log", serde_json::json!({
-                "text": "> [Local DB] Proveravam i pokrećem lokalnu PostgreSQL bazu (port 54321)...\n",
+                "text": "> [Local DB] Checking and starting local PostgreSQL database (port 54321)...\n",
                 "type": "info"
             }));
             match crate::self_healing::ensure_local_postgres_running_for_project(&proj_dir).await {
@@ -1372,7 +1372,7 @@ pub async fn server_start(
 
         // Obavezan prisma db push pre starta dev servera (uz lokalni --force-reset fallback ako stara shema ima konflikt)
         let _ = window.emit("server:log", serde_json::json!({
-            "text": "> [Prisma Sync] Sinhronizujem bazu podataka sa semom (db push)...\n",
+            "text": "> [Prisma Sync] Synchronizing database with schema (db push)...\n",
             "type": "info"
         }));
         let build_async_push = |force_reset: bool, skip_generate: bool| -> tokio::process::Command {
@@ -1391,7 +1391,7 @@ pub async fn server_start(
             let mut last_err = String::from_utf8_lossy(&po.stderr).to_string();
             if push_ok {
                 let _ = window.emit("server:log", serde_json::json!({
-                    "text": "> [Prisma Sync] Baza podataka uspesno sinhronizovana!\n",
+                    "text": "> [Prisma Sync] Database synchronized successfully!\n",
                     "type": "info"
                 }));
             } else {
@@ -1400,7 +1400,7 @@ pub async fn server_start(
                     && crate::templates::prisma_push_needs_force_reset(&combined)
                 {
                     let _ = window.emit("server:log", serde_json::json!({
-                        "text": "> [Prisma Sync] Detektovan konflikt lokalne sheme — resetujem lokalnu bazu (--force-reset)...\n",
+                        "text": "> [Prisma Sync] Detected local schema conflict — resetting local database (--force-reset)...\n",
                         "type": "info"
                     }));
                     let mut reset_cmd = build_async_push(true, true);
@@ -1408,7 +1408,7 @@ pub async fn server_start(
                         if ro.status.success() {
                             push_ok = true;
                             let _ = window.emit("server:log", serde_json::json!({
-                                "text": "> [Prisma Sync] Lokalna baza je resetovana i sinhronizovana!\n",
+                                "text": "> [Prisma Sync] Local database reset and synchronized!\n",
                                 "type": "info"
                             }));
                         } else {
@@ -1431,7 +1431,7 @@ pub async fn server_start(
                         if let Ok(so) = seed_cmd.output().await {
                             if so.status.success() {
                                 let _ = window.emit("server:log", serde_json::json!({
-                                    "text": "> [Prisma Seed] Demo podaci baze su provereni i spremni.\n",
+                                    "text": "> [Prisma Seed] Demo database records verified and ready.\n",
                                     "type": "info"
                                 }));
                             }
@@ -1440,7 +1440,7 @@ pub async fn server_start(
                 }
             } else {
                 let err_text = crate::healer::clean_cli_output_for_llm(&last_err);
-                let first_err = err_text.lines().find(|l| !l.trim().is_empty()).unwrap_or("db push upozorenje");
+                let first_err = err_text.lines().find(|l| !l.trim().is_empty()).unwrap_or("db push warning");
                 let _ = window.emit("server:log", serde_json::json!({
                     "text": format!("> [Prisma Sync Warning] {}\n", first_err),
                     "type": "warning"
@@ -1653,7 +1653,7 @@ pub async fn server_launch_native_tauri(
 ) -> Result<serde_json::Value, String> {
     let proj_dir = get_project_path(&project_id);
     if !crate::templates_tauri::is_tauri_project_dir(&proj_dir) {
-        return Err("Projekat nije konfigurisan kao Rust/Tauri v2 desktop aplikacija.".to_string());
+        return Err("Project is not configured as a Rust/Tauri v2 desktop application.".to_string());
     }
     let cargo_ok = std::process::Command::new("cargo")
         .arg("--version")
@@ -1661,7 +1661,7 @@ pub async fn server_launch_native_tauri(
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !cargo_ok {
-        return Err("Rust toolchain (cargo) nije instaliran na ovom računaru.".to_string());
+        return Err("Rust toolchain (cargo) is not installed on this machine.".to_string());
     }
 
     crate::templates_tauri::reconcile_tauri_commands_in_project(&proj_dir);
@@ -1670,7 +1670,7 @@ pub async fn server_launch_native_tauri(
     let enriched_path = crate::ensure_node_toolchain_ready(Some(&window), "server:log").await;
 
     let _ = window.emit("server:log", serde_json::json!({
-        "text": format!("\n> [Tauri Native] Pokrećem native Rust desktop prozor (`npm run tauri:dev`, cache: {:?})...\n", shared_target),
+        "text": format!("\n> [Tauri Native] Launching native Rust desktop window (`npm run tauri:dev`, cache: {:?})...\n", shared_target),
         "type": "info"
     }));
 
@@ -1720,7 +1720,7 @@ pub async fn server_launch_native_tauri(
             });
             Ok(serde_json::json!({ "success": true }))
         }
-        Err(e) => Err(format!("Neuspelo pokretanje `npm run tauri:dev`: {}", e)),
+        Err(e) => Err(format!("Failed to start `npm run tauri:dev`: {}", e)),
     }
 }
 

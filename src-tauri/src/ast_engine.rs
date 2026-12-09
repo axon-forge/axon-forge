@@ -1768,7 +1768,7 @@ pub fn plan_hook_and_interface_insertions(
             };
             insertions.push((ret.insert_byte, text));
             actions.push(format!(
-                "{}: `{}` sada vraća {} (traže ga pozivaoci)",
+                "{}: `{}` now returns {} (required by callers)",
                 rel_path,
                 hook.name,
                 missing.iter().map(|k| format!("`{}`", k)).collect::<Vec<_>>().join(", ")
@@ -1797,14 +1797,14 @@ pub fn plan_hook_and_interface_insertions(
                 HookParamKind::ObjectPattern => {
                     insertions.push((p.end_byte, if typed { " = {} as any".to_string() } else { " = {}".to_string() }));
                     actions.push(format!(
-                        "{}: `{}` parametar #{} dobio podrazumevani `{{}}` (poziv sa {} arg.)",
+                        "{}: `{}` param #{} given default `{{}}` (called with {} args)",
                         rel_path, hook.name, idx + 1, min_args
                     ));
                 }
                 HookParamKind::Identifier if typed => {
                     insertions.push((p.pattern_end_byte, "?".to_string()));
                     actions.push(format!(
-                        "{}: `{}` parametar #{} postao opcioni (poziv sa {} arg.)",
+                        "{}: `{}` param #{} made optional (called with {} args)",
                         rel_path, hook.name, idx + 1, min_args
                     ));
                 }
@@ -1813,7 +1813,7 @@ pub fn plan_hook_and_interface_insertions(
         }
     }
 
-    // (c) Pozivi sa više argumenata nego parametara → dodaj opcione parametre
+    // (c) Calls with more args than parameters -> append optional parameters
     let max_args = calls.iter().map(|c| c.arg_count).max().unwrap_or(0);
     let has_rest = hook.params.iter().any(|p| p.kind == HookParamKind::Rest);
     if !has_rest && max_args > hook.params.len() {
@@ -1824,7 +1824,7 @@ pub fn plan_hook_and_interface_insertions(
             let lead = if hook.params.is_empty() || hook.params_trailing_comma { "" } else { ", " };
             insertions.push((close, format!("{}{}", lead, extra.join(", "))));
             actions.push(format!(
-                "{}: `{}` prihvata {} dodatna opciona argumenta (poziv sa {} arg.)",
+                "{}: `{}` accepts {} extra optional argument(s) (called with {} args)",
                 rel_path,
                 hook.name,
                 max_args - hook.params.len(),
@@ -1833,8 +1833,8 @@ pub fn plan_hook_and_interface_insertions(
         }
     }
 
-    // (d) Objekat-argument ne prosleđuje obavezna svojstva inline tipa → označi ih opcionim;
-    //     ako pozivalac prosleđuje ne-objekat (npr. string/id), proširi tip prvog parametra sa `| any`.
+    // (d) Object argument omits required inline properties -> mark optional;
+    //     if caller passes a non-object (e.g. string/id), widen first param type with `| any`.
     if typed {
         if let Some(first) = hook.params.first() {
             let non_literal_with_args = calls.iter().any(|c| c.arg_count > 0 && c.object_arg_keys.is_none());
@@ -1853,7 +1853,7 @@ pub fn plan_hook_and_interface_insertions(
                         if literal_calls.iter().any(|keys| !keys.contains(&prop.name)) {
                             insertions.push((prop.name_end_byte, "?".to_string()));
                             actions.push(format!(
-                                "{}: `{}` svojstvo `{}` postalo opciono (pozivaoci ga ne prosleđuju)",
+                                "{}: `{}` property `{}` made optional (omitted by callers)",
                                 rel_path, hook.name, prop.name
                             ));
                         }

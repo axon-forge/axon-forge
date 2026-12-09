@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertCircle, RotateCcw, Home } from 'lucide-react';
+import { translateStatic } from '../i18n/I18nContext';
 
 export class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -32,10 +33,10 @@ export class ErrorBoundary extends React.Component {
             </div>
             
             <h2 className="text-xl font-bold text-white mb-2">
-              Došlo je do neočekivane greške
+              {translateStatic('errorBoundary.title')}
             </h2>
             <p className="text-sm text-slate-400 mb-4">
-              Komponenta se zaustavila. Možete se vratiti na početni Dashboard ili osvežiti aplikaciju.
+              {translateStatic('errorBoundary.desc')}
             </p>
 
             <div className="bg-slate-950 border border-slate-800 rounded-lg p-4 font-mono text-xs text-rose-300 max-h-48 overflow-auto mb-6 whitespace-pre-wrap">
@@ -48,7 +49,7 @@ export class ErrorBoundary extends React.Component {
                 className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl text-sm transition-colors cursor-pointer"
               >
                 <Home className="w-4 h-4" />
-                Vrati se na Dashboard
+                {translateStatic('errorBoundary.backToDashboard')}
               </button>
               <button
                 onClick={() => {
@@ -57,7 +58,7 @@ export class ErrorBoundary extends React.Component {
                 className="flex items-center gap-2 px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium rounded-xl text-sm transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
-                Pokušaj ponovo
+                {translateStatic('errorBoundary.tryAgain')}
               </button>
             </div>
           </div>

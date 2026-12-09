@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useAppStore } from '../hooks/useAppStore';
+import { useI18n, LanguageSelector } from '../i18n/I18nContext';
 
 export default function ClientLayout() {
   const { appMode, setAppMode, projects, loadProjects } = useAppStore();
+  const { t } = useI18n();
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [promptText, setPromptText] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
@@ -37,7 +39,7 @@ export default function ClientLayout() {
 
     const currentPrompt = promptText;
     setIsGenerating(true);
-    setStatusMessage('AI primenjuje vašu izmenu na lokalni preview...');
+    setStatusMessage(t('clientMode.msgApplying'));
 
     try {
       if (window.electronAPI?.editor?.aiProjectEdit) {
@@ -45,11 +47,11 @@ export default function ClientLayout() {
       }
       setLastPrompt(currentPrompt);
       setProposalStatus('modified');
-      setStatusMessage('Izmena je primenjena! Proverite preview i kliknite "Pošalji developeru".');
+      setStatusMessage(t('clientMode.msgApplied'));
       setPromptText('');
     } catch (err) {
       console.error('Error applying client edit:', err);
-      setStatusMessage('Greška pri izmeni. Molimo pokušajte ponovo.');
+      setStatusMessage(t('clientMode.msgApplyError'));
     } finally {
       setIsGenerating(false);
     }
@@ -57,12 +59,12 @@ export default function ClientLayout() {
 
   const handleSubmitProposal = async () => {
     if (proposalStatus !== 'modified' || !selectedProjectId) return;
-    setStatusMessage('Kreiranje klijentske grane i slanje predloga developeru...');
+    setStatusMessage(t('clientMode.msgSubmitting'));
 
     try {
       let createdProp = null;
       if (window.electronAPI?.agency?.createProposal) {
-        createdProp = await window.electronAPI.agency.createProposal(selectedProjectId, lastPrompt || 'Klijentska izmena');
+        createdProp = await window.electronAPI.agency.createProposal(selectedProjectId, lastPrompt || t('clientMode.defaultPrompt'));
       }
 
       if (agencyConfig?.relayUrl && window.electronAPI?.agency?.submitToRelay && createdProp) {
@@ -70,7 +72,7 @@ export default function ClientLayout() {
           await window.electronAPI.agency.submitToRelay(agencyConfig.relayUrl, {
             setupKey: agencyConfig.setupKey || 'DEFAULT_KEY',
             projectId: selectedProjectId,
-            prompt: lastPrompt || 'Klijentska izmena',
+            prompt: lastPrompt || t('clientMode.defaultPrompt'),
             branchName: createdProp.branchName || '',
             files: createdProp.files || []
           });
@@ -80,10 +82,10 @@ export default function ClientLayout() {
       }
 
       setProposalStatus('submitted');
-      setStatusMessage('✅ Vaša izmena je uspešno poslata developeru u novu klijentsku granu!');
+      setStatusMessage(t('clientMode.msgSubmitted'));
     } catch (err) {
       console.error('Error submitting proposal:', err);
-      setStatusMessage('Greška pri slanju predloga developeru.');
+      setStatusMessage(t('clientMode.msgSubmitError'));
     }
   };
 
@@ -110,7 +112,7 @@ export default function ClientLayout() {
       const updatedMode = await window.electronAPI.agency.getAppMode();
       setAppMode(updatedMode);
       setShowConfigModal(false);
-      setStatusMessage('Agencijski ključ uspešno sačuvan!');
+      setStatusMessage(t('clientMode.msgKeySaved'));
     } catch (e) {
       console.error('Failed to save config:', e);
     }
@@ -128,11 +130,12 @@ export default function ClientLayout() {
             <h1 className="font-semibold text-sm text-slate-100 leading-tight">
               {agencyConfig.agencyName}
             </h1>
-            <p className="text-xs text-indigo-400 font-medium">Klijentski AI Self-Service Portal</p>
+            <p className="text-xs text-indigo-400 font-medium">{t('clientMode.portalSubtitle')}</p>
           </div>
         </div>
 
         <div className="flex items-center gap-3">
+          <LanguageSelector />
           {/* Project Selector */}
           {projects.length > 1 && (
             <select
@@ -151,14 +154,14 @@ export default function ClientLayout() {
             onClick={() => setShowConfigModal(true)}
             className="text-xs px-3 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-colors"
           >
-            Podešavanje Ključa
+            {t('clientMode.keySettings')}
           </button>
           
           <button
             onClick={handleSwitchToDeveloper}
             className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-indigo-300 font-medium transition-colors border border-indigo-500/30"
           >
-            Pređi u Dev Režim
+            {t('clientMode.switchToDev')}
           </button>
         </div>
       </header>
@@ -174,12 +177,12 @@ export default function ClientLayout() {
                 <div className="w-3 h-3 rounded-full bg-amber-500/80" />
                 <div className="w-3 h-3 rounded-full bg-emerald-500/80" />
                 <span className="ml-2 text-xs text-slate-400 font-mono">
-                  {activeProject.name || activeProject.id} (Lokalni Uživo Pregled)
+                  {activeProject.name || activeProject.id} ({t('clientMode.localLivePreview')})
                 </span>
               </div>
               {proposalStatus === 'modified' && (
                 <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30 animate-pulse">
-                  Nove izmene spremne za slanje
+                  {t('clientMode.changesReadyBadge')}
                 </span>
               )}
             </div>
@@ -192,10 +195,10 @@ export default function ClientLayout() {
                 </svg>
               </div>
               <h3 className="text-lg font-medium text-slate-200 mb-1">
-                Lokalni Pregled Sajta / Aplikacije
+                {t('clientMode.previewTitle')}
               </h3>
               <p className="text-sm text-slate-400 max-w-md mb-6">
-                Ukucajte ispod šta želite da promenite na sajtu. AI će odmah napraviti izmenu uživo, a vi potom možete poslati predlog developeru na odobrenje.
+                {t('clientMode.previewDesc')}
               </p>
 
               {statusMessage && (
@@ -207,7 +210,7 @@ export default function ClientLayout() {
           </div>
         ) : (
           <div className="text-center">
-            <p className="text-slate-400 text-sm">Nema aktivnih klijentskih projekata.</p>
+            <p className="text-slate-400 text-sm">{t('clientMode.noActiveProjects')}</p>
           </div>
         )}
       </main>
@@ -220,7 +223,7 @@ export default function ClientLayout() {
               type="text"
               value={promptText}
               onChange={(e) => setPromptText(e.target.value)}
-              placeholder="Opišite vašu željenu izmenu (npr. 'Promeni boju dugmeta u plavu i dodaj telefon u footer')..."
+              placeholder={t('clientMode.promptPlaceholder')}
               className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 focus:outline-none"
               disabled={isGenerating}
             />
@@ -232,10 +235,10 @@ export default function ClientLayout() {
               {isGenerating ? (
                 <>
                   <div className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Primenjujem...
+                  {t('clientMode.applying')}
                 </>
               ) : (
-                'Izmeni'
+                t('clientMode.applyEdit')
               )}
             </button>
           </form>
@@ -249,7 +252,7 @@ export default function ClientLayout() {
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
-            Pošalji Developeru na Pregled
+            {t('clientMode.sendToDevReview')}
           </button>
         </div>
       </footer>
@@ -258,16 +261,16 @@ export default function ClientLayout() {
       {showConfigModal && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-md shadow-2xl">
-            <h2 className="text-lg font-semibold text-slate-100 mb-1">Podešavanje Agencijskog Ključa</h2>
+            <h2 className="text-lg font-semibold text-slate-100 mb-1">{t('clientMode.modalTitle')}</h2>
             <p className="text-xs text-slate-400 mb-4">
-              Unesite Setup Key koji vam je poslala agencija (npr. MOJ-RESTORAN-2026).
+              {t('clientMode.modalDesc')}
             </p>
 
             <input
               type="text"
               value={setupKeyInput}
               onChange={(e) => setSetupKeyInput(e.target.value)}
-              placeholder="Unesite vaš Agencijski Setup Key..."
+              placeholder={t('clientMode.keyPlaceholder')}
               className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 mb-4 font-mono"
             />
 
@@ -276,13 +279,13 @@ export default function ClientLayout() {
                 onClick={() => setShowConfigModal(false)}
                 className="px-4 py-2 text-xs text-slate-400 hover:text-slate-200 transition-colors"
               >
-                Otkaži
+                {t('common.cancel')}
               </button>
               <button
                 onClick={handleSaveAgencyKey}
                 className="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl shadow-lg shadow-indigo-600/20 transition-colors"
               >
-                Sačuvaj Ključ
+                {t('clientMode.saveKey')}
               </button>
             </div>
           </div>

@@ -448,7 +448,7 @@ export default function AiOptimizer() {
         <div className="bg-slate-900/40 border border-slate-800 rounded-2xl p-6">
           <h2 className="text-lg font-semibold text-white flex items-center gap-2 mb-4">
             <Layers className="w-5 h-5 text-emerald-400" />
-            {t('aiOptimizer.domainAnalysisTitle', 'Error Frequency (učestalost_greske) — LLM Strength & Weakness Map')}
+            {t('aiOptimizer.domainAnalysisTitle', 'Error Frequency — LLM Strength & Weakness Map')}
           </h2>
 
           <div className="space-y-4">

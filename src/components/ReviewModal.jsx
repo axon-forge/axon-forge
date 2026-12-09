@@ -4,9 +4,11 @@ import {
   CheckCircle2, XCircle, X, GitPullRequest, FileCode, Check,
   Sparkles, Code2, Loader2, ArrowRight
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 
 export default function ReviewModal({ proposal, onClose, onUpdateStatus, onProposalUpdated }) {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const [currentProposal, setCurrentProposal] = useState(proposal);
   const [isProcessing, setIsProcessing] = useState(false);
   const [activeFileIndex, setActiveFileIndex] = useState(0);
@@ -49,17 +51,17 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
         setDevPrompt('');
         setRefineFeedback({
           type: 'success',
-          message: 'AI je uspešno doradio predlog na klijentskoj grani! Diff je ažuriran ispod.'
+          message: t('agency.refineSuccess')
         });
         setActiveFileIndex(0);
       } else {
-        throw new Error('refineProposalWithAi API nije dostupan');
+        throw new Error(t('agency.refineApiMissing'));
       }
     } catch (err) {
       console.error('Failed to refine proposal with AI:', err);
       setRefineFeedback({
         type: 'error',
-        message: `Greška pri AI doradi: ${err?.message || err}`
+        message: t('agency.refineError', { error: err?.message || err })
       });
     } finally {
       setIsRefining(false);
@@ -101,14 +103,14 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="font-semibold text-base text-slate-100">
-                  Pregled i Dorada Klijentskog Predloga
+                  {t('agency.modalTitle')}
                 </h2>
                 <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-800 text-indigo-400 border border-slate-700">
                   {currentProposal.branchName}
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Projekat ID: <span className="font-mono text-slate-300">{currentProposal.projectId}</span> • Poslato: {new Date(currentProposal.createdAt).toLocaleString()}
+                {t('agency.projectIdLabel')} <span className="font-mono text-slate-300">{currentProposal.projectId}</span> • {t('agency.submittedLabel')} {new Date(currentProposal.createdAt).toLocaleString()}
               </p>
             </div>
           </div>
@@ -118,10 +120,10 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
               onClick={handleOpenInEditor}
               disabled={isProcessing}
               className="px-3.5 py-1.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition-all flex items-center gap-2"
-              title="Otvori puni Monaco editor i živi preview na ovoj grani"
+              title={t('agency.openInEditorTitle')}
             >
               <Code2 className="w-4 h-4 text-indigo-400" />
-              <span>Otvori u Editoru (Live Edit & Preview)</span>
+              <span>{t('agency.openInEditorBtn')}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
 
@@ -138,7 +140,7 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
         <div className="px-6 py-3 bg-slate-950 border-b border-slate-800/80 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 flex-1 min-w-0">
             <span className="text-xs font-semibold uppercase tracking-wider text-indigo-400 shrink-0">
-              Prompt Klijenta:
+              {t('agency.clientPromptLabel')}
             </span>
             <p className="text-sm font-medium text-slate-200 bg-slate-900/80 px-3 py-1 rounded-lg border border-slate-800 truncate">
               "{currentProposal.prompt}"
@@ -154,13 +156,13 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
           <form onSubmit={handleRefineWithAi} className="flex items-center gap-2">
             <div className="flex items-center gap-1.5 text-xs text-indigo-400 font-semibold uppercase tracking-wider shrink-0">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>AI Dorada:</span>
+              <span>{t('agency.aiRefineLabel')}</span>
             </div>
             <input
               type="text"
               value={devPrompt}
               onChange={(e) => setDevPrompt(e.target.value)}
-              placeholder="Unesite precizan prompt za dodatnu AI doradu koda (npr. 'Popravi padding na py-3 px-6, uskladi boju u indigo-600 i dodaj tranziciju')..."
+              placeholder={t('agency.aiRefinePlaceholder')}
               disabled={isRefining}
               className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
             />
@@ -172,12 +174,12 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
               {isRefining ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Dorađujem...</span>
+                  <span>{t('agency.refining')}</span>
                 </>
               ) : (
                 <>
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Doradi uz AI</span>
+                  <span>{t('agency.refineWithAi')}</span>
                 </>
               )}
             </button>
@@ -201,7 +203,7 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
           {/* File Selector Sidebar */}
           <div className="w-64 border-r border-slate-800 bg-slate-900/40 p-3 space-y-1 overflow-y-auto shrink-0">
             <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-2 px-2">
-              Izmenjeni Fajlovi ({currentProposal.files?.length || 0})
+              {t('agency.modifiedFiles', { count: currentProposal.files?.length || 0 })}
             </p>
             {currentProposal.files?.map((f, idx) => (
               <button
@@ -246,12 +248,12 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
                     );
                   })
                 ) : (
-                  <p className="text-slate-500 italic">Nema zabeleženih linija izmena.</p>
+                  <p className="text-slate-500 italic">{t('agency.noDiffLines')}</p>
                 )}
               </div>
             ) : (
               <div className="h-full flex items-center justify-center text-slate-500 italic">
-                Izaberite fajl sa leve strane za pregled izmena.
+                {t('agency.selectFileLeft')}
               </div>
             )}
           </div>
@@ -260,7 +262,7 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
         {/* Footer Actions */}
         <div className="p-4 border-t border-slate-800 bg-slate-900/90 flex items-center justify-between px-6 shrink-0">
           <p className="text-xs text-slate-500">
-            Odobrenjem predloga, grana <span className="font-mono text-slate-300">{currentProposal.branchName}</span> biće automatski spojena u <span className="font-mono text-slate-300">main</span>.
+            {t('agency.mergeNoticeBranch', { branch: currentProposal.branchName })}
           </p>
 
           <div className="flex items-center gap-3">
@@ -270,7 +272,7 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
               className="px-4 py-2 rounded-xl border border-rose-500/30 text-rose-400 hover:bg-rose-500/10 text-xs font-semibold transition-colors flex items-center gap-1.5"
             >
               <XCircle className="w-4 h-4" />
-              Odbij Predlog
+              {t('agency.rejectBtn')}
             </button>
 
             <button
@@ -279,7 +281,7 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
               className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition-colors flex items-center gap-1.5"
             >
               <Code2 className="w-4 h-4" />
-              Direktan Edit & Preview
+              {t('agency.directEditBtn')}
             </button>
 
             <button
@@ -288,7 +290,7 @@ export default function ReviewModal({ proposal, onClose, onUpdateStatus, onPropo
               className="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white text-xs font-semibold shadow-lg shadow-emerald-600/20 transition-all flex items-center gap-1.5"
             >
               <CheckCircle2 className="w-4 h-4" />
-              Odobri i Merge-uj u Main
+              {t('agency.approveAndMergeBtn')}
             </button>
           </div>
         </div>

@@ -99,7 +99,7 @@ function ProjectCard({
         <div className="absolute inset-0 bg-slate-950/70 backdrop-blur-[2px] rounded-xl flex items-center justify-center z-30 transition-all duration-200">
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-medium shadow-lg animate-pulse">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-400" />
-            <span>{t('dashboard.deleting') || 'Brisanje...'}</span>
+            <span>{t('dashboard.deleting')}</span>
           </div>
         </div>
       )}
@@ -119,7 +119,7 @@ function ProjectCard({
                 ? 'bg-indigo-600 border-indigo-500 text-white shadow-sm shadow-indigo-500/30 opacity-100' 
                 : 'border-slate-700 hover:border-slate-500 bg-slate-900/60 opacity-0 group-hover:opacity-100'
             } ${hasSelection ? '!opacity-100' : ''}`}
-            title={isSelected ? (t('dashboard.deselect') || 'Poništi') : (t('dashboard.select') || 'Označi')}
+            title={isSelected ? t('dashboard.deselect') : t('dashboard.select')}
           >
             {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
           </button>
@@ -401,7 +401,7 @@ function Dashboard() {
         });
       } catch (err) {
         console.error('Failed to delete project:', err);
-        alert(err?.message || 'Greška pri brisanju projekta');
+        alert(err?.message || t('dashboard.deleteError'));
       } finally {
         setDeletingIds(prev => {
           const next = new Set(prev);
@@ -415,8 +415,7 @@ function Dashboard() {
   const handleBulkDelete = async () => {
     const count = selectedIds.size;
     if (count === 0) return;
-    const confirmMsg = t('dashboard.bulkDeleteConfirm', { count }) || 
-      `Da li ste sigurni da želite da obrišete ${count} označenih projekata?`;
+    const confirmMsg = t('dashboard.bulkDeleteConfirm', { count });
     if (!confirm(confirmMsg)) return;
 
     const idsToDelete = Array.from(selectedIds);
@@ -427,7 +426,7 @@ function Dashboard() {
       setSelectedIds(new Set());
     } catch (err) {
       console.error('Failed to bulk delete projects:', err);
-      alert(err?.message || 'Greška pri masovnom brisanju projekata');
+      alert(err?.message || t('dashboard.bulkDeleteError'));
     } finally {
       setIsBulkDeleting(false);
       setDeletingIds(prev => {
@@ -500,13 +499,13 @@ function Dashboard() {
             className={`btn-secondary flex items-center gap-2 cursor-pointer transition-all ${
               selectedIds.size > 0 ? 'border-indigo-500/60 text-indigo-400 bg-indigo-500/10' : ''
             }`}
-            title={selectedIds.size > 0 ? (t('dashboard.deselectAll') || 'Poništi sve') : (t('dashboard.selectAll') || 'Označi sve')}
+            title={selectedIds.size > 0 ? t('dashboard.deselectAll') : t('dashboard.selectAll')}
           >
             <CheckSquare className="w-4 h-4" />
             <span className="text-xs">
               {selectedIds.size === filteredProjects.length && filteredProjects.length > 0
-                ? (t('dashboard.deselectAll') || 'Poništi sve')
-                : (t('dashboard.selectAll') || 'Označi sve')}
+                ? t('dashboard.deselectAll')
+                : t('dashboard.selectAll')}
             </span>
           </button>
         )}
@@ -582,7 +581,7 @@ function Dashboard() {
           <div className="flex items-center gap-2 font-medium text-white">
             <CheckSquare className="w-4 h-4 text-indigo-400" />
             <span>
-              {t('dashboard.selectedCount', { count: selectedIds.size }) || `${selectedIds.size} označeno`}
+              {t('dashboard.selectedCount', { count: selectedIds.size })}
             </span>
           </div>
           
@@ -594,8 +593,8 @@ function Dashboard() {
             className="text-xs text-slate-300 hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
           >
             {selectedIds.size === filteredProjects.length
-              ? (t('dashboard.deselectAll') || 'Poništi sve')
-              : (t('dashboard.selectAll') || 'Označi sve')}
+              ? t('dashboard.deselectAll')
+              : t('dashboard.selectAll')}
           </button>
           
           <button
@@ -607,12 +606,12 @@ function Dashboard() {
             {isBulkDeleting ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>{t('dashboard.deleting') || 'Brisanje...'}</span>
+                <span>{t('dashboard.deleting')}</span>
               </>
             ) : (
               <>
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{t('dashboard.deleteSelected') || 'Obriši označene'} ({selectedIds.size})</span>
+                <span>{t('dashboard.deleteSelected')} ({selectedIds.size})</span>
               </>
             )}
           </button>
@@ -621,7 +620,7 @@ function Dashboard() {
             type="button"
             onClick={() => setSelectedIds(new Set())}
             className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
-            title={t('common.close') || 'Zatvori'}
+            title={t('common.close')}
           >
             <X className="w-4 h-4" />
           </button>

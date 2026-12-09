@@ -21,7 +21,7 @@ use crate::*;
 
         let diff = throttler.filter_line("✓ Compiled in 200ms");
         assert!(diff.is_some());
-        assert!(diff.unwrap().contains("Prethodna poruka ponovljena ukupno 4 puta"));
+        assert!(diff.unwrap().contains("Previous message repeated 4 times in total"));
     }
 
 

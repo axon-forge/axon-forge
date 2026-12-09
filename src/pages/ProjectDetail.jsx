@@ -224,7 +224,7 @@ function ProjectDetail() {
         navigate('/');
       } catch (err) {
         console.error('Failed to delete project:', err);
-        alert(err?.message || 'Greška pri brisanju projekta');
+        alert(err?.message || t('projectDetail.deleteError'));
         setIsDeleting(false);
       }
     }
@@ -420,7 +420,7 @@ function ProjectDetail() {
             {isDeleting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin text-rose-300" />
-                <span className="text-xs">{t('dashboard.deleting') || 'Brisanje...'}</span>
+                <span className="text-xs">{t('dashboard.deleting')}</span>
               </>
             ) : (
               <Trash2 className="w-4 h-4" />
@@ -447,7 +447,7 @@ function ProjectDetail() {
               <p className="text-sm font-medium text-white">
                 {project.status === 'paused'
                   ? (project.metadata?.offlineWaiting
-                      ? 'Čekam internet konekciju — nastavljamo sa instalacijom paketa kada budemo ponovo online'
+                      ? t('projectDetail.offlineWaitingTitle')
                       : t('projectDetail.interruptedBannerPaused'))
                   : project.status === 'stopped'
                   ? t('projectDetail.interruptedBannerStopped')
@@ -455,7 +455,7 @@ function ProjectDetail() {
               </p>
               <p className="text-xs text-slate-400">
                 {project.status === 'paused' && project.metadata?.offlineWaiting
-                  ? 'Svi fajlovi su bezbedno sačuvani na disku; čim uređaj ponovo dobije internet, instalacija paketa će se automatski nastaviti.'
+                  ? t('projectDetail.offlineWaitingDesc')
                   : t('projectDetail.interruptedBannerDesc')}
               </p>
             </div>
