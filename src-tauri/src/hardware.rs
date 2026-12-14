@@ -244,7 +244,15 @@ pub fn estimate_model_size_gb(model_id: &str) -> f64 {
             return m.size_gb;
         }
     }
-    if lower.contains("32b") || lower.contains("31b") || lower.contains("34b") {
+    if lower.contains("671b") {
+        404.0
+    } else if lower.contains("235b") {
+        142.0
+    } else if lower.contains("120b") || lower.contains("123b") {
+        75.0
+    } else if lower.contains("72b") || lower.contains("70b") {
+        45.0
+    } else if lower.contains("32b") || lower.contains("31b") || lower.contains("34b") {
         19.0
     } else if lower.contains("26b") || lower.contains("27b") {
         16.0
@@ -276,7 +284,17 @@ pub fn get_ollama_runtime_config(model_id: &str) -> OllamaRuntimeConfig {
 
     let vram_headroom = vram_gb - model_size_gb;
 
-    if has_dedicated_gpu && vram_headroom >= 3.0 {
+    if has_dedicated_gpu && vram_headroom >= 16.0 {
+        // Tier 0: Multi-GPU / Mac Studio Ultra / Pro Workstation ($10k-$20k+)
+        OllamaRuntimeConfig {
+            profile_tier: "workstation-ultra".to_string(),
+            num_ctx: 32768,
+            default_num_predict: 8192,
+            manifest_num_predict: 12288,
+            num_batch: 1024,
+            num_thread: None,
+        }
+    } else if has_dedicated_gpu && vram_headroom >= 3.0 {
         // Tier 1: High-End GPU (Full model + large KV cache fit comfortably in VRAM)
         OllamaRuntimeConfig {
             profile_tier: "high-end-gpu".to_string(),
@@ -493,7 +511,55 @@ pub fn get_all_models() -> Vec<Model> {
             weakness: "Requires massive system resources".to_string(),
             description: "The absolute benchmark for local code generation. Outstanding repository understanding and bug fixing. Requires 32GB+ RAM.".to_string(),
             is_compatible: false, is_marginal: false, is_recommended: false, allow_override: true,
-        }
+        },
+        Model {
+            id: "qwen2.5:72b".to_string(),
+            name: "Qwen 2.5 72B".to_string(),
+            tier: "extreme".to_string(),
+            size_gb: 47.0,
+            min_ram_gb: 64.0,
+            tags: vec!["code".to_string(), "reasoning".to_string(), "extreme".to_string()],
+            strengths: "Deep strategic reasoning, full-architecture planning, high-nuance UX & copywriting".to_string(),
+            weakness: "Requires Dual RTX 3090/4090, RTX 6000 Ada, or 64GB+ Apple Silicon".to_string(),
+            description: "Workstation flagship for teams running 48GB+ VRAM or 64GB+ unified memory. Excels as both full-stack architect and Companion strategist.".to_string(),
+            is_compatible: false, is_marginal: false, is_recommended: false, allow_override: true,
+        },
+        Model {
+            id: "deepseek-r1:70b".to_string(),
+            name: "DeepSeek R1 70B".to_string(),
+            tier: "extreme".to_string(),
+            size_gb: 43.0,
+            min_ram_gb: 64.0,
+            tags: vec!["reasoning".to_string(), "code".to_string(), "extreme".to_string()],
+            strengths: "Chain-of-thought architecture verification, multi-file debugging, deep UX Q&A".to_string(),
+            weakness: "High VRAM requirement (48GB+) and deliberate thinking latency".to_string(),
+            description: "High-reasoning workstation distill ideal for multi-step software design reviews, root-cause diagnostics, and strategic Companion guidance.".to_string(),
+            is_compatible: false, is_marginal: false, is_recommended: false, allow_override: true,
+        },
+        Model {
+            id: "qwen3:235b".to_string(),
+            name: "Qwen 3 235B (MoE)".to_string(),
+            tier: "extreme".to_string(),
+            size_gb: 142.0,
+            min_ram_gb: 192.0,
+            tags: vec!["code".to_string(), "reasoning".to_string(), "extreme".to_string()],
+            strengths: "Frontier open-weight MoE reasoning with fast active parameter compute".to_string(),
+            weakness: "Requires Mac Studio M2/M3/M4 Ultra (192GB+) or Multi-GPU server ($10k-$15k)".to_string(),
+            description: "Enterprise local studio model for high-end Mac Studio Ultra or multi-GPU workstations ($10k-$15k class). Frontier planning & UX craft completely offline.".to_string(),
+            is_compatible: false, is_marginal: false, is_recommended: false, allow_override: true,
+        },
+        Model {
+            id: "deepseek-r1:671b".to_string(),
+            name: "DeepSeek R1 671B (MoE)".to_string(),
+            tier: "extreme".to_string(),
+            size_gb: 404.0,
+            min_ram_gb: 512.0,
+            tags: vec!["reasoning".to_string(), "code".to_string(), "extreme".to_string()],
+            strengths: "Full-scale 671B open-weight frontier intelligence, zero cloud dependency".to_string(),
+            weakness: "Requires 512GB Mac Studio M3 Ultra or 8x GPU EPYC cluster ($15k-$20k+)".to_string(),
+            description: "Uncompromised full-parameter flagship for dedicated local AI servers ($15k-$20k+ class) with 512GB+ unified memory or multi-GPU racks.".to_string(),
+            is_compatible: false, is_marginal: false, is_recommended: false, allow_override: true,
+        },
     ]
 }
 
@@ -507,13 +573,22 @@ pub fn get_hardware_profile() -> HardwareProfile {
     
     let raw_models = get_all_models();
     
-    // Determine recommended model based on GPU first, fall back to RAM
+    // Determine recommended model based on GPU / Unified Memory headroom first, fall back to RAM
     let mut best_model_id = "qwen2.5-coder:7b".to_string(); // default fallback
     let mut recommendation_set = false;
 
     if let Some(ref gpu) = gpu_info {
         if gpu.brand == "Nvidia" || gpu.brand == "Apple" || gpu.brand == "AMD" {
-            if gpu.vram_gb >= 10.0 {
+            if gpu.vram_gb >= 150.0 {
+                best_model_id = "qwen3:235b".to_string();
+                recommendation_set = true;
+            } else if gpu.vram_gb >= 48.0 {
+                best_model_id = "qwen2.5:72b".to_string();
+                recommendation_set = true;
+            } else if gpu.vram_gb >= 20.0 {
+                best_model_id = "qwen2.5-coder:32b".to_string();
+                recommendation_set = true;
+            } else if gpu.vram_gb >= 10.0 {
                 best_model_id = "qwen2.5-coder:14b".to_string();
                 recommendation_set = true;
             } else if gpu.vram_gb >= 3.0 {
@@ -659,5 +734,28 @@ pub async fn ollama_unload_model(model: String) -> Result<(), String> {
 #[tauri::command]
 pub fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn includes_extreme_workstation_models_and_sizes() {
+        let models = get_all_models();
+        let extreme_ids: Vec<String> = models
+            .iter()
+            .filter(|m| m.tier == "extreme")
+            .map(|m| m.id.clone())
+            .collect();
+        assert!(extreme_ids.contains(&"qwen2.5:72b".to_string()));
+        assert!(extreme_ids.contains(&"deepseek-r1:70b".to_string()));
+        assert!(extreme_ids.contains(&"qwen3:235b".to_string()));
+        assert!(extreme_ids.contains(&"deepseek-r1:671b".to_string()));
+
+        assert!(estimate_model_size_gb("deepseek-r1:671b") >= 400.0);
+        assert!(estimate_model_size_gb("qwen3:235b") >= 140.0);
+        assert!(estimate_model_size_gb("qwen2.5:72b") >= 40.0);
+    }
 }
 

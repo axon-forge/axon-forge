@@ -29,6 +29,8 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '../hooks/useAppStore';
 import { useI18n, LanguageSelector } from '../i18n/I18nContext';
+import ResourceGuardWidget from './ResourceGuardWidget';
+import AxonCompanionWidget from './AxonCompanionWidget';
 
 const DISMISSED_OVERLAY_STORAGE_KEY = 'axon_dismissed_task_overlays';
 const STOPPED_AUTO_HYDRATE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -201,11 +203,7 @@ function Header() {
       
       <div className="flex items-center gap-3">
         <LanguageSelector />
-        {/* Status Indicator */}
-        <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-500/10 border border-emerald-500/20 rounded-full">
-          <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span className="text-xs font-medium text-emerald-400">{t('nav.systemReady')}</span>
-        </div>
+        <ResourceGuardWidget />
       </div>
     </header>
   );
@@ -856,6 +854,7 @@ function Layout() {
           )}
         </div>
       )}
+      <AxonCompanionWidget />
     </div>
   );
 }

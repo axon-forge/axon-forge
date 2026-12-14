@@ -12,12 +12,47 @@ pub struct TaskControl {
 }
 
 static ACTIVE_TASKS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Arc<TaskControl>>>> = std::sync::OnceLock::new();
+static IDLE_PREEMPTED: AtomicBool = AtomicBool::new(false);
+static LAST_AI_ACTIVITY_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn current_epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn notify_active_ai_started() {
+    IDLE_PREEMPTED.store(true, Ordering::SeqCst);
+    LAST_AI_ACTIVITY_SECS.store(current_epoch_secs(), Ordering::SeqCst);
+}
+
+pub fn clear_idle_preemption() {
+    IDLE_PREEMPTED.store(false, Ordering::SeqCst);
+}
+
+pub fn is_idle_worker_preempted() -> bool {
+    IDLE_PREEMPTED.load(Ordering::SeqCst) || has_any_active_task()
+}
+
+pub fn seconds_since_last_ai_activity() -> u64 {
+    let last = LAST_AI_ACTIVITY_SECS.load(Ordering::SeqCst);
+    if last == 0 {
+        return 3600;
+    }
+    current_epoch_secs().saturating_sub(last)
+}
+
+pub fn has_any_active_task() -> bool {
+    !get_active_tasks().lock().unwrap().is_empty()
+}
 
 fn get_active_tasks() -> &'static std::sync::Mutex<std::collections::HashMap<String, Arc<TaskControl>>> {
     ACTIVE_TASKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 pub fn register_task_control(task_id: &str, project_id: &str) -> Arc<TaskControl> {
+    notify_active_ai_started();
     let control = Arc::new(TaskControl {
         task_id: task_id.to_string(),
         project_id: project_id.to_string(),
@@ -4475,6 +4510,100 @@ pub fn get_project_design_archetype_from_dir(proj_dir: &std::path::Path) -> Stri
     resolve_design_archetype_prompt(&proj_name, &proj_desc, &category)
 }
 
+pub fn resolve_ux_flow_and_copy_blueprint(
+    project_name: &str,
+    project_description: &str,
+    category: &str,
+    project_type: &str,
+) -> (String, String, bool) {
+    let pt_low = project_type.trim().to_lowercase();
+    let is_desktop = pt_low == "electron" || crate::templates_tauri::is_tauri_project_type(&pt_low);
+    let dom = crate::variant_cache::detect_domain_key(project_name, project_description, category);
+    let copy_voice = crate::variant_cache::format_copywriting_tone_prompt(project_name, project_description, category);
+
+    let flow_rules = if is_desktop {
+        "DESKTOP WORKBENCH UX FLOW (NOT a Marketing Website!):\n\
+         - Application launches directly into a native Desktop Workspace Shell with fixed left Tool/Module Rail, compact top Command Bar (quick search + status indicator + primary Run/New action), main interactive workspace canvas, and a thin bottom Status Bar.\n\
+         - ZERO marketing landing hero banners, ZERO multi-column marketing footers, and ZERO marketing FAQ accordions on `/`.\n\
+         - Prioritize density, keyboard-friendly actions, master-detail split panels, live inspection logs/tables, and native desktop controls."
+            .to_string()
+    } else {
+        match dom {
+            "ecommerce" => "DOMAIN WEB UX FLOW — COMMERCE / MARKETPLACE / BOOKING:\n\
+                 - Root `/` opens with a curated Editorial Search & Category Filter Hero (destination/category pills, instant search input, trust assurance) followed directly by an interactive Featured Listings/Catalog Grid with pricing, availability badges, ratings, and a working Slide-over Cart / Booking Drawer.\n\
+                 - Emphasize visual browsing, filter facets, comparison, and effortless checkout/reservation UX over generic SaaS KPI boxes.".to_string(),
+            "health" => "DOMAIN WEB UX FLOW — HEALTHTECH / CLINICAL / EDTECH:\n\
+                 - Root `/` opens with a calm Care/Learning Split Hero featuring a Quick Triage / Booking / Course Finder widget, verified specialist/instructor cards, transparent step-by-step intake journey, privacy compliance reassurance (HIPAA/GDPR), and patient/student portal entry.".to_string(),
+            "fintech" => "DOMAIN WEB UX FLOW — FINTECH / LEDGER / CAPITAL:\n\
+                 - Root `/` opens with high-contrast Executive Precision Hero featuring a live interactive Yield/Fee/Reconciliation Preview Card, real-time currency/ledger breakdown table, institutional compliance badges (SOC2/ISO), and multi-tier account capabilities.".to_string(),
+            "iot" => "DOMAIN WEB UX FLOW — INDUSTRIAL / IOT / FIELD COMMAND:\n\
+                 - Root `/` opens with an Operational Telemetry Overview: live node/device health map/grid, tolerance & threshold gauges, 4-stage Field Ingestion -> Automated Check -> Dispatch -> Compliance workflow, and alert triage console.".to_string(),
+            "devtools" => "DOMAIN WEB UX FLOW — DEVTOOLS / PROTOCOL / INFRASTRUCTURE:\n\
+                 - Root `/` opens with an Engineer-First Technical Hero featuring an interactive API/Schema/Latency Inspector Tabbed Panel, architecture flow diagram/nodes, deterministic benchmark comparison table, and SDK quickstart snippet.".to_string(),
+            "editorial" => "DOMAIN WEB UX FLOW — EDITORIAL / MEDIA / COMMUNITY:\n\
+                 - Root `/` opens with an Editorial Magazine Frontpage: Featured Cover Story Hero, topic channel tabs, multi-column curated story grid with reading-time & author pills, trending sidebar, and inline reader preview.".to_string(),
+            _ => "DOMAIN WEB UX FLOW — EXECUTIVE B2B SAAS:\n\
+                 - Root `/` opens with a Bento Product Hero (value proposition + live interactive workspace mini-preview on the right), measurable team outcomes strip, 3-step operational workflow, interactive module tabs, plan overview, and interactive FAQ accordion.".to_string(),
+        }
+    };
+
+    (flow_rules, copy_voice, is_desktop)
+}
+
+pub fn get_project_ux_blueprint_from_dir(proj_dir: &std::path::Path, project_type: &str) -> (String, String, bool) {
+    let mut proj_name = String::new();
+    let mut proj_desc = String::new();
+    let mut category = String::new();
+
+    let cp_path = proj_dir.join(".axiom").join("generation_state.json");
+    if let Ok(content) = fs::read_to_string(&cp_path) {
+        if let Ok(val) = serde_json::from_str::<Value>(&content) {
+            proj_name = val.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            proj_desc = val.get("projectDescription").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        }
+    }
+
+    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    if let Ok(content) = fs::read_to_string(&lbg_path) {
+        if let Ok(val) = serde_json::from_str::<Value>(&content) {
+            if let Some(cat) = val.get("projectSpecification").and_then(|s| s.get("category")).and_then(|c| c.as_str()) {
+                category = cat.to_string();
+            }
+        }
+    }
+
+    resolve_ux_flow_and_copy_blueprint(&proj_name, &proj_desc, &category, project_type)
+}
+
+pub fn resolve_scoped_rich_page_rules(path_lower: &str) -> String {
+    let mut rules = Vec::new();
+    if path_lower.contains("pricing") || path_lower.contains("checkout") || path_lower.contains("billing") || path_lower.contains("subscription") {
+        rules.push(
+            "SCOPED BILLING & PRICING UI RULES (ACTIVE ONLY FOR PRICING/SUBSCRIPTION FILES):\n\
+             - Display a responsive 3-tier pricing comparison grid (`Starter`, `Pro / Business` highlighted with a `Most Popular` badge and `border-2 border-primary shadow-xl`, and `Enterprise`), a Monthly/Annual billing cycle toggle with discount pill, feature checklists with check icons, a full Feature Comparison Matrix table across tiers, an interactive Billing FAQ accordion, and an Enterprise contact CTA."
+        );
+    }
+    if path_lower.contains("/about") || path_lower.ends_with("about/page.tsx") || path_lower.ends_with("about/page.jsx") {
+        rules.push(
+            "SCOPED ABOUT PAGE RICH CONTENT RULES:\n\
+             - Render a complete story-driven page: 1) Mission & Origin Hero, 2) 4 measurable impact metrics strip, 3) 3-4 Core Operating Principles / Values cards, 4) Company Milestones Timeline, 5) 4-person Leadership & Engineering Grid with roles & avatars/initials, and 6) Contact / Partnerships CTA banner."
+        );
+    }
+    if path_lower.contains("/blog") || path_lower.contains("/articles") || path_lower.contains("/news") {
+        rules.push(
+            "SCOPED BLOG / EDITORIAL RICH CONTENT RULES:\n\
+             - Render a complete publication view: 1) Featured Cover Article card with read-time, author, and tag badge, 2) Live Search input + Category Filter tabs, 3) Responsive grid of 6 realistic domain articles (zero Lorem ipsum), 4) Interactive Article Reader Modal/Drawer displaying full multi-paragraph article content when clicking any post, and 5) Working Newsletter subscription form with confirmation feedback."
+        );
+    }
+    if path_lower.contains("/account") || path_lower.contains("/profile") || path_lower.contains("/settings") {
+        rules.push(
+            "SCOPED ACCOUNT & SETTINGS WORKSPACE RULES:\n\
+             - Render a structured multi-tab settings shell (`Profile`, `Security & Sessions`, `Notifications`, `Plan & Usage`) with realistic initial user/org fields, password/2FA controls, active session list, usage progress meters, notification toggles, and interactive Save actions with toast/inline confirmation feedback."
+        );
+    }
+    rules.join("\n\n")
+}
+
 pub fn resolve_database_archetype_prompt(project_name: &str, project_description: &str, category: &str) -> String {
     let combined = format!("{} {} {}", project_name, project_description, category).to_lowercase();
 
@@ -7410,9 +7539,11 @@ pub fn get_expert_system_prompt_with_semantics(
             ui_cot
         );
 
-        // Inject tailored Design Archetype tokens based on the project's domain & category
+        // Inject tailored Design Archetype + Domain UX Flow + Copywriting Voice
         let design_archetype = get_project_design_archetype_from_dir(proj_dir);
+        let (ux_flow_rules, copy_voice_rules, is_desktop_ux) = get_project_ux_blueprint_from_dir(proj_dir, &project_type);
         prompt.push_str(&design_archetype);
+        prompt.push_str(&copy_voice_rules);
 
         let has_semantic_tokens = ["src/app/globals.css", "app/globals.css"]
             .iter()
@@ -7429,6 +7560,12 @@ pub fn get_expert_system_prompt_with_semantics(
             );
         }
 
+        let root_body_classes = if has_semantic_tokens {
+            "min-h-screen flex flex-col bg-background text-foreground antialiased selection:bg-primary selection:text-primary-foreground"
+        } else {
+            "min-h-screen flex flex-col bg-slate-50 text-slate-900 antialiased selection:bg-indigo-600 selection:text-white"
+        };
+
         let is_root_app_layout = path_lower == "src/app/layout.tsx"
             || path_lower == "src/app/layout.jsx"
             || path_lower == "app/layout.tsx"
@@ -7437,26 +7574,36 @@ pub fn get_expert_system_prompt_with_semantics(
             || path_lower == "src/app/[locale]/layout.jsx";
 
         if is_root_app_layout {
-            prompt.push_str(
-                "ROOT LAYOUT ARCHITECTURE RULES:\n\
-                 - DOM HIERARCHY: Outermost elements returned MUST be `<html lang=\"en\"><body className=\"min-h-screen flex flex-col bg-slate-50 text-slate-900 antialiased selection:bg-indigo-600 selection:text-white\">...</body></html>`.\n\
-                 - MANDATORY `{children}` SLOT: RootLayout MUST render `{children}` inside `<main className=\"flex-1 flex flex-col w-full\">{children}</main>` inside `<body>` (wrapped by `<SessionProvider>` if NextAuth is configured).\n\
-                 - STRICT SHELL-ONLY DISCIPLINE: NEVER put KPI cards, `<table>` elements, page forms, or domain hooks (`useAlerts`, `useDroneFeed`, etc.) inside `layout.tsx`! Page content belongs inside `src/app/page.tsx` and child route pages, NEVER inside RootLayout.\n\
-                 - PERSISTENT NAVIGATION & STICKY FOOTER: Always import and mount `<Navbar />` (from `@/components/Navbar`) above `<main>`, and `<Footer />` (from `@/components/Footer`) below `<main>`.\n\
-                 - MANDATORY DEFAULT EXPORT: RootLayout MUST have `export default function RootLayout({ children }: { children: React.ReactNode })` and MUST NOT emit arbitrary named value exports.\n\
-                 - Mark the layout file with 'use client'; at line 1.\n\n"
-            );
+            if is_desktop_ux {
+                prompt.push_str(&format!(
+                    "ROOT DESKTOP SHELL ARCHITECTURE RULES:\n\
+                     - DOM HIERARCHY: Outermost elements returned MUST be `<html lang=\"en\"><body className=\"{}\">...</body></html>`.\n\
+                     - MANDATORY `{{children}}` SLOT: RootLayout MUST render `{{children}}` inside `<main className=\"flex-1 flex flex-col w-full min-h-0\">{{children}}</main>` inside `<body>` (wrapped by `<SessionProvider>` if NextAuth is configured).\n\
+                     - NATIVE DESKTOP CHROME (NO MARKETING FOOTER!): Mount `<Navbar />` (acting as the compact top Desktop Command Bar) above `<main>`, and NEVER render a multi-column marketing `<Footer />` inside a Desktop application.\n\
+                     - STRICT SHELL-ONLY DISCIPLINE: Keep domain tables/KPIs inside pages/views, NOT inside `layout.tsx`.\n\
+                     - MANDATORY DEFAULT EXPORT: RootLayout MUST have `export default function RootLayout({{ children }}: {{ children: React.ReactNode }})` and mark line 1 with 'use client';.\n\n",
+                    root_body_classes
+                ));
+            } else {
+                prompt.push_str(&format!(
+                    "ROOT LAYOUT ARCHITECTURE RULES:\n\
+                     - DOM HIERARCHY: Outermost elements returned MUST be `<html lang=\"en\"><body className=\"{}\">...</body></html>`.\n\
+                     - MANDATORY `{{children}}` SLOT: RootLayout MUST render `{{children}}` inside `<main className=\"flex-1 flex flex-col w-full\">{{children}}</main>` inside `<body>` (wrapped by `<SessionProvider>` if NextAuth is configured).\n\
+                     - STRICT SHELL-ONLY DISCIPLINE: NEVER put KPI cards, `<table>` elements, page forms, or domain hooks (`useAlerts`, `useDroneFeed`, etc.) inside `layout.tsx`! Page content belongs inside `src/app/page.tsx` and child route pages, NEVER inside RootLayout.\n\
+                     - PERSISTENT NAVIGATION & STICKY FOOTER: Always import and mount `<Navbar />` (from `@/components/Navbar`) above `<main>`, and `<Footer />` (from `@/components/Footer`) below `<main>`.\n\
+                     - MANDATORY DEFAULT EXPORT: RootLayout MUST have `export default function RootLayout({{ children }}: {{ children: React.ReactNode }})` and MUST NOT emit arbitrary named value exports.\n\
+                     - Mark the layout file with 'use client'; at line 1.\n\n",
+                    root_body_classes
+                ));
+            }
         } else if path_lower == "src/app/page.tsx" || path_lower == "src/app/page.jsx" || path_lower == "app/page.tsx" || path_lower == "app/page.jsx" {
-            prompt.push_str(
-                "ROOT LANDING PAGE DESIGN RULES:\n\
-                 - This is the HOME/LANDING PAGE (`/`). It must NEVER redirect to `/dashboard`, never be a blank screen, and never be a bare login form.\n\
-                 - INDUSTRY DESIGN STAMP: Tailor layout tone, terminology, imagery/SVG preview card, and metrics specifically to the application's domain and user roles.\n\
-                 - 1. HERO SECTION: 2-column split with badge pill, bold H1 (`text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight`), compelling domain value proposition, CTA buttons linking to `/dashboard` and `/about` (or `/pricing` ONLY if this is a paid subscription/SaaS product), and an interactive domain visual preview/SVG panel on the right.\n\
-                 - 2. KPI & TRUST BAR: 3-4 measurable domain outcomes/metrics.\n\
-                 - 3. HOW IT WORKS: Numbered 3-to-4 step operational flow tailored to this domain.\n\
-                 - 4. CORE FEATURE SHOWCASE: Responsive grid (`grid-cols-1 md:grid-cols-3 gap-6`) with 4-6 realistic interactive domain items/cards.\n\
-                 - 5. ROLE WORKFLOWS OR PLAN OVERVIEW + INTERACTIVE FAQ ACCORDION + BOTTOM CTA: Summarize user roles/capabilities (or pricing tiers only for commercial SaaS), collapsible FAQ items with state toggle, and final CTA banner.\n\n"
-            );
+            prompt.push_str(&format!(
+                "ROOT ENTRY SCREEN UX BLUEPRINT (`/`):\n\
+                 - Never redirect away from `/` to `/dashboard`, never render a blank screen, and never render a bare login box.\n\
+                 - {}\n\
+                 - RICH INTERACTIVE DEPTH: Include at least 4 distinct interactive sections tailored to this UX flow with live client-side filtering/tabs/drawers and 4-6 realistic domain items pre-populated in state.\n\n",
+                ux_flow_rules
+            ));
         } else {
             // Compact, deduplicated core boundary rules (icons, 'use client', and routing rules
             // are declared once in the Chain-of-Thought header above — zero repetition, zero rule loss).
@@ -7515,11 +7662,9 @@ pub fn get_expert_system_prompt_with_semantics(
             );
         }
 
-        if path_lower.contains("pricing") || path_lower.contains("checkout") || path_lower.contains("billing") || path_lower.contains("subscription") {
-            prompt.push_str(
-                "SCOPED BILLING & PRICING UI RULES (ACTIVE ONLY FOR PRICING/SUBSCRIPTION FILES):\n\
-                 - Display a responsive 3-tier pricing comparison grid (`Starter`, `Pro / Business` highlighted with a `Most Popular` badge and `border-2 border-indigo-600 shadow-xl`, and `Enterprise`), a Monthly/Annual billing cycle toggle with discount badge, feature checklists with check icons, and interactive plan selection buttons with immediate visual feedback.\n\n"
-            );
+        let rich_page_rules = resolve_scoped_rich_page_rules(&path_lower);
+        if !rich_page_rules.is_empty() {
+            prompt.push_str(&format!("{}\n\n", rich_page_rules));
         }
 
         let policy_block = crate::policy_registry::prompt_directives_for_file(
@@ -12838,6 +12983,44 @@ model AuditLog { id String @id action String }
         assert!(digest.contains("Section 6 Final Trace"), "Missing end section:\n{}", digest);
         assert!(!digest.contains("| --- |"), "Must skip separator rows");
     }
+
+    #[test]
+    fn test_ux_flow_differentiation_desktop_vs_domain_web_and_rich_pages() {
+        let (desk_flow, desk_voice, is_desk) = resolve_ux_flow_and_copy_blueprint(
+            "CircuitBench",
+            "Local hardware oscilloscope and telemetry desktop workbench",
+            "Hardware",
+            "tauri",
+        );
+        assert!(is_desk);
+        assert!(desk_flow.contains("DESKTOP WORKBENCH UX FLOW"));
+        assert!(desk_flow.contains("ZERO marketing landing hero banners"));
+        assert!(desk_voice.contains("Technical Precision"));
+
+        let (shop_flow, shop_voice, is_desk_shop) = resolve_ux_flow_and_copy_blueprint(
+            "BalkanStay",
+            "Curated boutique cabins and glamping booking marketplace",
+            "E-Commerce",
+            "nextjs",
+        );
+        assert!(!is_desk_shop);
+        assert!(shop_flow.contains("COMMERCE / MARKETPLACE / BOOKING"));
+        assert!(shop_voice.contains("Warm Editorial"));
+
+        let (med_flow, med_voice, _) = resolve_ux_flow_and_copy_blueprint(
+            "MedFlow Clinic",
+            "Patient intake, triage scheduling, and clinical records",
+            "HealthTech",
+            "nextjs",
+        );
+        assert!(med_flow.contains("HEALTHTECH / CLINICAL"));
+        assert!(med_voice.contains("Trust & Clarity"));
+
+        assert!(resolve_scoped_rich_page_rules("src/app/about/page.tsx").contains("Leadership & Engineering Grid"));
+        assert!(resolve_scoped_rich_page_rules("src/app/blog/page.tsx").contains("Interactive Article Reader Modal"));
+        assert!(resolve_scoped_rich_page_rules("src/app/account/page.tsx").contains("Plan & Usage"));
+        assert!(resolve_scoped_rich_page_rules("src/app/pricing/page.tsx").contains("Feature Comparison Matrix"));
+    }
 }
 
 /// Decides whether a UI file should use horizontal 2-pass or 3-pass scoped 7B generation
@@ -13496,13 +13679,27 @@ async fn run_scoped_manifest_planning(
         .filter_map(|f| f.get("path").and_then(|p| p.as_str()).map(|s| s.to_string()))
         .take(20)
         .collect();
+    let dom_key = crate::variant_cache::detect_domain_key(name, project_description, "");
     let ui_rules = if is_tauri || project_type.eq_ignore_ascii_case("electron") {
-        "- Include `src/app/page.tsx`, `src/app/dashboard/layout.tsx`, `src/app/dashboard/page.tsx`, `src/app/account/page.tsx`, `src/app/login/page.tsx`, `src/app/register/page.tsx`, domain hooks `src/hooks/*.ts`, and flat components under `src/renderer/components/*.tsx` + `src/renderer/App.tsx`.\n\
+        "- TARGET IS A NATIVE DESKTOP WORKBENCH: Omit marketing pages (`/about`, `/blog`, `/pricing`).\n\
+         - Include `src/app/page.tsx` (direct interactive desktop workbench entry), `src/app/dashboard/layout.tsx`, `src/app/dashboard/page.tsx`, `src/app/account/page.tsx`, `src/app/login/page.tsx`, `src/app/register/page.tsx`, domain hooks `src/hooks/*.ts`, and flat components under `src/renderer/components/*.tsx` + `src/renderer/App.tsx`.\n\
          - NEVER duplicate the same component basename under both `src/components/` and `src/renderer/components/`.\n\
-         - Components must call ONLY the exact API endpoints or backend paths from P2."
+         - Components must call ONLY the exact API endpoints or backend paths from P2.".to_string()
     } else {
-        "- Include `src/app/page.tsx`, `src/app/dashboard/layout.tsx`, `src/app/dashboard/page.tsx`, domain routes `src/app/<section>/page.tsx`, `src/app/account/page.tsx`, `src/app/login/page.tsx`, `src/app/register/page.tsx`, hooks `src/hooks/*.ts`, and 3-5 focused domain components under `src/components/<section>/<Name>.tsx`.\n\
-         - NEVER use route group folders with parentheses like `(workspace)/`."
+        let domain_extra = match dom_key {
+            "ecommerce" => "src/app/catalog/page.tsx, src/app/bookings/page.tsx, src/app/about/page.tsx, src/app/blog/page.tsx",
+            "health" => "src/app/appointments/page.tsx, src/app/specialists/page.tsx, src/app/about/page.tsx, src/app/blog/page.tsx",
+            "fintech" => "src/app/ledger/page.tsx, src/app/pricing/page.tsx, src/app/about/page.tsx",
+            "iot" => "src/app/telemetry/page.tsx, src/app/fleet/page.tsx, src/app/about/page.tsx",
+            "devtools" => "src/app/playground/page.tsx, src/app/pricing/page.tsx, src/app/blog/page.tsx",
+            "editorial" => "src/app/blog/page.tsx, src/app/about/page.tsx",
+            _ => "src/app/pricing/page.tsx, src/app/about/page.tsx, src/app/blog/page.tsx",
+        };
+        format!(
+            "- Domain UI Flow ({}): Include `src/app/page.tsx`, `src/app/dashboard/layout.tsx`, `src/app/dashboard/page.tsx`, rich domain pages ({}), `src/app/account/page.tsx`, `src/app/login/page.tsx`, `src/app/register/page.tsx`, hooks `src/hooks/*.ts`, and 3-5 focused domain components under `src/components/<section>/<Name>.tsx`.\n\
+             - NEVER use route group folders with parentheses like `(workspace)/`.",
+            dom_key, domain_extra
+        )
     };
 
     let p3_sys = "You are a Senior Frontend Product Architect. Output ONLY a JSON array of objects `{path, description, language}`. No markdown.";

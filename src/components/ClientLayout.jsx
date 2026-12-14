@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useAppStore } from '../hooks/useAppStore';
 import { useI18n, LanguageSelector } from '../i18n/I18nContext';
+import VariantStudioPanel from './VariantStudioPanel';
+import { Palette } from 'lucide-react';
 
 export default function ClientLayout() {
   const { appMode, setAppMode, projects, loadProjects } = useAppStore();
@@ -11,6 +13,7 @@ export default function ClientLayout() {
   const [proposalStatus, setProposalStatus] = useState('idle'); // idle | modified | submitted
   const [setupKeyInput, setSetupKeyInput] = useState('');
   const [showConfigModal, setShowConfigModal] = useState(false);
+  const [showVariantStudio, setShowVariantStudio] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
 
   const agencyConfig = appMode?.agencyConfig || {
@@ -136,6 +139,20 @@ export default function ClientLayout() {
 
         <div className="flex items-center gap-3">
           <LanguageSelector />
+          {activeProject && (
+            <button
+              onClick={() => setShowVariantStudio(v => !v)}
+              className={`text-xs px-3 py-1.5 rounded-lg border flex items-center gap-1.5 font-medium transition-colors ${
+                showVariantStudio
+                  ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                  : 'border-slate-700 hover:bg-slate-800 text-slate-300'
+              }`}
+              title={t('variantStudio.title')}
+            >
+              <Palette className="w-3.5 h-3.5" />
+              <span>{t('variantStudio.toggleBtn')}</span>
+            </button>
+          )}
           {/* Project Selector */}
           {projects.length > 1 && (
             <select
@@ -167,51 +184,70 @@ export default function ClientLayout() {
       </header>
 
       {/* Main Canvas Viewport */}
-      <main className="flex-1 relative flex flex-col items-center justify-center p-6 bg-slate-950 overflow-hidden">
-        {activeProject ? (
-          <div className="w-full h-full max-w-6xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-            {/* Window Top Bar */}
-            <div className="h-10 border-b border-slate-800 bg-slate-900/90 px-4 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-3 h-3 rounded-full bg-rose-500/80" />
-                <div className="w-3 h-3 rounded-full bg-amber-500/80" />
-                <div className="w-3 h-3 rounded-full bg-emerald-500/80" />
-                <span className="ml-2 text-xs text-slate-400 font-mono">
-                  {activeProject.name || activeProject.id} ({t('clientMode.localLivePreview')})
-                </span>
-              </div>
-              {proposalStatus === 'modified' && (
-                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30 animate-pulse">
-                  {t('clientMode.changesReadyBadge')}
-                </span>
-              )}
-            </div>
-
-            {/* Live Preview Area */}
-            <div className="flex-1 bg-slate-950 flex flex-col items-center justify-center p-8 text-center relative">
-              <div className="w-16 h-16 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mb-4 text-indigo-400">
-                <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-                </svg>
-              </div>
-              <h3 className="text-lg font-medium text-slate-200 mb-1">
-                {t('clientMode.previewTitle')}
-              </h3>
-              <p className="text-sm text-slate-400 max-w-md mb-6">
-                {t('clientMode.previewDesc')}
-              </p>
-
-              {statusMessage && (
-                <div className="px-4 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-indigo-300 font-medium">
-                  {statusMessage}
+      <main className="flex-1 relative flex bg-slate-950 overflow-hidden">
+        <div className="flex-1 flex flex-col items-center justify-center p-6 overflow-hidden">
+          {activeProject ? (
+            <div className="w-full h-full max-w-6xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+              {/* Window Top Bar */}
+              <div className="h-10 border-b border-slate-800 bg-slate-900/90 px-4 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="w-3 h-3 rounded-full bg-rose-500/80" />
+                  <div className="w-3 h-3 rounded-full bg-amber-500/80" />
+                  <div className="w-3 h-3 rounded-full bg-emerald-500/80" />
+                  <span className="ml-2 text-xs text-slate-400 font-mono">
+                    {activeProject.name || activeProject.id} ({t('clientMode.localLivePreview')})
+                  </span>
                 </div>
-              )}
+                {proposalStatus === 'modified' && (
+                  <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30 animate-pulse">
+                    {t('clientMode.changesReadyBadge')}
+                  </span>
+                )}
+              </div>
+
+              {/* Live Preview Area */}
+              <div className="flex-1 bg-slate-950 flex flex-col items-center justify-center p-8 text-center relative">
+                <div className="w-16 h-16 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mb-4 text-indigo-400">
+                  <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                  </svg>
+                </div>
+                <h3 className="text-lg font-medium text-slate-200 mb-1">
+                  {t('clientMode.previewTitle')}
+                </h3>
+                <p className="text-sm text-slate-400 max-w-md mb-6">
+                  {t('clientMode.previewDesc')}
+                </p>
+
+                {statusMessage && (
+                  <div className="px-4 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-indigo-300 font-medium">
+                    {statusMessage}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="text-center">
-            <p className="text-slate-400 text-sm">{t('clientMode.noActiveProjects')}</p>
-          </div>
+          ) : (
+            <div className="text-center">
+              <p className="text-slate-400 text-sm">{t('clientMode.noActiveProjects')}</p>
+            </div>
+          )}
+        </div>
+
+        {showVariantStudio && activeProject && (
+          <VariantStudioPanel
+            projectId={activeProject.id}
+            isClientMode={true}
+            onClose={() => setShowVariantStudio(false)}
+            onApplied={(res) => {
+              setProposalStatus('modified');
+              setLastPrompt(
+                res?.kind === 'palette'
+                  ? `Switch color palette to "${res.label}"`
+                  : `Switch copywriting style to "${res.label}"`
+              );
+              setStatusMessage(t('clientMode.msgApplied'));
+            }}
+          />
         )}
       </main>
 

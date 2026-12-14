@@ -1113,6 +1113,61 @@ window.electronAPI = {
     apply: async (req) => {
       return await invoke('brand_logo_apply', { req });
     }
+  },
+  variants: {
+    getState: async (projectId) => {
+      return await invoke('variant_get_project_state', { projectId });
+    },
+    applyPalette: async (projectId, paletteId) => {
+      return await invoke('variant_apply_color_palette', { projectId, paletteId });
+    },
+    applyCopyTone: async (projectId, toneId, forceRegenerate = false) => {
+      return await invoke('variant_apply_copy_tone', {
+        projectId,
+        toneId,
+        forceRegenerate
+      });
+    },
+    getCacheStats: async () => {
+      return await invoke('variant_get_cache_stats');
+    },
+    clearProjectCache: async (projectId) => {
+      return await invoke('variant_clear_project_cache', { projectId });
+    },
+    customQaTurn: async (projectId, messages) => {
+      return await invoke('variant_custom_copy_qa_turn', { projectId, messages });
+    },
+    generateCustomStyle: async (projectId, styleName, directive) => {
+      return await invoke('variant_generate_custom_copy_style', {
+        projectId,
+        styleName,
+        directive
+      });
+    }
+  },
+  resourceGuard: {
+    getSnapshot: async () => {
+      return await invoke('system_get_resource_guard_snapshot');
+    },
+    setIdleConfig: async (enabled, allowOnBattery, maxCacheMb = 50, quietNotifications = true) => {
+      return await invoke('system_set_idle_worker_config', {
+        enabled,
+        allowOnBattery,
+        maxCacheMb,
+        quietNotifications
+      });
+    },
+    onNotice: (callback) => {
+      return registerGlobalListener('resource-guard:notice', callback);
+    }
+  },
+  companion: {
+    getStatus: async (currentRoute = null) => {
+      return await invoke('companion_get_status', { currentRoute });
+    },
+    chat: async (messages, appContext = {}) => {
+      return await invoke('companion_chat', { messages, appContext });
+    }
   }
 };
 

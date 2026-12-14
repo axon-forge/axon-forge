@@ -10,6 +10,7 @@ import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import Editor, { DiffEditor, loader } from '@monaco-editor/react';
 import CopilotWidget from '../components/CopilotWidget';
 import GeneralTestsModal from '../components/GeneralTestsModal';
+import VariantStudioPanel from '../components/VariantStudioPanel';
 import { useI18n } from '../i18n/I18nContext';
 
 // Configure Monaco to load locally from public/vs folder to prevent any CDN network errors or offline crashes
@@ -24,7 +25,7 @@ import {
   ArrowLeft, Save, GitCommit, ChevronLeft, ChevronRight, ChevronDown,
   File, Folder, FolderOpen, Send, Loader2, Check, X,
   RotateCcw, RotateCw, Sparkles, Code2, AlertCircle, Eye, Monitor,
-  FunctionSquare, Search, Info, Terminal, Settings,
+  FunctionSquare, Search, Info, Terminal, Settings, Palette,
   MousePointer, Crosshair, Play, Smartphone, Copy, Activity, ExternalLink
 } from 'lucide-react';
 
@@ -634,6 +635,7 @@ export default function EditorPage() {
   const [cdpConnected, setCdpConnected] = useState(false);
   const [showTerminal, setShowTerminal] = useState(false);
   const [showGeneralTests, setShowGeneralTests] = useState(false);
+  const [showVariantStudio, setShowVariantStudio] = useState(false);
   const [compileError, setCompileError] = useState(null);
   const [healingInProgress, setHealingInProgress] = useState(false);
   const [healStatus, setHealStatus] = useState('');
@@ -2689,6 +2691,19 @@ export default function EditorPage() {
           General Tests
         </button>
 
+        <button
+          onClick={() => setShowVariantStudio(v => !v)}
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+            showVariantStudio
+              ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+              : 'text-slate-300 bg-slate-800/70 hover:bg-slate-700/70 border-slate-700'
+          }`}
+          title={t('variantStudio.title')}
+        >
+          <Palette className="w-3.5 h-3.5" />
+          <span>{t('variantStudio.toggleBtn')}</span>
+        </button>
+
         <div className="ml-auto flex items-center gap-2">
           {statusMsg && (
             <span className="text-xs text-slate-400 italic">{statusMsg}</span>
@@ -3547,6 +3562,31 @@ export default function EditorPage() {
             onReviewProjectFile={handleReviewProjectFile}
           />
         </div>
+
+        {showVariantStudio && (
+          <VariantStudioPanel
+            projectId={projectId}
+            onClose={() => setShowVariantStudio(false)}
+            onApplied={async (res) => {
+              if (Array.isArray(res?.updatedFiles)) {
+                for (const fp of res.updatedFiles) {
+                  try {
+                    const readRes = await window.electronAPI.project.readFile(projectId, fp);
+                    if (readRes && readRes.content !== undefined) {
+                      setOpenTabs(tabs => tabs.map(tb =>
+                        tb.path === fp ? { ...tb, content: readRes.content, isDirty: false } : tb
+                      ));
+                    }
+                  } catch {}
+                }
+              }
+              if (res?.message) setStatusMsg(res.message);
+              if (showPreview) {
+                setTimeout(() => handleReloadPreview(), 350);
+              }
+            }}
+          />
+        )}
       </div>
 
       {/* Isolated Floating AI Copilot (renders nothing unless a large native-tools model is active) */}

@@ -306,10 +306,11 @@ checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 
 [[package]]
 name = "axiom-forge-rust"
-version = "0.1.77"
+version = "0.1.78"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
+ "flate2",
  "keyring",
  "regex",
  "reqwest 0.12.28",

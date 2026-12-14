@@ -29,6 +29,9 @@ pub mod compliance;
 pub mod cache_template;
 pub mod updater;
 pub mod diagnostics;
+pub mod variant_cache;
+pub mod resource_guard;
+pub mod companion;
 
 pub use ollama::*;
 pub use project::*;
@@ -304,6 +307,9 @@ pub fn run() {
                     let _ = ensure_node_toolchain_ready(None, "").await;
                 });
 
+                // 3b. Opt-in Idle Variant Worker (strictly sleeps until enabled in Dashboard/Settings & resources are safe)
+                resource_guard::spawn_idle_variant_worker(app.handle().clone());
+
                 // 4. Start local web-to-desktop handshake listener (127.0.0.1:24859)
                 tauri::async_runtime::spawn(async move {
                     if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:24859").await {
@@ -426,7 +432,18 @@ pub fn run() {
             brand_logo::brand_logo_generate,
             brand_logo::brand_logo_apply,
             updater::get_app_version,
-            updater::check_desktop_update
+            updater::check_desktop_update,
+            variant_cache::variant_get_project_state,
+            variant_cache::variant_apply_color_palette,
+            variant_cache::variant_apply_copy_tone,
+            variant_cache::variant_get_cache_stats,
+            variant_cache::variant_clear_project_cache,
+            variant_cache::variant_custom_copy_qa_turn,
+            variant_cache::variant_generate_custom_copy_style,
+            resource_guard::system_get_resource_guard_snapshot,
+            resource_guard::system_set_idle_worker_config,
+            companion::companion_get_status,
+            companion::companion_chat
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
