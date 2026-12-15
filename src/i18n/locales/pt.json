@@ -215,7 +215,18 @@
     "enterClientMode": "Entrar no Modo Cliente",
     "aboutTitle": "Sobre o Axon Forge",
     "aboutSubtitle": "Agente local de código aberto para criação rápida de aplicativos",
-    "viewGithub": "Ver no GitHub"
+    "viewGithub": "Ver no GitHub",
+    "communityTelemetryTitle": "Telemetria comunitária opcional e Perfil Pro",
+    "communityTelemetrySubtitle": "DESATIVADA por padrão — o uso offline open-source permanece sempre 100% completo",
+    "communityTelemetryOnBadge": "ATIVO",
+    "communityTelemetryOffBadge": "DESATIVADO",
+    "communityTelemetryPrivacyNote": "Se você optar por contribuir, apenas contagens estruturais agregadas são visualizadas e enviadas (arquétipo, IDs de paleta/tipografia/densidade/tom, status WCAG e IDs do Katastar). Nenhum nome de projeto, código, texto ou dado pessoal sai do dispositivo.",
+    "communityTelemetryToggleLabel": "Compartilhar métricas estruturais anônimas (Opcional)",
+    "communityTelemetryToggleDesc": "Envio manual com limite de 24h para reconhecimento Pro Profile.",
+    "communityTelemetryInspectJson": "Inspecionar JSON exato",
+    "communityTelemetryHideJson": "Ocultar JSON",
+    "communityTelemetrySendNow": "Enviar snapshot estrutural",
+    "communityTelemetrySnapshotDone": "Envio verificado."
   },
   "wizard": {
     "welcomeTitle": "Bem-vindo ao Axon Forge",
@@ -479,7 +490,13 @@
     "qaInputPlaceholder": "Responda ou descreva seu público e metas...",
     "qaNamePlaceholder": "Nome do estilo (ex. SaaS Boutique)",
     "qaDirectivePlaceholder": "Diretiva sintetizada (preenchida pelo Q&A ou edite manualmente)...",
-    "qaApplyBtn": "Gerar e salvar estilo no cache"
+    "qaApplyBtn": "Gerar e salvar estilo no cache",
+    "tabTypeDensity": "Tipo e densidade",
+    "typeDensityHelp": "Aplique pares de fontes e espaçamento sobre qualquer paleta. Zero tokens de IA e reversão instantânea.",
+    "typographySection": "Pares tipográficos",
+    "densitySection": "Densidade de layout",
+    "typographyApplied": "Tipografia '{{label}}' aplicada em {{ms}} ms",
+    "densityApplied": "Densidade '{{label}}' aplicada em {{ms}} ms"
   },
   "resourceGuard": {
     "toggleTooltip": "Guarda de Recursos do Sistema e Otimizador de Apps",
@@ -493,7 +510,8 @@
     "on": "ON",
     "off": "OFF",
     "allowOnBattery": "Permitir na bateria",
-    "quietNotifications": "Avisos discretos (apenas com o app ativo)"
+    "quietNotifications": "Avisos discretos (apenas com o app ativo)",
+    "gpuTempTooltip": "Temperatura atual da GPU NVIDIA"
   },
   "companion": {
     "title": "Axon Colaborador",
@@ -506,6 +524,8 @@
     "quickLimitations": "Explicar limites e Safe Zones",
     "clearChat": "Limpar conversa",
     "thinking": "Pensando...",
-    "inputPlaceholder": "Pergunte ao seu colaborador Axon Forge..."
+    "inputPlaceholder": "Pergunte ao seu colaborador Axon Forge...",
+    "modelSwitched": "Modelo ativo alterado para {{model}}",
+    "actionDispatched": "Acionado: {{label}}"
   }
 }

@@ -650,6 +650,47 @@ pub fn format_relevant_packages_db_summary(
     out
 }
 
+pub fn install_missing_declared_dependencies(proj_dir: &std::path::Path) {
+    let nm_dir = proj_dir.join("node_modules");
+    let pkg_path = proj_dir.join("package.json");
+    if !nm_dir.is_dir() || !pkg_path.is_file() {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(&pkg_path) else {
+        return;
+    };
+    let Ok(pkg_json) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    let mut missing = false;
+    if let Some(deps) = pkg_json.get("dependencies").and_then(|v| v.as_object()) {
+        for dep_name in deps.keys() {
+            let mut target = nm_dir.clone();
+            for seg in dep_name.split('/') {
+                target = target.join(seg);
+            }
+            if !target.exists() {
+                missing = true;
+                break;
+            }
+        }
+    }
+    if !missing {
+        return;
+    }
+
+    let npm_prog = if cfg!(target_os = "windows") { "npm.cmd" } else { "npm" };
+    let mut cmd = std::process::Command::new(npm_prog);
+    cmd.args(["install", "--prefer-offline", "--no-audit", "--no-fund"])
+        .current_dir(proj_dir);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let _ = cmd.output();
+}
+
 pub fn get_relevant_packages_db_summary(
     proj_dir: Option<&std::path::Path>,
     context_text: &str,
@@ -1204,7 +1245,7 @@ pub fn repair_package_json_dependencies(proj_dir: &std::path::Path) {
                     }
                     if let Some(deps_obj) = pkg_obj.get_mut("dependencies").and_then(|d| d.as_object_mut()) {
                         if !deps_obj.contains_key(imp) {
-                            let v = version.unwrap_or_else(|| "*".to_string());
+                            let v = version.unwrap_or_else(|| expo_safe_package_version(imp, &packages_db));
                             deps_obj.insert(imp.clone(), serde_json::json!(v));
                             changed = true;
                         }

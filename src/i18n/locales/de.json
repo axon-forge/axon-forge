@@ -215,7 +215,18 @@
     "enterClientMode": "Kundenmodus aktivieren",
     "aboutTitle": "Über Axon Forge",
     "aboutSubtitle": "Lokaler Open-Source-KI-Agent für schnelle Softwareentwicklung",
-    "viewGithub": "Auf GitHub ansehen"
+    "viewGithub": "Auf GitHub ansehen",
+    "communityTelemetryTitle": "Optionale Community-Telemetrie & Pro-Profil",
+    "communityTelemetrySubtitle": "Standardmäßig AUS — unabhängige Offline-Open-Source-Nutzung bleibt immer zu 100% erhalten",
+    "communityTelemetryOnBadge": "AKTIV",
+    "communityTelemetryOffBadge": "AUS (OFFLINE)",
+    "communityTelemetryPrivacyNote": "Wenn du optional zur Verbesserung beitragen möchtest, werden nur aggregierte Strukturzähler angezeigt und gesendet (App-Archetyp, Palette/Typografie/Dichte/Ton-IDs, WCAG-Status, Katastar-Regel-IDs). Niemals Projektnamen, Code, Texte oder personenbezogene Daten.",
+    "communityTelemetryToggleLabel": "Anonyme Strukturmetriken teilen (Optional)",
+    "communityTelemetryToggleDesc": "Manueller Snapshot mit 24h-Limit für den Pro-Profil-Beitrag.",
+    "communityTelemetryInspectJson": "Exaktes JSON prüfen",
+    "communityTelemetryHideJson": "JSON ausblenden",
+    "communityTelemetrySendNow": "Struktur-Snapshot senden",
+    "communityTelemetrySnapshotDone": "Snapshot-Prüfung abgeschlossen."
   },
   "wizard": {
     "welcomeTitle": "Willkommen bei Axon Forge",
@@ -479,7 +490,13 @@
     "qaInputPlaceholder": "Antworte oder beschreibe Zielgruppe & Ziele...",
     "qaNamePlaceholder": "Stilname (z. B. Boutique SaaS)",
     "qaDirectivePlaceholder": "Synthetisierte Stil-Direktive (vom Q&A oder manuell)...",
-    "qaApplyBtn": "Custom-Stil generieren & cachen"
+    "qaApplyBtn": "Custom-Stil generieren & cachen",
+    "tabTypeDensity": "Schrift & Dichte",
+    "typeDensityHelp": "Kombiniere Schriftpaare und Abstands-Rhythmus über jeder Palette. Null KI-Tokens und verlustfreies Zurücksetzen.",
+    "typographySection": "Schriftpaare",
+    "densitySection": "Layout-Dichte",
+    "typographyApplied": "Typografie '{{label}}' in {{ms}} ms angewendet",
+    "densityApplied": "Dichte '{{label}}' in {{ms}} ms angewendet"
   },
   "resourceGuard": {
     "toggleTooltip": "System-Ressourcenschutz & App-Optimierung",
@@ -493,7 +510,8 @@
     "on": "EIN",
     "off": "AUS",
     "allowOnBattery": "Im Akkubetrieb erlauben",
-    "quietNotifications": "Ruhige Hinweise (nur bei aktiver App)"
+    "quietNotifications": "Ruhige Hinweise (nur bei aktiver App)",
+    "gpuTempTooltip": "Aktuelle NVIDIA-GPU-Kerntemperatur"
   },
   "companion": {
     "title": "Axon Begleiter",
@@ -506,6 +524,8 @@
     "quickLimitations": "Grenzen & Safe Zones erklären",
     "clearChat": "Verlauf leeren",
     "thinking": "Denkt nach...",
-    "inputPlaceholder": "Frage deinen Axon Forge Begleiter..."
+    "inputPlaceholder": "Frage deinen Axon Forge Begleiter...",
+    "modelSwitched": "Aktives Modell auf {{model}} gewechselt",
+    "actionDispatched": "Ausgelöst: {{label}}"
   }
 }

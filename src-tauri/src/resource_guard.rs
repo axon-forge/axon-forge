@@ -39,6 +39,8 @@ pub struct ResourceGuardSnapshot {
     pub vram_used_mb: Option<u64>,
     pub vram_total_mb: Option<u64>,
     pub vram_pct: Option<f64>,
+    pub gpu_temp_c: Option<u32>,
+    pub gpu_util_pct: Option<u32>,
     pub on_battery: bool,
     pub battery_pct: Option<u8>,
     pub top_open_apps: Vec<OpenAppUsage>,
@@ -53,7 +55,7 @@ pub struct ResourceGuardSnapshot {
 static SYS_STATE: OnceLock<Mutex<System>> = OnceLock::new();
 static LAST_IDLE_ACTION: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static CURRENT_IDLE_STATUS: OnceLock<Mutex<String>> = OnceLock::new();
-static VRAM_CACHE: OnceLock<Mutex<(std::time::Instant, Option<(u64, u64)>)>> = OnceLock::new();
+static GPU_STATS_CACHE: OnceLock<Mutex<(std::time::Instant, Option<(u64, u64, Option<u32>, Option<u32>)>)>> = OnceLock::new();
 static BATTERY_CACHE: OnceLock<Mutex<(std::time::Instant, (bool, Option<u8>))>> = OnceLock::new();
 
 fn set_idle_status(state: &str, last_action: Option<String>) {
@@ -261,22 +263,38 @@ pub fn build_resource_suggestions(
     ram_free_gb: f64,
     cpu_pct: f64,
     vram_pct: Option<f64>,
+    gpu_temp_c: Option<u32>,
     apps: &[OpenAppUsage],
 ) -> (String, Vec<String>) {
     let high_ram = ram_pct >= 72.0 || ram_free_gb < 4.5;
     let critical_ram = ram_pct >= 84.0 || ram_free_gb < 2.2;
     let high_cpu = cpu_pct >= 72.0;
     let high_vram = vram_pct.map_or(false, |v| v >= 78.0);
+    let warm_gpu = gpu_temp_c.map_or(false, |t| t >= 78);
+    let hot_gpu = gpu_temp_c.map_or(false, |t| t >= 82);
 
-    let status = if critical_ram || cpu_pct >= 88.0 || vram_pct.map_or(false, |v| v >= 90.0) {
+    let status = if critical_ram || cpu_pct >= 88.0 || vram_pct.map_or(false, |v| v >= 90.0) || hot_gpu {
         "critical"
-    } else if high_ram || high_cpu || high_vram {
+    } else if high_ram || high_cpu || high_vram || warm_gpu {
         "elevated"
     } else {
         "optimal"
     };
 
     let mut suggestions = Vec::new();
+    if let Some(temp) = gpu_temp_c {
+        if temp >= 82 {
+            suggestions.push(format!(
+                "GPU temperature is critical ({}°C) — heavy ML verification and background workers are paused to protect hardware.",
+                temp
+            ));
+        } else if temp >= 78 {
+            suggestions.push(format!(
+                "GPU temperature is elevated ({}°C) — allow cooling or lower concurrent GPU workloads before training/pytest.",
+                temp
+            ));
+        }
+    }
     if high_ram || high_vram {
         for app in apps.iter().filter(|a| a.memory_mb >= 250).take(3) {
             suggestions.push(format!(
@@ -317,6 +335,7 @@ pub fn evaluate_idle_safety(
     ram_free_gb: f64,
     cpu_pct: f64,
     vram_pct: Option<f64>,
+    gpu_temp_c: Option<u32>,
     on_battery: bool,
     active_generation_running: bool,
 ) -> (bool, Option<String>, &'static str) {
@@ -340,6 +359,15 @@ pub fn evaluate_idle_safety(
             Some("Paused: device is running on battery power.".to_string()),
             "paused_battery",
         );
+    }
+    if let Some(temp) = gpu_temp_c {
+        if temp >= 82 {
+            return (
+                false,
+                Some(format!("Paused for GPU thermal protection ({}°C).", temp)),
+                "paused_thermal",
+            );
+        }
     }
     if ram_pct >= 80.0 || ram_free_gb < 3.5 {
         return (
@@ -370,10 +398,54 @@ pub fn evaluate_idle_safety(
     (true, None, "sleeping")
 }
 
+pub fn evaluate_ml_thermal_and_load_guardrail(
+    ram_pct: f64,
+    ram_free_gb: f64,
+    cpu_pct: f64,
+    gpu_temp_c: Option<u32>,
+    on_battery: bool,
+) -> Result<(), String> {
+    if let Some(temp) = gpu_temp_c {
+        if temp >= 80 {
+            return Err(format!(
+                "Thermal guardrail active: GPU temperature is {}°C (>= 80°C) — degrading PyTorch/pytest execution to lightweight `py_compile` + AST mode.",
+                temp
+            ));
+        }
+    }
+    if ram_pct >= 85.0 || ram_free_gb < 2.5 {
+        return Err(format!(
+            "Memory guardrail active: RAM at {:.0}% ({:.1} GB free) — degrading heavy PyTorch/pytest run to `py_compile` + AST mode.",
+            ram_pct, ram_free_gb
+        ));
+    }
+    if cpu_pct >= 85.0 {
+        return Err(format!(
+            "CPU load guardrail active: CPU at {:.0}% — skipping heavy PyTorch test pass and keeping `py_compile` + AST verification.",
+            cpu_pct
+        ));
+    }
+    if on_battery {
+        return Err("Battery power guardrail active — heavy PyTorch tensor execution skipped to preserve battery; `py_compile` + AST verified.".to_string());
+    }
+    Ok(())
+}
+
+pub fn check_ml_thermal_and_load_guardrail() -> Result<(), String> {
+    let snap = collect_resource_guard_snapshot();
+    evaluate_ml_thermal_and_load_guardrail(
+        snap.ram_pct,
+        snap.ram_free_gb,
+        snap.cpu_pct,
+        snap.gpu_temp_c,
+        snap.on_battery,
+    )
+}
+
 // ==================== NON-BLOCKING CACHED GPU / BATTERY PROBES ====================
 
-fn probe_nvidia_vram_cached() -> Option<(u64, u64)> {
-    let cache = VRAM_CACHE.get_or_init(|| Mutex::new((std::time::Instant::now() - std::time::Duration::from_secs(60), None)));
+fn probe_nvidia_gpu_cached() -> Option<(u64, u64, Option<u32>, Option<u32>)> {
+    let cache = GPU_STATS_CACHE.get_or_init(|| Mutex::new((std::time::Instant::now() - std::time::Duration::from_secs(60), None)));
     if let Ok(g) = cache.lock() {
         if g.0.elapsed() < std::time::Duration::from_secs(15) {
             return g.1;
@@ -381,7 +453,10 @@ fn probe_nvidia_vram_cached() -> Option<(u64, u64)> {
     }
 
     let mut cmd = std::process::Command::new("nvidia-smi");
-    cmd.args(["--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"]);
+    cmd.args([
+        "--query-gpu=memory.used,memory.total,temperature.gpu,utilization.gpu",
+        "--format=csv,noheader,nounits",
+    ]);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -397,8 +472,10 @@ fn probe_nvidia_vram_cached() -> Option<(u64, u64)> {
         let mut parts = first.split(',');
         let used: u64 = parts.next()?.trim().parse().ok()?;
         let total: u64 = parts.next()?.trim().parse().ok()?;
+        let temp: Option<u32> = parts.next().and_then(|s| s.trim().parse().ok());
+        let util: Option<u32> = parts.next().and_then(|s| s.trim().parse().ok());
         if total > 0 {
-            Some((used, total))
+            Some((used, total, temp, util))
         } else {
             None
         }
@@ -526,14 +603,16 @@ pub fn collect_resource_guard_snapshot() -> ResourceGuardSnapshot {
     let ram_pct = ((ram_used_bytes as f64 / ram_total_bytes as f64) * 100.0 * 10.0).round() / 10.0;
     let cpu_rounded = (cpu_pct * 10.0).round() / 10.0;
 
-    let vram_pair = probe_nvidia_vram_cached();
-    let vram_used_mb = vram_pair.map(|(u, _)| u);
-    let vram_total_mb = vram_pair.map(|(_, t)| t);
-    let vram_pct = vram_pair.map(|(u, t)| ((u as f64 / t.max(1) as f64) * 100.0 * 10.0).round() / 10.0);
+    let gpu_stats = probe_nvidia_gpu_cached();
+    let vram_used_mb = gpu_stats.map(|(u, _, _, _)| u);
+    let vram_total_mb = gpu_stats.map(|(_, t, _, _)| t);
+    let vram_pct = gpu_stats.map(|(u, t, _, _)| ((u as f64 / t.max(1) as f64) * 100.0 * 10.0).round() / 10.0);
+    let gpu_temp_c = gpu_stats.and_then(|(_, _, temp, _)| temp);
+    let gpu_util_pct = gpu_stats.and_then(|(_, _, _, util)| util);
 
     let (on_battery, battery_pct) = probe_battery_cached();
     let top_open_apps = aggregate_open_user_apps(&raw_procs);
-    let (status, suggestions) = build_resource_suggestions(ram_pct, ram_free_gb, cpu_rounded, vram_pct, &top_open_apps);
+    let (status, suggestions) = build_resource_suggestions(ram_pct, ram_free_gb, cpu_rounded, vram_pct, gpu_temp_c, &top_open_apps);
 
     let idle_cfg = get_idle_worker_config();
     let active_running = crate::orchestrator::has_any_active_task();
@@ -543,6 +622,7 @@ pub fn collect_resource_guard_snapshot() -> ResourceGuardSnapshot {
         ram_free_gb,
         cpu_rounded,
         vram_pct,
+        gpu_temp_c,
         on_battery,
         active_running,
     );
@@ -575,6 +655,8 @@ pub fn collect_resource_guard_snapshot() -> ResourceGuardSnapshot {
         vram_used_mb,
         vram_total_mb,
         vram_pct,
+        gpu_temp_c,
+        gpu_util_pct,
         on_battery,
         battery_pct,
         top_open_apps,
@@ -642,7 +724,7 @@ pub fn spawn_idle_variant_worker(app_handle: tauri::AppHandle) {
             let snap = collect_resource_guard_snapshot();
             if !snap.idle_safe_for_background_ai {
                 set_idle_status(&snap.idle_worker_state, None);
-                if snap.idle_worker_state == "paused_resource" || snap.idle_worker_state == "paused_battery" {
+                if snap.idle_worker_state == "paused_resource" || snap.idle_worker_state == "paused_battery" || snap.idle_worker_state == "paused_thermal" {
                     let key = format!("{}:{}", snap.idle_worker_state, snap.pause_reason.as_deref().unwrap_or(""));
                     if last_emitted_reason.as_deref() != Some(&key) {
                         last_emitted_reason = Some(key);
@@ -754,7 +836,7 @@ mod tests {
             },
         ];
 
-        let (status, suggestions) = build_resource_suggestions(86.5, 2.0, 78.0, Some(88.0), &apps);
+        let (status, suggestions) = build_resource_suggestions(86.5, 2.0, 78.0, Some(88.0), Some(72), &apps);
         assert_eq!(status, "critical");
         assert!(suggestions.iter().any(|s| s.contains("Google Chrome") && s.contains("2400 MB")));
         assert!(suggestions.iter().any(|s| s.contains("Docker / WSL2") && s.contains("1900 MB")));
@@ -765,21 +847,36 @@ mod tests {
     #[test]
     fn idle_safety_respects_opt_in_battery_and_thresholds() {
         let off = IdleWorkerConfig { enabled: false, allow_on_battery: false, max_cache_mb: 50, quiet_notifications: true };
-        let (ok, _, st) = evaluate_idle_safety(&off, 35.0, 10.0, 10.0, None, false, false);
+        let (ok, _, st) = evaluate_idle_safety(&off, 35.0, 10.0, 10.0, None, Some(50), false, false);
         assert!(!ok);
         assert_eq!(st, "disabled");
 
         let on = IdleWorkerConfig { enabled: true, allow_on_battery: false, max_cache_mb: 50, quiet_notifications: true };
-        let (ok_bat, _, st_bat) = evaluate_idle_safety(&on, 35.0, 10.0, 10.0, None, true, false);
+        let (ok_bat, _, st_bat) = evaluate_idle_safety(&on, 35.0, 10.0, 10.0, None, Some(50), true, false);
         assert!(!ok_bat);
         assert_eq!(st_bat, "paused_battery");
 
-        let (ok_ram, _, st_ram) = evaluate_idle_safety(&on, 85.0, 2.0, 10.0, None, false, false);
+        let (ok_ram, _, st_ram) = evaluate_idle_safety(&on, 85.0, 2.0, 10.0, None, Some(50), false, false);
         assert!(!ok_ram);
         assert_eq!(st_ram, "paused_resource");
 
-        let (ok_go, _, st_go) = evaluate_idle_safety(&on, 45.0, 9.0, 12.0, Some(30.0), false, false);
+        let (ok_hot, _, st_hot) = evaluate_idle_safety(&on, 45.0, 9.0, 12.0, Some(30.0), Some(83), false, false);
+        assert!(!ok_hot);
+        assert_eq!(st_hot, "paused_thermal");
+
+        let (ok_go, _, st_go) = evaluate_idle_safety(&on, 45.0, 9.0, 12.0, Some(30.0), Some(62), false, false);
         assert!(ok_go);
         assert_eq!(st_go, "sleeping");
+    }
+
+    #[test]
+    fn thermal_and_load_guardrail_protects_ml_execution() {
+        assert!(evaluate_ml_thermal_and_load_guardrail(40.0, 10.0, 25.0, Some(68), false).is_ok());
+        let hot = evaluate_ml_thermal_and_load_guardrail(40.0, 10.0, 25.0, Some(82), false);
+        assert!(hot.is_err() && hot.unwrap_err().contains("82°C"));
+        let mem = evaluate_ml_thermal_and_load_guardrail(88.0, 1.8, 25.0, Some(60), false);
+        assert!(mem.is_err() && mem.unwrap_err().contains("Memory guardrail"));
+        let bat = evaluate_ml_thermal_and_load_guardrail(40.0, 10.0, 25.0, Some(60), true);
+        assert!(bat.is_err() && bat.unwrap_err().contains("Battery"));
     }
 }

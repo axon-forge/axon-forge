@@ -1121,6 +1121,12 @@ window.electronAPI = {
     applyPalette: async (projectId, paletteId) => {
       return await invoke('variant_apply_color_palette', { projectId, paletteId });
     },
+    applyTypography: async (projectId, presetId) => {
+      return await invoke('variant_apply_typography', { projectId, presetId });
+    },
+    applyDensity: async (projectId, presetId) => {
+      return await invoke('variant_apply_density', { projectId, presetId });
+    },
     applyCopyTone: async (projectId, toneId, forceRegenerate = false) => {
       return await invoke('variant_apply_copy_tone', {
         projectId,
@@ -1162,11 +1168,28 @@ window.electronAPI = {
     }
   },
   companion: {
-    getStatus: async (currentRoute = null) => {
-      return await invoke('companion_get_status', { currentRoute });
+    getStatus: async (currentRoute = null, appContext = null) => {
+      return await invoke('companion_get_status', { currentRoute, appContext });
+    },
+    switchModel: async (modelId) => {
+      return await invoke('companion_switch_model', { modelId });
     },
     chat: async (messages, appContext = {}) => {
       return await invoke('companion_chat', { messages, appContext });
+    }
+  },
+  communityTelemetry: {
+    getConfig: async () => {
+      return await invoke('telemetry_get_config');
+    },
+    setEnabled: async (enabled) => {
+      return await invoke('telemetry_set_enabled', { enabled });
+    },
+    previewPayload: async () => {
+      return await invoke('telemetry_preview_payload');
+    },
+    sendSnapshotNow: async () => {
+      return await invoke('telemetry_send_snapshot_now');
     }
   }
 };

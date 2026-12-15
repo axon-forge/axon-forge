@@ -1377,6 +1377,14 @@ export async function PUT(request: Request) {
             crate::orchestrator::resolve_manifest_project_name(Some("CleanApp"), "desc", "id1"),
             "CleanApp"
         );
+        assert_eq!(
+            crate::orchestrator::resolve_manifest_project_name(
+                Some("cmxj90n1u0004wyfve3f5gy2p"),
+                "",
+                "cmxj90n1u0004wyfve3f5gy2p"
+            ),
+            "Axiom Project cmxj90"
+        );
 
         // 2. LBG API non-path pruning & typedFields/fields pruning for dangling relation types
         let lbg = serde_json::json!({

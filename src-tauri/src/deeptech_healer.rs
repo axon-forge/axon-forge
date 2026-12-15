@@ -551,8 +551,19 @@ print(json.dumps(errs))
     Ok(pairs)
 }
 
+pub fn apply_ml_guardrail_fallback(report: &mut PythonVerifyReport, guardrail_res: Result<(), String>) -> bool {
+    if let Err(msg) = guardrail_res {
+        report.degraded_mode = true;
+        report.pytest_ok = None;
+        report.install_recommendation = Some(msg.clone());
+        report.warnings.push(msg);
+        return false;
+    }
+    true
+}
+
 /// Stage 3: Verifies `/lab/**/*.py` via `py_compile` + `ast` (with 2-round healing), runs `pytest -q` when
-/// `torch` + `pytest` are available, or degrades cleanly with an explicit install recommendation.
+/// `torch` + `pytest` are available and thermal/load guardrails pass, or degrades cleanly.
 pub async fn run_deeptech_python_verify_and_heal(
     proj_dir: &Path,
     opts: &DeepTechScaffoldOptions,
@@ -693,6 +704,10 @@ pub async fn run_deeptech_python_verify_and_heal(
         report.pytest_ok = None;
         report.install_recommendation = Some(rec.clone());
         report.warnings.push(rec);
+        return report;
+    }
+
+    if !apply_ml_guardrail_fallback(&mut report, crate::resource_guard::check_ml_thermal_and_load_guardrail()) {
         return report;
     }
 
@@ -874,6 +889,55 @@ mod tests {
         let rec = build_python_degraded_recommendation(false, false);
         assert!(rec.contains("PyTorch (`torch`) and `pytest`") && rec.contains("pip install -r lab/requirements.txt"));
 
+        let mut ml_rep = PythonVerifyReport {
+            python_available: true,
+            torch_available: true,
+            pytest_available: true,
+            syntax_ok: true,
+            ..Default::default()
+        };
+        let allow_hot = apply_ml_guardrail_fallback(&mut ml_rep, Err("Thermal guardrail active: 82°C".to_string()));
+        assert!(!allow_hot);
+        assert!(ml_rep.degraded_mode);
+        assert!(ml_rep.syntax_ok);
+        assert_eq!(ml_rep.pytest_ok, None);
+        assert!(ml_rep.warnings.iter().any(|w| w.contains("Thermal guardrail")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_deeptech_tauri_hitl_control_plane_scaffold_and_spec_parity() {
+        let dir = std::env::temp_dir().join(format!("axiom_dt_hitl_{}", uuid::Uuid::new_v4()));
+        let manifest = serde_json::json!({
+            "projectType": "deeptech-hybrid",
+            "softwareSpecs": {
+                "deepTechSpec": {
+                    "runtimeTopology": "deeptech-hybrid",
+                    "includeControlPlaneUi": true,
+                    "rustCrates": ["candle-core", "blake3", "serde_json"],
+                    "pythonPackages": ["torch", "safetensors", "pytest"]
+                }
+            }
+        });
+        let opts = crate::templates_deeptech::extract_deeptech_options(&manifest, "AxonVault", "deeptech-hybrid");
+        assert!(opts.include_control_plane_ui);
+        crate::templates_deeptech::ensure_deeptech_scaffold(&dir, &opts);
+
+        let planned = vec![
+            serde_json::json!({"path":"spec/constitution_articles.json","subsystem":"spec","language":"json"}),
+            serde_json::json!({"path":"runtime/src/constitution.rs","subsystem":"rust_runtime","language":"rust"}),
+            serde_json::json!({"path":"lab/src/models/physics_core.py","subsystem":"python_lab","language":"python"}),
+            serde_json::json!({"path":"control-plane/src/App.tsx","subsystem":"control_plane_ui","language":"tsx"}),
+            serde_json::json!({"path":"control-plane/src-tauri/src/commands.rs","subsystem":"control_plane_ui","language":"rust"})
+        ];
+        let sanitized = crate::deeptech_planner::sanitize_deeptech_planned_files(planned, &opts);
+        let paths: Vec<String> = sanitized
+            .iter()
+            .filter_map(|v| v.get("path").and_then(|p| p.as_str()).map(|s| s.to_string()))
+            .collect();
+        assert!(paths.contains(&"control-plane/src/App.tsx".to_string()));
+        assert!(paths.contains(&"control-plane/src-tauri/src/commands.rs".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

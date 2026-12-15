@@ -215,7 +215,18 @@
     "enterClientMode": "Aktiviraj klijentski režim",
     "aboutTitle": "O aplikaciji Axon Forge",
     "aboutSubtitle": "Lokalni AI agent otvorenog koda za brzu izradu aplikacija",
-    "viewGithub": "Pogledaj na GitHub-u"
+    "viewGithub": "Pogledaj na GitHub-u",
+    "communityTelemetryTitle": "Opciona telemetrija zajednice i Pro profil",
+    "communityTelemetrySubtitle": "Podrazumevano ISKLJUČENO — open-source offline korišćenje uvek ostaje 100% otključano",
+    "communityTelemetryOnBadge": "UKLJUČENO",
+    "communityTelemetryOffBadge": "ISKLJUČENO",
+    "communityTelemetryPrivacyNote": "Ako opciono želite da pomognete unapređenju Axon Forge podrazumevanih stilova, šalju se isključivo agregirani strukturni brojači (tip aplikacije, ID palete/tipografije/gustine/stila, WCAG status i Katastar rule ID). Bez naziva projekata, bez koda, bez tekstova i bez ličnih podataka.",
+    "communityTelemetryToggleLabel": "Deli anonimne strukturne metrike (Opcioni doprinos)",
+    "communityTelemetryToggleDesc": "Ručni snapshot sa 24h anti-spam ograničenjem kao doprinos za Pro profil.",
+    "communityTelemetryInspectJson": "Pregledaj tačan JSON paket",
+    "communityTelemetryHideJson": "Sakrij JSON paket",
+    "communityTelemetrySendNow": "Pošalji strukturni snapshot",
+    "communityTelemetrySnapshotDone": "Provera slanja završena."
   },
   "wizard": {
     "welcomeTitle": "Dobrodošli u Axon Forge",
@@ -479,7 +490,13 @@
     "qaInputPlaceholder": "Odgovori ili opiši publiku i cilj...",
     "qaNamePlaceholder": "Naziv custom stila (npr. Premium B2B)",
     "qaDirectivePlaceholder": "Sintetizovana direktiva stila (popunjava Q&A ili upiši ručno)...",
-    "qaApplyBtn": "Generiši i keširaj Custom stil"
+    "qaApplyBtn": "Generiši i keširaj Custom stil",
+    "tabTypeDensity": "Tipografija i gustina",
+    "typeDensityHelp": "Kombinuje parove fontova i ritam razmaka preko bilo koje palete. 0 LLM tokena i trenutan povratak.",
+    "typographySection": "Tipografski parovi",
+    "densitySection": "Gustina prikaza",
+    "typographyApplied": "Tipografija '{{label}}' primenjena za {{ms}} ms",
+    "densityApplied": "Gustina '{{label}}' primenjena za {{ms}} ms"
   },
   "resourceGuard": {
     "toggleTooltip": "Zaštita resursa računara i sugestije otvorenih programa",
@@ -493,7 +510,8 @@
     "on": "UKLJ.",
     "off": "ISKLJ.",
     "allowOnBattery": "Dozvoli na bateriji",
-    "quietNotifications": "Tiha obaveštenja (samo dok koristiš aplikaciju)"
+    "quietNotifications": "Tiha obaveštenja (samo dok koristiš aplikaciju)",
+    "gpuTempTooltip": "Trenutna temperatura NVIDIA GPU jezgra"
   },
   "companion": {
     "title": "Axon Saradnik",
@@ -506,6 +524,8 @@
     "quickLimitations": "Objasni ograničenja i Safe Zone",
     "clearChat": "Obriši razgovor",
     "thinking": "Razmišljam...",
-    "inputPlaceholder": "Pitaj svog Axon Forge saradnika..."
+    "inputPlaceholder": "Pitaj svog Axon Forge saradnika...",
+    "modelSwitched": "Aktivni model prebačen na {{model}}",
+    "actionDispatched": "Pokrenuto: {{label}}"
   }
 }

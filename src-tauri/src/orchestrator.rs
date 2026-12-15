@@ -2531,6 +2531,39 @@ pub async fn validate_file_with_abstract_rules(
                 ));
             }
         }
+        // Reject literal wireframe placeholder boxes (e.g. `<div>GuestListTable</div>`, `<section>InteractiveRoomByDayTimeline</section>`)
+        if (path_lower.starts_with("src/app/") || path_lower.starts_with("app/"))
+            && (path_lower.ends_with("/page.tsx") || path_lower.ends_with("/page.jsx"))
+            && !path_lower.contains("/login/")
+            && !path_lower.contains("/register/")
+        {
+            if let Ok(re_wireframe) = regex::Regex::new(r">([A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+)<") {
+                let wf_hits: Vec<String> = re_wireframe
+                    .captures_iter(trimmed)
+                    .map(|c| c[1].to_string())
+                    .filter(|s| {
+                        let low = s.to_lowercase();
+                        low.ends_with("table")
+                            || low.ends_with("timeline")
+                            || low.ends_with("menu")
+                            || low.ends_with("header")
+                            || low.ends_with("widget")
+                            || low.ends_with("board")
+                            || low.ends_with("chart")
+                            || low.ends_with("list")
+                            || low.ends_with("panel")
+                    })
+                    .collect();
+                if wf_hits.len() >= 2 && !trimmed.contains(".map(") {
+                    return Err(format!(
+                        "UI page `{}` renders literal wireframe placeholder box labels ({}) instead of real UI markup or `.map(...)` data rows. Render real tables/cards over fetched API data or import and mount actual JSX components `<{} />`.",
+                        file_path,
+                        wf_hits.join(", "),
+                        wf_hits[0]
+                    ));
+                }
+            }
+        }
         // Reject dead Edit/Delete buttons that lack both an `onClick`/`type="submit"` handler and a wrapping `<Link>/<a>`
         let code_no_comments = strip_ts_js_comments_preserving_strings(trimmed);
         if let Ok(re_dead_btn) = regex::Regex::new(r"(?is)<button\b([^>]*)>\s*(Edit|Delete)\s*</button>") {
@@ -4346,128 +4379,56 @@ pub fn format_assigned_features_for_file(
     }
 }
 
-pub fn resolve_design_archetype_prompt(project_name: &str, project_description: &str, category: &str) -> String {
-    let combined = format!("{} {} {}", project_name, project_description, category).to_lowercase();
-
-    let (archetype_name, bg_surface, card_surface, primary_cta, badge_style, aesthetic_notes) = if combined.contains("tunnel")
-        || combined.contains("bore")
-        || combined.contains("sensor")
-        || combined.contains("iot")
-        || combined.contains("robot")
-        || combined.contains("anode")
-        || combined.contains("stucco")
-        || combined.contains("panel")
-        || combined.contains("electrical")
-        || combined.contains("grid")
-        || combined.contains("aerospace")
-        || combined.contains("fleet")
-        || combined.contains("manufacturing")
-        || combined.contains("construction")
-        || combined.contains("telemetry")
-        || combined.contains("hardware")
-    {
-        (
+pub fn resolve_design_archetype_by_domain(dom: &str) -> String {
+    let (archetype_name, bg_surface, card_surface, primary_cta, badge_style, aesthetic_notes) = match dom {
+        "iot" => (
             "Industrial, Field Engineering, IoT & Telemetry Command",
             "bg-slate-950 text-slate-100",
             "bg-slate-900/90 border border-amber-500/20 rounded-2xl p-6 shadow-xl hover:border-amber-400/50 transition-all",
             "inline-flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2.5 rounded-xl shadow-lg shadow-amber-500/20 transition-all",
             "bg-amber-500/10 text-amber-300 border border-amber-500/30 px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold",
             "Design with field-command precision: dark slate telemetry surfaces, amber/cyan status indicators, monospace measurement values, tolerance gauges, and a 4-stage Field Ingestion -> Automated Check -> Dispatch -> Compliance workflow."
-        )
-    } else if combined.contains("fintech")
-        || combined.contains("finance")
-        || combined.contains("ledger")
-        || combined.contains("invoice")
-        || combined.contains("payment")
-        || combined.contains("crypto")
-        || combined.contains("blockchain")
-        || combined.contains("trading")
-        || combined.contains("bank")
-        || combined.contains("treasury")
-        || combined.contains("tax")
-        || combined.contains("billing")
-    {
-        (
+        ),
+        "fintech" => (
             "FinTech, Ledger, Invoicing & Capital Precision",
             "bg-slate-950 text-slate-100",
             "bg-slate-900/80 backdrop-blur-md border border-slate-800 rounded-2xl p-6 shadow-xl hover:border-emerald-500/40 transition-all",
             "inline-flex items-center justify-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-5 py-2.5 rounded-xl shadow-lg shadow-emerald-500/20 transition-all",
             "bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 px-2.5 py-0.5 rounded-full text-xs font-semibold",
             "Emphasize institutional ledger clarity: high-contrast currency typography, reconciliation previews, audit-trail security badges (SOC2/ISO), and emerald/indigo accents."
-        )
-    } else if combined.contains("interop")
-        || combined.contains("protocol")
-        || combined.contains("connector")
-        || combined.contains("api")
-        || combined.contains("sdk")
-        || combined.contains("devops")
-        || combined.contains("terminal")
-        || combined.contains("cyber")
-        || combined.contains("security")
-        || combined.contains("cloud")
-        || combined.contains("pipeline")
-        || combined.contains("compiler")
-    {
-        (
+        ),
+        "devtools" => (
             "Developer Tools, Interop & Security Infrastructure",
             "bg-zinc-950 text-zinc-100",
             "bg-zinc-900/90 border border-zinc-800 rounded-2xl p-6 shadow-xl hover:border-violet-500/40 transition-all",
             "inline-flex items-center justify-center gap-2 bg-gradient-to-r from-violet-600 to-cyan-600 hover:from-violet-500 hover:to-cyan-500 text-white font-semibold px-5 py-2.5 rounded-xl shadow-lg shadow-violet-500/20 transition-all",
             "bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold",
             "Use developer-native visual cues: interactive protocol/connector inspectors, latency badges, clean code/schema hierarchy, and violet/cyan accents."
-        )
-    } else if combined.contains("ecommerce")
-        || combined.contains("e-commerce")
-        || combined.contains("marketplace")
-        || combined.contains("shop")
-        || combined.contains("store")
-        || combined.contains("booking")
-        || combined.contains("hotel")
-        || combined.contains("camp")
-        || combined.contains("rental")
-        || combined.contains("travel")
-        || combined.contains("real estate")
-        || combined.contains("restaurant")
-        || combined.contains("retail")
-    {
-        (
+        ),
+        "ecommerce" => (
             "Conversion Marketplace, Commerce & Hospitality (Airbnb / Shopify Editorial Aesthetic)",
             "bg-stone-50 text-slate-900",
             "bg-white rounded-2xl border border-stone-200/90 shadow-sm hover:shadow-lg transition-all duration-200 overflow-hidden p-6",
             "inline-flex items-center justify-center gap-2 bg-rose-600 hover:bg-rose-700 text-white font-semibold px-5 py-2.5 rounded-xl shadow-sm transition-all",
             "bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-0.5 rounded-full text-xs font-semibold",
             "Emphasize warm editorial curation: listing/product cards, verified ratings, transparent pricing pills, category filters, and buyer-protection assurance."
-        )
-    } else if combined.contains("health")
-        || combined.contains("medical")
-        || combined.contains("clinic")
-        || combined.contains("patient")
-        || combined.contains("care")
-        || combined.contains("biotech")
-        || combined.contains("wellness")
-        || combined.contains("edtech")
-        || combined.contains("education")
-        || combined.contains("learning")
-        || combined.contains("course")
-        || combined.contains("school")
-    {
-        (
+        ),
+        "health" => (
             "Calm & Trustworthy HealthTech / Clinical / EdTech System",
             "bg-slate-50 text-slate-900",
             "bg-white rounded-2xl border border-teal-100/90 shadow-sm hover:shadow-md transition-all p-6",
             "inline-flex items-center justify-center gap-2 bg-teal-600 hover:bg-teal-700 text-white font-semibold px-5 py-2.5 rounded-xl shadow-sm transition-all",
             "bg-teal-50 text-teal-700 border border-teal-200 px-2.5 py-0.5 rounded-full text-xs font-semibold",
             "Use calm clinical/academic clarity: teal/sky/emerald palettes, accessible typography, progression meters, and HIPAA/GDPR privacy trust assurances."
-        )
-    } else {
-        (
+        ),
+        _ => (
             "Executive B2B SaaS & Collaborative Workspace (Linear / Stripe / Vercel Aesthetic)",
             "bg-slate-50 text-slate-900",
             "bg-white rounded-2xl border border-slate-200/80 shadow-sm hover:shadow-md transition-all duration-200 p-6",
             "inline-flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-5 py-2.5 rounded-xl shadow-sm transition-colors",
             "bg-indigo-50 text-indigo-700 border border-indigo-200/60 px-2.5 py-0.5 rounded-full text-xs font-semibold",
             "Use crisp Bento surfaces over a slate-50 canvas, subtle borders, team KPI velocity badges, and structured editorial hierarchy."
-        )
+        ),
     };
 
     format!(
@@ -4479,6 +4440,11 @@ pub fn resolve_design_archetype_prompt(project_name: &str, project_description: 
          - Visual Direction: {}\n\n",
         archetype_name, bg_surface, card_surface, primary_cta, badge_style, aesthetic_notes
     )
+}
+
+pub fn resolve_design_archetype_prompt(project_name: &str, project_description: &str, category: &str) -> String {
+    let dom = crate::variant_cache::detect_domain_key(project_name, project_description, category);
+    resolve_design_archetype_by_domain(dom)
 }
 
 pub fn get_project_design_archetype_from_dir(proj_dir: &std::path::Path) -> String {
@@ -4507,19 +4473,13 @@ pub fn get_project_design_archetype_from_dir(proj_dir: &std::path::Path) -> Stri
         }
     }
 
-    resolve_design_archetype_prompt(&proj_name, &proj_desc, &category)
+    let dom = crate::variant_cache::resolve_project_domain_key(Some(proj_dir), &proj_name, &proj_desc, &category);
+    resolve_design_archetype_by_domain(dom)
 }
 
-pub fn resolve_ux_flow_and_copy_blueprint(
-    project_name: &str,
-    project_description: &str,
-    category: &str,
-    project_type: &str,
-) -> (String, String, bool) {
+pub fn resolve_ux_flow_for_domain(dom: &str, project_type: &str, copy_voice: String) -> (String, String, bool) {
     let pt_low = project_type.trim().to_lowercase();
     let is_desktop = pt_low == "electron" || crate::templates_tauri::is_tauri_project_type(&pt_low);
-    let dom = crate::variant_cache::detect_domain_key(project_name, project_description, category);
-    let copy_voice = crate::variant_cache::format_copywriting_tone_prompt(project_name, project_description, category);
 
     let flow_rules = if is_desktop {
         "DESKTOP WORKBENCH UX FLOW (NOT a Marketing Website!):\n\
@@ -4550,6 +4510,17 @@ pub fn resolve_ux_flow_and_copy_blueprint(
     (flow_rules, copy_voice, is_desktop)
 }
 
+pub fn resolve_ux_flow_and_copy_blueprint(
+    project_name: &str,
+    project_description: &str,
+    category: &str,
+    project_type: &str,
+) -> (String, String, bool) {
+    let dom = crate::variant_cache::detect_domain_key(project_name, project_description, category);
+    let copy_voice = crate::variant_cache::format_copywriting_tone_prompt_for_domain(dom);
+    resolve_ux_flow_for_domain(dom, project_type, copy_voice)
+}
+
 pub fn get_project_ux_blueprint_from_dir(proj_dir: &std::path::Path, project_type: &str) -> (String, String, bool) {
     let mut proj_name = String::new();
     let mut proj_desc = String::new();
@@ -4572,7 +4543,9 @@ pub fn get_project_ux_blueprint_from_dir(proj_dir: &std::path::Path, project_typ
         }
     }
 
-    resolve_ux_flow_and_copy_blueprint(&proj_name, &proj_desc, &category, project_type)
+    let dom = crate::variant_cache::resolve_project_domain_key(Some(proj_dir), &proj_name, &proj_desc, &category);
+    let copy_voice = crate::variant_cache::format_copywriting_tone_prompt_for_domain(dom);
+    resolve_ux_flow_for_domain(dom, project_type, copy_voice)
 }
 
 pub fn resolve_scoped_rich_page_rules(path_lower: &str) -> String {
@@ -7302,6 +7275,9 @@ pub fn get_expert_system_prompt_with_semantics(
                 }
             }
         }
+        if let Some(mt_cfg) = crate::multi_tenant::load_multi_tenant_config(proj_dir) {
+            prompt.push_str(&crate::multi_tenant::build_multi_tenant_prompt_directive(&mt_cfg));
+        }
         return prompt;
     }
 
@@ -7374,6 +7350,9 @@ pub fn get_expert_system_prompt_with_semantics(
         );
         if !policy_block.is_empty() {
             prompt.push_str(&format!("\n{}\n", policy_block));
+        }
+        if let Some(mt_cfg) = crate::multi_tenant::load_multi_tenant_config(proj_dir) {
+            prompt.push_str(&crate::multi_tenant::build_multi_tenant_prompt_directive(&mt_cfg));
         }
 
         if let Some(ref lbg) = lbg_val {
@@ -7455,6 +7434,9 @@ pub fn get_expert_system_prompt_with_semantics(
         if !policy_block.is_empty() {
             prompt.push_str(&format!("\n{}\n", policy_block));
         }
+        if let Some(mt_cfg) = crate::multi_tenant::load_multi_tenant_config(proj_dir) {
+            prompt.push_str(&crate::multi_tenant::build_multi_tenant_prompt_directive(&mt_cfg));
+        }
 
         if let Some(ref lbg) = lbg_val {
             if let Some(api_contracts) = lbg.get("sharedContracts").and_then(|c| c.get("api")) {
@@ -7503,6 +7485,9 @@ pub fn get_expert_system_prompt_with_semantics(
         );
         if !policy_block.is_empty() {
             prompt.push_str(&format!("\n{}\n", policy_block));
+        }
+        if let Some(mt_cfg) = crate::multi_tenant::load_multi_tenant_config(proj_dir) {
+            prompt.push_str(&crate::multi_tenant::build_multi_tenant_prompt_directive(&mt_cfg));
         }
 
         if let Some(ref lbg) = lbg_val {
@@ -7675,6 +7660,9 @@ pub fn get_expert_system_prompt_with_semantics(
         if !policy_block.is_empty() {
             prompt.push_str(&format!("\n{}\n", policy_block));
         }
+        if let Some(mt_cfg) = crate::multi_tenant::load_multi_tenant_config(proj_dir) {
+            prompt.push_str(&crate::multi_tenant::build_multi_tenant_prompt_directive(&mt_cfg));
+        }
 
         if let Some(ref lbg) = lbg_val {
             if let Some(spec) = lbg.get("projectSpecification") {
@@ -7788,6 +7776,9 @@ pub fn get_expert_system_prompt_with_semantics(
         if !policy_block.is_empty() {
             prompt.push_str(&format!("\n{}\n", policy_block));
         }
+        if let Some(mt_cfg) = crate::multi_tenant::load_multi_tenant_config(proj_dir) {
+            prompt.push_str(&crate::multi_tenant::build_multi_tenant_prompt_directive(&mt_cfg));
+        }
     }
     if let Some(ref lbg) = lbg_val {
         if let Some(specs) = lbg.get("softwareSpecs") {
@@ -7833,10 +7824,34 @@ fn extract_live_code_preview(raw: &str) -> String {
 /// Replaces upstream manifest sentinel/failure titles (e.g. "Business Analysis Failed",
 /// "Unknown Project", empty strings) with a clean domain name derived from `description`
 /// or a deterministic ID fallback.
+pub fn is_raw_project_id_name(raw: &str, project_id: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let pid = project_id.trim();
+    if !pid.is_empty() && trimmed.eq_ignore_ascii_case(pid) {
+        return true;
+    }
+    // Opaque CUID / UUID-like machine IDs (e.g., cmxj90n1u0004wyfve3f5gy2p, 20-36 chars, no spaces, mixed letters+digits)
+    if (20..=36).contains(&trimmed.len())
+        && !trimmed.contains(' ')
+        && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && trimmed.chars().any(|c| c.is_ascii_alphabetic())
+        && trimmed.chars().any(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    false
+}
+
+/// Ensures project names are never left blank, polluted with failed upstream error strings,
+/// raw CUID/UUID project identifiers, or a deterministic ID fallback.
 pub fn resolve_manifest_project_name(raw_name: Option<&str>, description: &str, project_id: &str) -> String {
     let raw = raw_name.unwrap_or("").trim();
     let raw_low = raw.to_lowercase();
     let is_sentinel = raw.is_empty()
+        || is_raw_project_id_name(raw, project_id)
         || matches!(
             raw_low.as_str(),
             "business analysis failed"
@@ -9061,17 +9076,24 @@ pub async fn decide_optional_service_pages_with_llm(
         .collect();
 
     let sys_prompt = "You are a Principal Software Product Strategist making a strict architectural decision before scaffolding UI pages.\n\n\
-METACOGNITIVE TAXONOMY FOR OPTIONAL PUBLIC SERVICE PAGES:\n\
-1. PRICING PAGE (`/pricing` + subscription tiers):\n\
-   - NECESSARY (`includePricing: true`) ONLY when the application is a commercial multi-tenant SaaS product, freemium tool, paid API platform, or public consumer service selling recurring plans, paid seats, or commercial tiers to external customers.\n\
-   - NOT NECESSARY (`includePricing: false`) for private/single-organization operational software, housing/resident community portals, HOA/building committees, internal company/clinic/school workflows, civic participation hubs, or single-tenant management portals where users belong to an organization rather than buying subscription plans.\n\
-2. BLOG PAGE (`/blog` + editorial articles):\n\
-   - NECESSARY (`includeBlog: true`) ONLY when the application is a public content/media/publishing platform, public storefront needing editorial storytelling, or public developer tool relying on public changelog/articles.\n\
-   - NOT NECESSARY (`includeBlog: false`) for closed member portals, internal admin/operational dashboards, or community/team workspaces where announcements belong inside an internal feed/notifications rather than a public SEO marketing blog.\n\n\
-PROCEDURE:\n\
-Evaluate the intersection between this product taxonomy and the target application's real audience and business model. Decide strictly whether `/pricing` and `/blog` are genuinely necessary.\n\
+METACOGNITIVE TAXONOMY FOR DOMAIN & OPTIONAL PUBLIC SERVICE PAGES:\n\
+1. DOMAIN KEY (`domainKey`): Classify the primary business domain holistically as STRICTLY ONE of:\n\
+   - `ecommerce`: hospitality, hotels, resorts, rentals, reservations, guest stays, bookings, stores, marketplaces, retail (even if the description mentions occupancy telemetry or analytics).\n\
+   - `fintech`: accounting, financial ledgers, payments, trading, invoicing, banking, treasury.\n\
+   - `health`: clinics, medical devices, patient care, wellness, education/edtech, compliance/legal clinics.\n\
+   - `iot`: hardware workstations, sensors, laboratory cryogenics, telemetry consoles, SCADA, robotics, manufacturing plants.\n\
+   - `devtools`: developer SDKs, compilers, AI engines, cybersecurity/observability platforms, APIs.\n\
+   - `editorial`: magazines, newsrooms, publishing, public content hubs.\n\
+   - `utility`: internal back-office admin panels, simple CRUD inventory tools, neutral templates.\n\
+   - `saas`: general B2B SaaS / team collaboration / project workspaces.\n\
+2. PRICING PAGE (`/pricing` + subscription tiers):\n\
+   - NECESSARY (`includePricing: true`) ONLY when the application is a commercial multi-tenant SaaS product, hospitality/booking offering, freemium tool, paid API platform, or public consumer service selling plans/stays/tiers to external customers.\n\
+   - NOT NECESSARY (`includePricing: false`) for private/single-organization operational software, desktop laboratory tools, housing/resident community portals, or internal company/clinic workflows.\n\
+3. BLOG PAGE (`/blog` + editorial articles):\n\
+   - NECESSARY (`includeBlog: true`) ONLY when the application is a public content/media/publishing platform, public storefront/hospitality site needing editorial storytelling, or public developer tool relying on public changelog/articles.\n\
+   - NOT NECESSARY (`includeBlog: false`) for desktop tools, closed member portals, or internal admin/operational dashboards.\n\n\
 Respond ONLY with a valid JSON object matching:\n\
-{\"includePricing\": boolean, \"pricingRationale\": \"one concise sentence\", \"includeBlog\": boolean, \"blogRationale\": \"one concise sentence\"}";
+{\"domainKey\": \"...\", \"domainRationale\": \"one concise sentence\", \"includePricing\": boolean, \"pricingRationale\": \"one concise sentence\", \"includeBlog\": boolean, \"blogRationale\": \"one concise sentence\"}";
 
     let user_prompt = format!(
         "Application Name: {}\nProject Type: {}\nDescription: {}\nPlanned Routes/Files Sample:\n{}\n\nExplicit pricing page already planned: {}\nExplicit blog page already planned: {}",
@@ -9094,6 +9116,7 @@ Respond ONLY with a valid JSON object matching:\n\
         "options": build_ollama_options(model_id, 0.1, Some(512))
     });
 
+    let fallback_dom = crate::variant_cache::detect_domain_key(name, project_description, "").to_string();
     let mut intent = crate::sanitizer::ServicePageIntent {
         include_pricing: explicit_pricing,
         pricing_rationale: if explicit_pricing {
@@ -9107,6 +9130,8 @@ Respond ONLY with a valid JSON object matching:\n\
         } else {
             "Fallback: no explicit blog route in manifest.".to_string()
         },
+        domain_key: fallback_dom,
+        domain_rationale: "Weighted keyword fallback.".to_string(),
         decided_by: "manifest_fallback".to_string(),
     };
 
@@ -9126,6 +9151,16 @@ Respond ONLY with a valid JSON object matching:\n\
                         cleaned.as_str()
                     };
                     if let Ok(val) = serde_json::from_str::<Value>(json_slice) {
+                        if let Some(raw_dom) = val.get("domainKey").and_then(|v| v.as_str()) {
+                            if let Some(norm_dom) = crate::variant_cache::normalize_domain_key(raw_dom) {
+                                intent.domain_key = norm_dom.to_string();
+                            }
+                        }
+                        if let Some(dr) = val.get("domainRationale").and_then(|v| v.as_str()) {
+                            if !dr.trim().is_empty() {
+                                intent.domain_rationale = dr.trim().to_string();
+                            }
+                        }
                         if let Some(ip) = val.get("includePricing").and_then(|v| v.as_bool()) {
                             intent.include_pricing = ip || explicit_pricing;
                         }
@@ -9154,8 +9189,10 @@ Respond ONLY with a valid JSON object matching:\n\
         let _ = fs::write(proj_dir.join(".axiom/service_intent.json"), serialized);
     }
     debug_log_to_file(format!(
-        "[Orchestrator] Metacognitive Service Intent ({}): includePricing={} ({}), includeBlog={} ({})",
+        "[Orchestrator] Metacognitive Intent ({}): domain={} ({}), includePricing={} ({}), includeBlog={} ({})",
         intent.decided_by,
+        intent.domain_key,
+        intent.domain_rationale,
         intent.include_pricing,
         intent.pricing_rationale,
         intent.include_blog,
@@ -9427,12 +9464,18 @@ pub async fn run_orchestrator_opt(
         if let Some(m) = manifest_opt {
             manifest = m;
         } else {
-            // Self-healing fallback: reconstruct manifest metadata from projects.json
+            // Self-healing fallback: reconstruct manifest metadata from projects.json ONLY when non-empty description exists
             let all_projs = project_get_all().unwrap_or_default();
             if let Some(p) = all_projs.into_iter().find(|pr| pr.get("id").and_then(|i| i.as_str()) == Some(&project_id)) {
-                let p_name = p.get("name").and_then(|n| n.as_str()).unwrap_or("SafetyGuardian Compliance OS");
-                let p_desc = p.get("description").and_then(|d| d.as_str()).unwrap_or("");
+                let p_name = p.get("name").and_then(|n| n.as_str()).unwrap_or("").trim().to_string();
+                let p_desc = p.get("description").and_then(|d| d.as_str()).unwrap_or("").trim().to_string();
                 let p_type = p.get("projectType").and_then(|t| t.as_str()).unwrap_or("nextjs");
+                if p_desc.is_empty() {
+                    return Err(format!(
+                        "Failed to fetch manifest '{}' from {} and no local project description exists to reconstruct from.",
+                        manifest_id, api_base
+                    ));
+                }
                 debug_log_to_file(format!("[Orchestrator] Reconstructing manifest locally from projects.json for '{}'", p_name));
                 manifest = serde_json::json!({
                     "manifestId": manifest_id,
@@ -9448,7 +9491,10 @@ pub async fn run_orchestrator_opt(
                     "files": []
                 });
             } else {
-                return Err("Failed to obtain manifest from remote server or local project storage".to_string());
+                return Err(format!(
+                    "Failed to obtain manifest '{}' from remote server ({}) or local project storage",
+                    manifest_id, api_base
+                ));
             }
         }
     }
@@ -9506,6 +9552,17 @@ pub async fn run_orchestrator_opt(
         &manifest,
         name,
         project_description,
+    );
+    let _multi_tenant_cfg = crate::multi_tenant::resolve_and_save_multi_tenant(
+        &proj_dir,
+        &manifest,
+        name,
+        project_description,
+    );
+    let _digital_twin_cfg = crate::digital_twin::resolve_and_save_digital_twin(
+        &proj_dir,
+        &manifest,
+        &resolved_platform,
     );
 
     let initial_proj = serde_json::json!({
@@ -9790,6 +9847,21 @@ pub async fn run_orchestrator_opt(
             );
         }
     } else if !expansion_success && !crate::templates_expo::is_expo_project_type(&project_type) {
+        if project_type == "nextjs"
+            || project_type == "electron"
+            || crate::templates_tauri::is_tauri_project_type(&project_type)
+        {
+            let _ = decide_optional_service_pages_with_llm(
+                &client,
+                &proj_dir,
+                name,
+                project_description,
+                &project_type,
+                &files,
+                &model_id,
+            )
+            .await;
+        }
         if let Some(scoped_planned) = run_scoped_manifest_planning(
             &client,
             &model_id,
@@ -10948,8 +11020,21 @@ pub async fn run_orchestrator_opt(
         harvest_file_contract_to_lbg(&proj_dir, file_path, &processed_content);
         harvest_file_to_axiom_contracts(&proj_dir, &project_id, file_path, &processed_content, &files_to_generate);
 
+        let effective_prompt_peak = if was_deterministic { 0 } else { peak_pass_prompt_tokens };
+        let zone = if was_deterministic {
+            "deterministic"
+        } else {
+            classify_llm_abstraction_zone(
+                effective_prompt_peak,
+                last_output_tokens,
+                attempts,
+                file_gen_success,
+                had_loop_or_stall,
+            )
+        };
+        record_project_llm_zone(&proj_dir, zone);
+
         if std::env::var("AXIOM_E2E_HEADLESS").ok().as_deref() == Some("1") {
-            let effective_prompt_peak = if was_deterministic { 0 } else { peak_pass_prompt_tokens };
             let strategy = if was_deterministic {
                 "deterministic"
             } else if scoped_passes == 3 {
@@ -10958,17 +11043,6 @@ pub async fn run_orchestrator_opt(
                 "2-pass-scoped"
             } else {
                 "single-pass"
-            };
-            let zone = if was_deterministic {
-                "deterministic"
-            } else {
-                classify_llm_abstraction_zone(
-                    effective_prompt_peak,
-                    last_output_tokens,
-                    attempts,
-                    file_gen_success,
-                    had_loop_or_stall,
-                )
             };
             println!(
                 "__AXIOM_LLM_METRIC__:{}",
@@ -11245,6 +11319,9 @@ pub async fn run_orchestrator_opt(
         }
 
         // Ensure Tauri v2 deterministic scaffold + command registration BEFORE hygiene & compile checks
+        // Install any packages added during compiler healing (e.g. dayjs, date-fns) before auto-testing
+        crate::packages::install_missing_declared_dependencies(&proj_dir);
+
         if crate::templates_tauri::is_tauri_project_type(&project_type)
             || crate::templates_tauri::is_tauri_project_dir(&proj_dir)
         {
@@ -11277,6 +11354,9 @@ pub async fn run_orchestrator_opt(
             )
             .await,
         );
+
+        // Install any packages added during compiler healing (e.g. dayjs, date-fns) before auto-testing
+        crate::packages::install_missing_declared_dependencies(&proj_dir);
 
         if crate::templates_tauri::is_tauri_project_type(&project_type)
             || crate::templates_tauri::is_tauri_project_dir(&proj_dir)
@@ -12320,6 +12400,35 @@ export function useDoctors() {
     }
 
     #[tokio::test]
+    async fn validator_rejects_wireframe_placeholder_box_pages() {
+        let temp_proj = std::env::temp_dir().join(format!("axiom_test_wf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_proj);
+        std::fs::create_dir_all(temp_proj.join("src/app/guests")).unwrap();
+        let wireframe_page = r#""use client";
+import React from 'react';
+export default function GuestsPage() {
+  return (
+    <main>
+      <div>Header</div>
+      <div>NavigationMenu</div>
+      <div>GuestListTable</div>
+    </main>
+  );
+}
+"#;
+        let res = validate_file_with_project_context(
+            &temp_proj,
+            "src/app/guests/page.tsx",
+            wireframe_page,
+            "qwen2.5-coder:7b",
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&temp_proj);
+        assert!(res.is_err(), "Wireframe placeholder boxes must be rejected by validator");
+        assert!(res.unwrap_err().contains("wireframe placeholder box labels"));
+    }
+
+    #[tokio::test]
     async fn test_validate_file_extended_5h_components_and_duplicate_navbar_footer() {
         let temp_proj = std::env::temp_dir().join(format!("axiom_test_ext5h_dup_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp_proj);
@@ -13283,6 +13392,36 @@ pub fn classify_llm_abstraction_zone(
     }
 }
 
+pub fn record_project_llm_zone(proj_dir: &Path, zone: &str) {
+    let summary_path = proj_dir.join(".axiom").join("llm_zone_summary.json");
+    if let Some(parent) = summary_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut counts = fs::read_to_string(&summary_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({
+            "safe": 0,
+            "borderline": 0,
+            "hallucinationRisk": 0,
+            "deterministic": 0
+        }));
+
+    let key = match zone {
+        "hallucination-risk" | "hallucination" => "hallucinationRisk",
+        "borderline" => "borderline",
+        "deterministic" => "deterministic",
+        _ => "safe",
+    };
+    let prev = counts.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+    if let Some(obj) = counts.as_object_mut() {
+        obj.insert(key.to_string(), serde_json::json!(prev + 1));
+    }
+    if let Ok(pretty) = serde_json::to_string_pretty(&counts) {
+        let _ = fs::write(summary_path, pretty);
+    }
+}
+
 pub fn parse_json_object_robust(raw: &str) -> Option<Value> {
     let cleaned = extract_code_content(raw);
     if let Ok(v) = serde_json::from_str::<Value>(cleaned.trim()) {
@@ -13569,10 +13708,13 @@ async fn run_scoped_manifest_planning(
 
     // ── Step P1: Semantic Feature, Entity & Domain Engine Extractor (Safe zone) ──
     let t_p1 = std::time::Instant::now();
+    let mt_directive = crate::multi_tenant::load_multi_tenant_config(proj_dir)
+        .map(|cfg| crate::multi_tenant::build_multi_tenant_prompt_directive(&cfg))
+        .unwrap_or_default();
     let p1_sys = "You are a Senior Domain Analyst. Respond ONLY with a single raw JSON object. No markdown fences.";
     let p1_usr = format!(
-        "Project: {} ({} / {})\nDescription: {}\n{}\n\nExtract the concrete product architecture covering ALL numbered sections/layers above as JSON:\n{{\n  \"features\": [\"8 to 14 concrete functional subsystems/algorithms covering every section\"],\n  \"entities\": [\"3 to 7 domain Prisma model names in PascalCase\"],\n  \"engines\": [\"2 to 5 concrete domain logic modules, e.g. src/lib/engine/evaluator.ts, src/lib/engine/sanitizer.ts\"],\n  \"apiEndpoints\": [\"/api/<resource> endpoints needed by UI\"]\n}}",
-        name, resolved_platform, project_type, distilled_desc, distilled_specs
+        "Project: {} ({} / {})\nDescription: {}\n{}\n{}\n\nExtract the concrete product architecture covering ALL numbered sections/layers above as JSON:\n{{\n  \"features\": [\"8 to 14 concrete functional subsystems/algorithms covering every section\"],\n  \"entities\": [\"3 to 7 domain Prisma model names in PascalCase\"],\n  \"engines\": [\"2 to 5 concrete domain logic modules, e.g. src/lib/engine/evaluator.ts, src/lib/engine/sanitizer.ts\"],\n  \"apiEndpoints\": [\"/api/<resource> endpoints needed by UI\"]\n}}",
+        name, resolved_platform, project_type, distilled_desc, distilled_specs, mt_directive
     );
     let p1_chars = p1_sys.chars().count() + p1_usr.chars().count();
     let p1_res = call_ollama_scoped_step(client, model_id, p1_sys, &p1_usr, 0.1, 1200).await;
@@ -13679,7 +13821,7 @@ async fn run_scoped_manifest_planning(
         .filter_map(|f| f.get("path").and_then(|p| p.as_str()).map(|s| s.to_string()))
         .take(20)
         .collect();
-    let dom_key = crate::variant_cache::detect_domain_key(name, project_description, "");
+    let dom_key = crate::variant_cache::resolve_project_domain_key(Some(proj_dir), name, project_description, "");
     let ui_rules = if is_tauri || project_type.eq_ignore_ascii_case("electron") {
         "- TARGET IS A NATIVE DESKTOP WORKBENCH: Omit marketing pages (`/about`, `/blog`, `/pricing`).\n\
          - Include `src/app/page.tsx` (direct interactive desktop workbench entry), `src/app/dashboard/layout.tsx`, `src/app/dashboard/page.tsx`, `src/app/account/page.tsx`, `src/app/login/page.tsx`, `src/app/register/page.tsx`, domain hooks `src/hooks/*.ts`, and flat components under `src/renderer/components/*.tsx` + `src/renderer/App.tsx`.\n\
@@ -13713,6 +13855,11 @@ async fn run_scoped_manifest_planning(
         serde_json::to_string(&orig_paths).unwrap_or_default(),
         ui_rules
     );
+    let p3_usr = if mt_directive.is_empty() {
+        p3_usr
+    } else {
+        format!("{}\n{}", p3_usr, mt_directive)
+    };
     let p3_chars = p3_sys.chars().count() + p3_usr.chars().count();
     let mut p3_files = match call_ollama_scoped_step(client, model_id, p3_sys, &p3_usr, 0.15, 1800).await {
         Some((raw, tok)) => match parse_json_array_robust(&raw) {

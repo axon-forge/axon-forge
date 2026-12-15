@@ -23,12 +23,20 @@ export default function AxonCompanionWidget() {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [actionNotice, setActionNotice] = useState(null);
   const scrollRef = useRef(null);
+
+  const getWorkspaceCtx = () => {
+    const base = typeof window !== 'undefined' && window.__AXON_WORKSPACE_CTX__
+      ? window.__AXON_WORKSPACE_CTX__
+      : {};
+    return { ...base, route: location.pathname };
+  };
 
   const loadStatus = async () => {
     try {
       if (window.electronAPI?.companion?.getStatus) {
-        const res = await window.electronAPI.companion.getStatus(location.pathname);
+        const res = await window.electronAPI.companion.getStatus(location.pathname, getWorkspaceCtx());
         setStatus(res);
       }
     } catch {}
@@ -37,6 +45,33 @@ export default function AxonCompanionWidget() {
   useEffect(() => {
     loadStatus();
   }, [location.pathname, open]);
+
+  useEffect(() => {
+    const onCtx = () => loadStatus();
+    window.addEventListener('axon:workspace-context', onCtx);
+    return () => window.removeEventListener('axon:workspace-context', onCtx);
+  }, [location.pathname]);
+
+  const executeCompanionAction = async (act) => {
+    if (!act) return;
+    try {
+      if (act.kind === 'switch_model' && act.payload && window.electronAPI?.companion?.switchModel) {
+        const confirmed = await window.electronAPI.companion.switchModel(act.payload);
+        setActionNotice(t('companion.modelSwitched', { model: confirmed }));
+        await loadStatus();
+      } else if (act.kind === 'navigate' && act.payload) {
+        navigate(act.payload);
+        setOpen(false);
+      } else if (act.kind === 'open_variant_studio' || act.kind === 'run_autofix') {
+        window.dispatchEvent(new CustomEvent('axon:companion-action', { detail: act }));
+        setActionNotice(t('companion.actionDispatched', { label: act.label }));
+        if (act.kind === 'open_variant_studio') setOpen(false);
+      }
+      setTimeout(() => setActionNotice(null), 3500);
+    } catch (err) {
+      setActionNotice(`Error: ${String(err)}`);
+    }
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -54,15 +89,14 @@ export default function AxonCompanionWidget() {
     setSending(true);
 
     try {
-      const res = await window.electronAPI.companion.chat(nextMsgs, {
-        route: location.pathname,
-      });
+      const res = await window.electronAPI.companion.chat(nextMsgs, getWorkspaceCtx());
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
           content: res.message,
           modelUsed: res.modelUsed,
+          suggestedActions: res.suggestedActions || [],
         },
       ]);
       if (res.proactiveHints) {
@@ -152,6 +186,16 @@ export default function AxonCompanionWidget() {
             </div>
           </div>
 
+          {/* Action feedback banner */}
+          {actionNotice && (
+            <div className="px-3.5 py-2 bg-emerald-500/15 border-b border-emerald-500/30 text-[11px] text-emerald-200 flex items-center justify-between">
+              <span>{actionNotice}</span>
+              <button onClick={() => setActionNotice(null)} className="opacity-70 hover:opacity-100">
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
           {/* Body: Proactive Hints + Chat */}
           <div ref={scrollRef} className="flex-1 overflow-y-auto p-3.5 space-y-3">
             {hintCount > 0 && (
@@ -181,15 +225,19 @@ export default function AxonCompanionWidget() {
                         )}
                         {h.title}
                       </span>
-                      {h.actionRoute && (
+                      {(h.action || h.actionRoute) && (
                         <button
                           onClick={() => {
-                            navigate(h.actionRoute);
-                            setOpen(false);
+                            if (h.action) {
+                              executeCompanionAction(h.action);
+                            } else if (h.actionRoute) {
+                              navigate(h.actionRoute);
+                              setOpen(false);
+                            }
                           }}
-                          className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-white flex items-center gap-0.5 shrink-0"
+                          className="text-[10px] px-2 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-white flex items-center gap-1 shrink-0 font-semibold"
                         >
-                          <span>{t('companion.openAction')}</span>
+                          <span>{h.action?.label || t('companion.openAction')}</span>
                           <ArrowRight className="w-2.5 h-2.5" />
                         </button>
                       )}
@@ -238,6 +286,20 @@ export default function AxonCompanionWidget() {
                     }`}
                   >
                     {m.content}
+                    {Array.isArray(m.suggestedActions) && m.suggestedActions.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {m.suggestedActions.map((act) => (
+                          <button
+                            key={act.id}
+                            onClick={() => executeCompanionAction(act)}
+                            className="text-[10px] px-2 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white font-semibold inline-flex items-center gap-1 transition-colors"
+                          >
+                            <span>{act.label}</span>
+                            <ArrowRight className="w-2.5 h-2.5" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {m.modelUsed && (
                       <div className="mt-1 pt-1 border-t border-slate-800/80 text-[9px] text-slate-500 font-mono flex items-center gap-1">
                         <Cpu className="w-2.5 h-2.5" />

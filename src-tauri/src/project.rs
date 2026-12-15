@@ -81,9 +81,14 @@ pub fn project_get_all() -> Result<Vec<Value>, String> {
                     if file_type.is_dir() {
                         let folder_name = entry.file_name().to_string_lossy().to_string();
                         if !registered_ids.contains(&folder_name) {
+                            let default_name = crate::orchestrator::resolve_manifest_project_name(
+                                Some(&folder_name),
+                                "",
+                                &folder_name,
+                            );
                             let new_proj = serde_json::json!({
                                 "id": folder_name,
-                                "name": folder_name,
+                                "name": default_name,
                                 "status": "imported",
                                 "createdAt": chrono::Utc::now().to_rfc3339(),
                                 "updatedAt": chrono::Utc::now().to_rfc3339(),
@@ -97,9 +102,21 @@ pub fn project_get_all() -> Result<Vec<Value>, String> {
         }
     }
     
-    // Reconcile stale "generating" statuses left behind after an app force-close or crash
+    // Reconcile raw ID names & stale "generating" statuses left behind after an app force-close or crash
     for proj in projects.iter_mut() {
         let pid = proj.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let cur_name = proj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let cur_desc = proj.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if !pid.is_empty() && crate::orchestrator::is_raw_project_id_name(&cur_name, &pid) {
+            let resolved_name = crate::orchestrator::resolve_manifest_project_name(
+                Some(&cur_name),
+                &cur_desc,
+                &pid,
+            );
+            if let Some(obj) = proj.as_object_mut() {
+                obj.insert("name".to_string(), serde_json::json!(resolved_name));
+            }
+        }
         let status = proj.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();
         if !pid.is_empty() && status == "generating" && find_task_control(&pid).is_none() {
             let proj_dir = get_projects_dir().join(&pid);

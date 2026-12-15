@@ -13361,6 +13361,12 @@ export default function Home() {
         // Safe default parameter for custom hooks with destructured object props
         // (supports both named Prop types and inline object types `{ userId: string; ... }`):
         processed = sanitize_hook_destructured_param_defaults(&processed, &normalized_path);
+        processed = sanitize_app_router_page_props(&processed, &normalized_path);
+        processed = sanitize_ssr_localstorage_in_usestate(&processed);
+        processed = sanitize_undeclared_event_listener_cleanup(&processed);
+        processed = sanitize_unsafe_date_method_calls(&processed);
+        processed = sanitize_role_type_only_import(&processed);
+        processed = sanitize_empty_array_landing_overwrite(&processed, &normalized_path);
         processed = ensure_hook_type_exports(&processed, &normalized_path);
         processed = ensure_component_props_exports(&processed, &normalized_path);
         processed = sanitize_client_prisma_calls(&processed, &normalized_path);
@@ -18338,7 +18344,279 @@ pub struct ServicePageIntent {
     #[serde(default)]
     pub blog_rationale: String,
     #[serde(default)]
+    pub domain_key: String,
+    #[serde(default)]
+    pub domain_rationale: String,
+    #[serde(default)]
     pub decided_by: String,
+}
+
+/// Ensures Next.js App Router `page.tsx` / `page.jsx` default exports NEVER accept custom non-Next.js props
+/// (such as `export default function AccountPage({ userRole }: AccountPageProps)` which causes TS2344/TS2559
+/// `OmitWithTag<..., keyof PageProps>` failures during `next build`). Valid `params` / `searchParams` are kept intact.
+pub fn sanitize_app_router_page_props(content: &str, file_path: &str) -> String {
+    let norm = file_path.replace('\\', "/").to_lowercase();
+    let is_page = norm.ends_with("/page.tsx")
+        || norm.ends_with("/page.jsx")
+        || norm == "page.tsx"
+        || norm == "page.jsx";
+    if !is_page {
+        return content.to_string();
+    }
+
+    let Ok(re) = regex::Regex::new(
+        r#"(?m)^(\s*export\s+default\s+(?:async\s+)?function\s+[A-Za-z_][A-Za-z0-9_]*\s*)\(\s*\{([^}]*)\}\s*(?::\s*[^)\{]+)?\)\s*(\{)"#
+    ) else {
+        return content.to_string();
+    };
+
+    re.replace(content, |caps: &regex::Captures| {
+        let prefix = &caps[1];
+        let params_inner = caps[2].trim();
+        let brace = &caps[3];
+
+        let mut custom_bindings: Vec<String> = Vec::new();
+        let mut only_next_props = !params_inner.is_empty();
+        for raw_item in params_inner.split(',') {
+            let trimmed = raw_item.trim();
+            if trimmed.is_empty() || trimmed.starts_with("...") {
+                continue;
+            }
+            let ident_part = trimmed.split('=').next().unwrap_or(trimmed).trim();
+            let ident = ident_part
+                .split(':')
+                .last()
+                .unwrap_or(ident_part)
+                .trim();
+            if ident != "params" && ident != "searchParams" {
+                only_next_props = false;
+                if ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !ident.is_empty() {
+                    let default_expr = if let Some(eq_pos) = trimmed.find('=') {
+                        trimmed[eq_pos + 1..].trim().to_string()
+                    } else if ident.to_lowercase().contains("role") {
+                        "'USER'".to_string()
+                    } else if ident.to_lowercase().contains("id") || ident.to_lowercase().contains("name") {
+                        "''".to_string()
+                    } else if ident.to_lowercase().starts_with("is") || ident.to_lowercase().starts_with("has") {
+                        "false".to_string()
+                    } else {
+                        "undefined".to_string()
+                    };
+                    custom_bindings.push(format!("  const {}: any = {};", ident, default_expr));
+                }
+            }
+        }
+
+        if only_next_props || custom_bindings.is_empty() {
+            caps[0].to_string()
+        } else {
+            format!("{}() {}\n{}", prefix, brace, custom_bindings.join("\n"))
+        }
+    })
+    .to_string()
+}
+
+/// Wraps synchronous `localStorage.getItem(...)` calls inside `useState(...)` initializers
+/// in an SSR-safe lazy initializer so Next.js Server Components / SSR pre-renders never crash
+/// with `ReferenceError: localStorage is not defined`.
+pub fn sanitize_ssr_localstorage_in_usestate(content: &str) -> String {
+    if !content.contains("useState") || !content.contains("localStorage.") {
+        return content.to_string();
+    }
+    let Ok(re_start) = regex::Regex::new(r"\buseState\s*(?:<[^>]+>)?\s*\(") else {
+        return content.to_string();
+    };
+    let mut out = String::with_capacity(content.len() + 64);
+    let mut cursor = 0usize;
+    while let Some(m) = re_start.find_at(content, cursor) {
+        let open_paren = m.end() - 1;
+        let Some(close_paren) = find_matching_paren_byte(content, open_paren) else {
+            break;
+        };
+        let inner = &content[open_paren + 1..close_paren];
+        let trimmed = inner.trim();
+        let already_lazy = trimmed.starts_with("()") || trimmed.starts_with("function");
+        if !already_lazy
+            && (trimmed.contains("localStorage.getItem") || trimmed.contains("localStorage["))
+            && !trimmed.contains("typeof window")
+        {
+            // Extract fallback after top-level `||` or `??` if present
+            let mut depth = 0usize;
+            let mut in_s = false;
+            let mut in_d = false;
+            let mut esc = false;
+            let mut fallback = "'' as any".to_string();
+            let bytes = trimmed.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let ch = bytes[i] as char;
+                if esc { esc = false; i += 1; continue; }
+                if (in_s || in_d) && ch == '\\' { esc = true; i += 1; continue; }
+                if ch == '\'' && !in_d { in_s = !in_s; i += 1; continue; }
+                if ch == '"' && !in_s { in_d = !in_d; i += 1; continue; }
+                if !in_s && !in_d {
+                    if ch == '(' || ch == '[' || ch == '{' { depth += 1; }
+                    else if ch == ')' || ch == ']' || ch == '}' { depth = depth.saturating_sub(1); }
+                    else if depth == 0 && i + 1 < bytes.len() && ((bytes[i] == b'|' && bytes[i + 1] == b'|') || (bytes[i] == b'?' && bytes[i + 1] == b'?')) {
+                        let rhs = trimmed[i + 2..].trim();
+                        if !rhs.is_empty() && !rhs.contains("localStorage") {
+                            fallback = rhs.to_string();
+                        }
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            out.push_str(&content[cursor..=open_paren]);
+            out.push_str(&format!(
+                "() => (typeof window !== 'undefined' ? ({}) : ({}))",
+                trimmed, fallback
+            ));
+            out.push(')');
+            cursor = close_paren + 1;
+            continue;
+        }
+        out.push_str(&content[cursor..=close_paren]);
+        cursor = close_paren + 1;
+    }
+    out.push_str(&content[cursor..]);
+    out
+}
+
+/// Fixes `window.removeEventListener('event', undeclaredHandler)` in generated client components:
+/// if an inline anonymous `window.addEventListener('event', (ev) => { ... })` exists for the same
+/// event, hoists it to `const undeclaredHandler = (ev: any) => { ... }`; otherwise strips the
+/// dangling `removeEventListener` call so `ReferenceError` and `TS2304` never occur.
+pub fn sanitize_undeclared_event_listener_cleanup(content: &str) -> String {
+    if !content.contains("removeEventListener") {
+        return content.to_string();
+    }
+    let Ok(re_rem) = regex::Regex::new(
+        r#"(?m)window\.removeEventListener\s*\(\s*(['"][^'"]+['"])\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*;?"#
+    ) else {
+        return content.to_string();
+    };
+    let mut out = content.to_string();
+    let matches: Vec<(String, String, String)> = re_rem
+        .captures_iter(content)
+        .map(|c| (c[0].to_string(), c[1].to_string(), c[2].to_string()))
+        .collect();
+
+    for (full_stmt, ev_lit, ident) in matches {
+        let decl_pat = format!(
+            r"(?m)(?:\b(?:const|let|var|function)\s+{}\b|\(\s*{}\s*(?::|,|\)))",
+            regex::escape(&ident),
+            regex::escape(&ident)
+        );
+        let is_declared = regex::Regex::new(&decl_pat)
+            .map(|r| r.is_match(&out))
+            .unwrap_or(false);
+        if is_declared {
+            continue;
+        }
+        // Try hoisting matching inline `window.addEventListener(ev_lit, (arg) => {`
+        let add_pat = format!(
+            r#"([ \t]*)window\.addEventListener\s*\(\s*{}\s*,\s*\(([^)]*)\)\s*=>\s*\{{"#,
+            regex::escape(&ev_lit)
+        );
+        let mut hoisted = false;
+        if let Ok(re_add) = regex::Regex::new(&add_pat) {
+            if let Some(m_add) = re_add.captures(&out) {
+                let indent = m_add.get(1).map(|m| m.as_str()).unwrap_or("");
+                let arg = m_add.get(2).map(|m| m.as_str().trim()).unwrap_or("event");
+                let arg_typed = if arg.is_empty() {
+                    "event: any".to_string()
+                } else if arg.contains(':') {
+                    arg.to_string()
+                } else {
+                    format!("{}: any", arg)
+                };
+                if let Some(full_m) = m_add.get(0) {
+                    let brace_open = full_m.end() - 1;
+                    // Find matching '}' of arrow body so we can close with `}; window.addEventListener(...)`
+                    if let Some(brace_close) = find_matching_brace_byte(&out, brace_open) {
+                        let body = &out[brace_open + 1..brace_close];
+                        let after_brace = &out[brace_close + 1..];
+                        // Consume trailing `);` if present
+                        let consume_tail = regex::Regex::new(r#"^\s*\)\s*;?"#)
+                            .ok()
+                            .and_then(|r| r.find(after_brace))
+                            .map(|m| m.end())
+                            .unwrap_or(0);
+                        let replacement = format!(
+                            "{ind}const {id} = ({arg}) => {{{body}}};\n{ind}window.addEventListener({ev}, {id});",
+                            ind = indent,
+                            id = ident,
+                            arg = arg_typed,
+                            body = body,
+                            ev = ev_lit
+                        );
+                        let mut next_out = String::with_capacity(out.len() + 64);
+                        next_out.push_str(&out[..full_m.start()]);
+                        next_out.push_str(&replacement);
+                        next_out.push_str(&after_brace[consume_tail..]);
+                        out = next_out;
+                        hoisted = true;
+                    }
+                }
+            }
+        }
+        if !hoisted {
+            out = out.replace(&full_stmt, &format!("/* skipped undeclared listener cleanup: {} */", ident));
+        }
+    }
+    out
+}
+
+/// Guards unsafe chained Date method calls on object fields (e.g. `order.dueDate.toDateString()`)
+/// that crash at runtime when the field is undefined or serialized as an ISO string over JSON.
+pub fn sanitize_unsafe_date_method_calls(content: &str) -> String {
+    let Ok(re_date) = regex::Regex::new(
+        r"\b([a-zA-Z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\.(?:dueDate|createdAt|updatedAt|checkIn|checkOut|startDate|endDate|date|timestamp|lastReadingTime|triggeredAt))\.(toDateString|toLocaleDateString|toLocaleTimeString|toLocaleString|toISOString)\(([^()]*)\)"
+    ) else {
+        return content.to_string();
+    };
+    re_date
+        .replace_all(content, |caps: &regex::Captures| {
+            let expr = &caps[1];
+            let method = &caps[2];
+            let args = &caps[3];
+            let null_safe = expr.replace('.', "?.");
+            format!("({null_safe} ? new Date({expr}).{method}({args}) : '—')")
+        })
+        .into_owned()
+}
+
+/// Promotes `import type { ..., Role, ... } from '@/types...'` to a runtime value import
+/// whenever `Role` is used at runtime (e.g. `Role.ADMIN`, `Object.values(Role)`), preventing TS2693.
+pub fn sanitize_role_type_only_import(content: &str) -> String {
+    if !(content.contains("Role.") || content.contains("Object.values(Role)") || content.contains("Object.keys(Role)")) {
+        return content.to_string();
+    }
+    let Ok(re_imp) = regex::Regex::new(
+        r#"(?m)^(\s*import)\s+type\s+(\{[^}]*\bRole\b[^}]*\}\s+from\s+['"]@/types(?:/index)?['"]\s*;?)"#
+    ) else {
+        return content.to_string();
+    };
+    re_imp.replace_all(content, "$1 $2").into_owned()
+}
+
+/// Prevents landing pages (`src/app/page.tsx`) from wiping out default workflow/KPI/FAQ arrays
+/// when a secondary marketing API endpoint returns `200 OK` with an empty `[]` payload.
+pub fn sanitize_empty_array_landing_overwrite(content: &str, file_path: &str) -> String {
+    let norm = file_path.replace('\\', "/").to_lowercase();
+    if !(norm == "src/app/page.tsx" || norm == "app/page.tsx" || norm == "src/app/page.jsx" || norm == "app/page.jsx") {
+        return content.to_string();
+    }
+    let Ok(re_arr) = regex::Regex::new(r"if\s*\(\s*Array\.isArray\((response\.data|res\.data|data|payload)\)\s*\)") else {
+        return content.to_string();
+    };
+    re_arr
+        .replace_all(content, |caps: &regex::Captures| {
+            let var_name = &caps[1];
+            format!("if (Array.isArray({0}) && {0}.length > 0)", var_name)
+        })
+        .into_owned()
 }
 
 pub fn read_service_page_intent(proj_dir: &std::path::Path) -> Option<ServicePageIntent> {
@@ -18461,25 +18739,10 @@ fn humanize_slug_label(slug: &str) -> String {
     }
 }
 
-fn resolve_industry_profile(combined_lower: &str) -> IndustryDesignProfile {
-    if combined_lower.contains("tunnel")
-        || combined_lower.contains("bore")
-        || combined_lower.contains("sensor")
-        || combined_lower.contains("iot")
-        || combined_lower.contains("robot")
-        || combined_lower.contains("anode")
-        || combined_lower.contains("stucco")
-        || combined_lower.contains("panel")
-        || combined_lower.contains("electrical")
-        || combined_lower.contains("grid")
-        || combined_lower.contains("aerospace")
-        || combined_lower.contains("fleet")
-        || combined_lower.contains("manufacturing")
-        || combined_lower.contains("construction")
-        || combined_lower.contains("telemetry")
-        || combined_lower.contains("hardware")
-    {
-        IndustryDesignProfile {
+fn resolve_industry_profile_by_domain(domain_key: &str) -> IndustryDesignProfile {
+    let key = domain_key.trim().to_lowercase();
+    match key.as_str() {
+        "iot" | "hardware" | "telemetry" | "industrial" => IndustryDesignProfile {
             kind: IndustryArchetypeKind::IndustrialEngineering,
             archetype_tag: "Industrial & Telemetry Command",
             badge_label: "Field Telemetry & Automated QA",
@@ -18508,21 +18771,8 @@ fn resolve_industry_profile(combined_lower: &str) -> IndustryDesignProfile {
             ],
             privacy_scope: "operational telemetry streams, equipment identifiers, inspection logs, and operator credentials",
             blog_topic_label: "Field Engineering & Telemetry Briefs",
-        }
-    } else if combined_lower.contains("fintech")
-        || combined_lower.contains("finance")
-        || combined_lower.contains("ledger")
-        || combined_lower.contains("invoice")
-        || combined_lower.contains("payment")
-        || combined_lower.contains("crypto")
-        || combined_lower.contains("blockchain")
-        || combined_lower.contains("trading")
-        || combined_lower.contains("bank")
-        || combined_lower.contains("treasury")
-        || combined_lower.contains("tax")
-        || combined_lower.contains("billing")
-    {
-        IndustryDesignProfile {
+        },
+        "fintech" | "finance" | "legal" | "compliance" => IndustryDesignProfile {
             kind: IndustryArchetypeKind::FinTechLedger,
             archetype_tag: "FinTech & Capital Operations",
             badge_label: "Institutional Ledger & Audit Controls",
@@ -18551,21 +18801,8 @@ fn resolve_industry_profile(combined_lower: &str) -> IndustryDesignProfile {
             ],
             privacy_scope: "encrypted ledger records, billing metadata, tax identifiers, and role-scoped access logs",
             blog_topic_label: "Treasury & Compliance Dispatches",
-        }
-    } else if combined_lower.contains("interop")
-        || combined_lower.contains("protocol")
-        || combined_lower.contains("connector")
-        || combined_lower.contains("api")
-        || combined_lower.contains("sdk")
-        || combined_lower.contains("devops")
-        || combined_lower.contains("terminal")
-        || combined_lower.contains("cyber")
-        || combined_lower.contains("security")
-        || combined_lower.contains("cloud")
-        || combined_lower.contains("pipeline")
-        || combined_lower.contains("compiler")
-    {
-        IndustryDesignProfile {
+        },
+        "devtools" | "developer" | "security" | "interop" => IndustryDesignProfile {
             kind: IndustryArchetypeKind::DevToolsInterop,
             archetype_tag: "Developer & Interop Infrastructure",
             badge_label: "Protocol Bridge & Schema Verification",
@@ -18594,24 +18831,10 @@ fn resolve_industry_profile(combined_lower: &str) -> IndustryDesignProfile {
             ],
             privacy_scope: "service credentials, connector payloads, API execution traces, and audit histories",
             blog_topic_label: "Systems & Protocol Engineering Notes",
-        }
-    } else if combined_lower.contains("ecommerce")
-        || combined_lower.contains("e-commerce")
-        || combined_lower.contains("marketplace")
-        || combined_lower.contains("shop")
-        || combined_lower.contains("store")
-        || combined_lower.contains("booking")
-        || combined_lower.contains("hotel")
-        || combined_lower.contains("camp")
-        || combined_lower.contains("rental")
-        || combined_lower.contains("travel")
-        || combined_lower.contains("real estate")
-        || combined_lower.contains("restaurant")
-        || combined_lower.contains("retail")
-    {
-        IndustryDesignProfile {
+        },
+        "ecommerce" | "hospitality" | "marketplace" | "commerce" => IndustryDesignProfile {
             kind: IndustryArchetypeKind::MarketplaceCommerce,
-            archetype_tag: "Commerce & Curated Marketplace",
+            archetype_tag: "Commerce & Hospitality Operations",
             badge_label: "Curated Listings & Protected Booking",
             is_dark: false,
             canvas_cls: "bg-stone-50 text-slate-900",
@@ -18638,21 +18861,8 @@ fn resolve_industry_profile(combined_lower: &str) -> IndustryDesignProfile {
             ],
             privacy_scope: "order histories, storefront preferences, fulfillment details, and customer contact records",
             blog_topic_label: "Commerce Guides & Community Stories",
-        }
-    } else if combined_lower.contains("health")
-        || combined_lower.contains("medical")
-        || combined_lower.contains("clinic")
-        || combined_lower.contains("patient")
-        || combined_lower.contains("care")
-        || combined_lower.contains("biotech")
-        || combined_lower.contains("wellness")
-        || combined_lower.contains("edtech")
-        || combined_lower.contains("education")
-        || combined_lower.contains("learning")
-        || combined_lower.contains("course")
-        || combined_lower.contains("school")
-    {
-        IndustryDesignProfile {
+        },
+        "healthcare" | "edtech" | "health" | "education" => IndustryDesignProfile {
             kind: IndustryArchetypeKind::HealthEdTech,
             archetype_tag: "HealthTech & Guided Progression",
             badge_label: "Trusted Care & Structured Outcomes",
@@ -18681,9 +18891,8 @@ fn resolve_industry_profile(combined_lower: &str) -> IndustryDesignProfile {
             ],
             privacy_scope: "participant enrollment records, progression milestones, schedule data, and encrypted account profiles",
             blog_topic_label: "Research, Care & Learning Journal",
-        }
-    } else {
-        IndustryDesignProfile {
+        },
+        _ => IndustryDesignProfile {
             kind: IndustryArchetypeKind::CollaborativeB2B,
             archetype_tag: "Executive B2B SaaS Workspace",
             badge_label: "Unified Operations & Team Velocity",
@@ -18712,7 +18921,7 @@ fn resolve_industry_profile(combined_lower: &str) -> IndustryDesignProfile {
             ],
             privacy_scope: "workspace organization data, role memberships, activity streams, and subscription preferences",
             blog_topic_label: "Product Updates & Operations Playbooks",
-        }
+        },
     }
 }
 
@@ -18864,8 +19073,13 @@ fn detect_project_meta_and_profile(proj_dir: &std::path::Path) -> ProjectService
     scan_app_root(&proj_dir.join("app"), &mut domain_routes, &mut seen_routes, &mut has_auth_routes);
     domain_routes.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let combined = format!("{} {} {} {}", proj_name, proj_desc, category, models.join(" ")).to_lowercase();
-    let profile = resolve_industry_profile(&combined);
+    let domain_key = crate::variant_cache::resolve_project_domain_key(
+        Some(proj_dir),
+        &proj_name,
+        &proj_desc,
+        &category,
+    );
+    let profile = resolve_industry_profile_by_domain(&domain_key);
 
     let slug: String = proj_name
         .to_lowercase()
@@ -21197,9 +21411,352 @@ fn find_matching_api_slug(proj_dir: &std::path::Path, parent_seg: &str) -> Optio
         low.replace('_', "-"),
         low.replace('-', ""),
     ];
-    candidates
+    if let Some(exact) = candidates
         .into_iter()
         .find(|cand| has_api_route_slug(proj_dir, cand))
+    {
+        return Some(exact);
+    }
+
+    // Prefix / substring match across actual `/api/<slug>/route.{ts,js}` dirs (e.g. `calibration` -> `calibration-alerts`)
+    let norm_token = low.replace(['-', '_'], "");
+    for api_base in [proj_dir.join("src/app/api"), proj_dir.join("app/api")] {
+        let Ok(ents) = std::fs::read_dir(&api_base) else { continue };
+        let mut matches: Vec<String> = Vec::new();
+        for ent in ents.flatten() {
+            let p = ent.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let slug = ent.file_name().to_string_lossy().to_string();
+            let s_low = slug.to_lowercase();
+            if matches!(s_low.as_str(), "auth" | "register" | "health" | "tenants" | "account" | "user-profile") {
+                continue;
+            }
+            if !(p.join("route.ts").is_file() || p.join("route.js").is_file()) {
+                continue;
+            }
+            let norm_slug = s_low.replace(['-', '_'], "");
+            if norm_slug.starts_with(&norm_token) || norm_slug.contains(&norm_token) {
+                matches.push(slug);
+            }
+        }
+        matches.sort();
+        if let Some(best) = matches.into_iter().next() {
+            return Some(best);
+        }
+    }
+    None
+}
+
+fn expand_subpage_tokens(slug: &str) -> Vec<String> {
+    let mut toks: Vec<String> = slug
+        .to_lowercase()
+        .split(['-', '_'])
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('s').to_string())
+        .filter(|s| s.len() >= 2)
+        .collect();
+    let base = toks.clone();
+    for t in base {
+        match t.as_str() {
+            "sensor" => { toks.push("telemetry".to_string()); toks.push("monitor".to_string()); }
+            "telemetry" => { toks.push("sensor".to_string()); toks.push("monitor".to_string()); }
+            "calibration" => { toks.push("alert".to_string()); }
+            "setting" => { toks.push("config".to_string()); toks.push("lab".to_string()); }
+            "reservation" => { toks.push("booking".to_string()); toks.push("timeline".to_string()); }
+            "housekeeping" => { toks.push("cleaning".to_string()); }
+            "invoice" => { toks.push("billing".to_string()); }
+            "room" => { toks.push("inventory".to_string()); }
+            _ => {}
+        }
+    }
+    toks
+}
+
+/// Finds an existing domain UI component matching `route_slug` (e.g. `sensors` -> `@/renderer/components/TelemetryMonitor`)
+/// so dynamic `/dashboard/<slug>` pages mount live components instead of a generic static placeholder form.
+fn find_matching_domain_component(proj_dir: &std::path::Path, route_slug: &str) -> Option<(String, String, bool)> {
+    let tokens = expand_subpage_tokens(route_slug);
+    if tokens.is_empty() {
+        return None;
+    }
+    let roots = [
+        (proj_dir.join("src/renderer/components"), "@/renderer/components", 2usize),
+        (proj_dir.join("src/components"), "@/components", 1usize),
+    ];
+    let mut best: Option<(usize, String, String, bool)> = None;
+    let re_def = regex::Regex::new(r"(?m)export\s+default\s+(?:async\s+)?function\s+([A-Z][A-Za-z0-9_]*)").ok();
+    let re_def_id = regex::Regex::new(r"(?m)export\s+default\s+([A-Z][A-Za-z0-9_]*)\s*;").ok();
+    let re_named = regex::Regex::new(r"(?m)export\s+(?:const|function)\s+([A-Z][A-Za-z0-9_]*)").ok();
+
+    for (root, alias_prefix, bonus) in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![(root.clone(), String::new(), 0usize)];
+        while let Some((dir, rel_sub, depth)) = stack.pop() {
+            if depth > 2 {
+                continue;
+            }
+            let Ok(ents) = std::fs::read_dir(&dir) else { continue };
+            for ent in ents.flatten() {
+                let p = ent.path();
+                let fname = ent.file_name().to_string_lossy().to_string();
+                if p.is_dir() {
+                    if !matches!(fname.as_str(), "ui" | "node_modules") {
+                        let next_rel = if rel_sub.is_empty() { fname } else { format!("{}/{}", rel_sub, fname) };
+                        stack.push((p, next_rel, depth + 1));
+                    }
+                    continue;
+                }
+                if !(fname.ends_with(".tsx") || fname.ends_with(".jsx")) {
+                    continue;
+                }
+                let stem = fname.trim_end_matches(".tsx").trim_end_matches(".jsx");
+                if matches!(
+                    stem,
+                    "Navbar" | "Footer" | "Providers" | "AgeGateModal" | "CookieConsentBanner" | "ComplianceDisclaimerBar" | "Sidebar"
+                ) {
+                    continue;
+                }
+                let stem_low = stem.to_lowercase();
+                let score: usize = tokens
+                    .iter()
+                    .filter(|t| stem_low.contains(t.as_str()))
+                    .count();
+                if score == 0 {
+                    continue;
+                }
+                let total_score = score * 10 + bonus;
+                let Ok(src) = std::fs::read_to_string(&p) else { continue };
+                let mut symbol_info: Option<(String, bool)> = None;
+                if let Some(ref r) = re_def {
+                    if let Some(c) = r.captures(&src) {
+                        symbol_info = Some((c[1].to_string(), true));
+                    }
+                }
+                if symbol_info.is_none() {
+                    if let Some(ref r) = re_def_id {
+                        if let Some(c) = r.captures(&src) {
+                            symbol_info = Some((c[1].to_string(), true));
+                        }
+                    }
+                }
+                if symbol_info.is_none() {
+                    if let Some(ref r) = re_named {
+                        if let Some(c) = r.captures(&src) {
+                            symbol_info = Some((c[1].to_string(), false));
+                        }
+                    }
+                }
+                let Some((sym, is_def)) = symbol_info else { continue };
+                let imp_path = if rel_sub.is_empty() {
+                    format!("{}/{}", alias_prefix, stem)
+                } else {
+                    format!("{}/{}/{}", alias_prefix, rel_sub, stem)
+                };
+                if best.as_ref().map(|b| total_score > b.0).unwrap_or(true) {
+                    best = Some((total_score, imp_path, sym, is_def));
+                }
+            }
+        }
+    }
+    best.map(|(_, imp, sym, is_def)| (imp, sym, is_def))
+}
+
+fn render_component_mounted_subpage(
+    meta: &ProjectServiceMeta,
+    title: &str,
+    parent_route: &str,
+    import_path: &str,
+    symbol: &str,
+    is_default: bool,
+) -> String {
+    let import_stmt = if is_default {
+        format!("import {} from '{}';", symbol, esc_js_single(import_path))
+    } else {
+        format!("import {{ {} }} from '{}';", symbol, esc_js_single(import_path))
+    };
+    format!(
+r#""use client";
+
+import React from 'react';
+import Link from 'next/link';
+{}
+
+export default function MountedWorkspaceSubpage() {{
+  return (
+    <div className="min-h-screen w-full {}">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+        <header className="flex items-center justify-between border-b {} pb-4">
+          <div>
+            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {}">{}</span>
+            <h1 className="text-3xl font-extrabold mt-1">{}</h1>
+          </div>
+          <Link href="{}" prefetch={{false}} className="px-4 py-2 rounded-xl text-sm font-semibold {}">
+            &larr; Back
+          </Link>
+        </header>
+
+        <div className="p-4 sm:p-6 {}">
+          <{} {{...({{}} as any)}} />
+        </div>
+      </div>
+    </div>
+  );
+}}
+"#,
+        import_stmt,
+        meta.profile.canvas_cls,
+        meta.profile.border_cls,
+        meta.profile.badge_cls,
+        esc_tsx(&meta.proj_name),
+        esc_tsx(title),
+        esc_js_single(parent_route),
+        meta.profile.secondary_btn_cls,
+        meta.profile.card_cls,
+        symbol,
+    )
+}
+
+fn render_api_wired_list_subpage(
+    meta: &ProjectServiceMeta,
+    title: &str,
+    parent_route: &str,
+    api_seg: &str,
+) -> String {
+    format!(
+r#""use client";
+
+import React, {{ useEffect, useState }} from 'react';
+import Link from 'next/link';
+
+export default function ApiWorkspaceSubpage() {{
+  const [items, setItems] = useState<Array<Record<string, any>>>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+
+  const loadRecords = async () => {{
+    setLoading(true);
+    setError(null);
+    try {{
+      const res = await fetch('/api/{}');
+      if (!res.ok) throw new Error(`HTTP ${{res.status}}`);
+      const payload = await res.json();
+      const rows = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.data)
+        ? payload.data
+        : Array.isArray(payload?.items)
+        ? payload.items
+        : Array.isArray(payload?.rows)
+        ? payload.rows
+        : [];
+      setItems(rows);
+    }} catch (err: any) {{
+      setError(err?.message || 'Failed to load workspace records');
+    }} finally {{
+      setLoading(false);
+    }}
+  }};
+
+  useEffect(() => {{
+    loadRecords();
+  }}, []);
+
+  const filtered = items.filter((row) => {{
+    if (!query.trim()) return true;
+    return JSON.stringify(row).toLowerCase().includes(query.trim().toLowerCase());
+  }});
+
+  return (
+    <div className="min-h-screen w-full {}">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b {} pb-4">
+          <div>
+            <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold {}">{} · Live Data</span>
+            <h1 className="text-3xl font-extrabold mt-1">{}</h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="px-3 py-1 rounded-full text-xs font-bold {}">{{filtered.length}} records</span>
+            <button type="button" onClick={{loadRecords}} className="px-4 py-2 rounded-xl text-sm {}">
+              Refresh
+            </button>
+            <Link href="{}" prefetch={{false}} className="px-4 py-2 rounded-xl text-sm font-semibold {}">
+              &larr; Back
+            </Link>
+          </div>
+        </header>
+
+        <div className="p-4 {}">
+          <input
+            type="text"
+            value={{query}}
+            onChange={{(e) => setQuery(e.target.value)}}
+            placeholder="Filter {} records..."
+            className="w-full rounded-xl px-3 py-2 text-sm border {} bg-transparent"
+          />
+        </div>
+
+        {{loading ? (
+          <div className="p-8 text-center {}">Loading {} data...</div>
+        ) : error ? (
+          <div className="p-6 text-sm text-rose-400 {}">Failed to load `/api/{}`: {{error}}</div>
+        ) : filtered.length === 0 ? (
+          <div className="p-8 text-center {}">No records returned from `/api/{}`.</div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {{filtered.map((row, idx) => {{
+              const titleText = row.name || row.nodeName || row.title || row.fullName || row.confirmationCode || row.invoiceNumber || row.id || `Record #${{idx + 1}}`;
+              const entries = Object.entries(row).filter(([k, v]) =>
+                v !== null && v !== undefined && typeof v !== 'object' && !k.toLowerCase().includes('password') && k !== 'id'
+              ).slice(0, 6);
+              return (
+                <div key={{String(row.id ?? idx)}} className="p-5 space-y-2 {}">
+                  <h2 className="text-lg font-bold truncate">{{String(titleText)}}</h2>
+                  <dl className="space-y-1 text-xs">
+                    {{entries.map(([k, v]) => (
+                      <div key={{k}} className="flex items-center justify-between gap-2 border-b {} pb-1">
+                        <dt className="font-mono {}">{{k}}</dt>
+                        <dd className="font-semibold truncate max-w-[180px]">{{String(v)}}</dd>
+                      </div>
+                    ))}}
+                  </dl>
+                </div>
+              );
+            }})}}
+          </div>
+        )}}
+      </div>
+    </div>
+  );
+}}
+"#,
+        esc_js_single(api_seg),
+        meta.profile.canvas_cls,
+        meta.profile.border_cls,
+        meta.profile.badge_cls,
+        esc_tsx(&meta.proj_name),
+        esc_tsx(title),
+        meta.profile.badge_cls,
+        meta.profile.cta_cls,
+        esc_js_single(parent_route),
+        meta.profile.secondary_btn_cls,
+        meta.profile.card_cls,
+        esc_tsx(title),
+        meta.profile.border_cls,
+        meta.profile.card_cls,
+        esc_tsx(title),
+        meta.profile.card_cls,
+        esc_tsx(api_seg),
+        meta.profile.card_cls,
+        esc_tsx(api_seg),
+        meta.profile.card_cls,
+        meta.profile.border_cls,
+        meta.profile.text_muted,
+    )
 }
 
 fn derive_plural_route_slug(model_name: &str) -> String {
@@ -22897,6 +23454,10 @@ export default function MobileDashboardPage() {{
                 &resource_title,
                 &parent_route,
             )
+        } else if let Some((imp_path, sym, is_def)) = find_matching_domain_component(proj_dir, segs.last().copied().unwrap_or("module")) {
+            render_component_mounted_subpage(meta, &title, &parent_route, &imp_path, &sym, is_def)
+        } else if let Some(api_seg) = find_matching_api_slug(proj_dir, segs.last().copied().unwrap_or("module")) {
+            render_api_wired_list_subpage(meta, &title, &parent_route, &api_seg)
         } else {
             format!(
 r#""use client";
@@ -22984,6 +23545,11 @@ export default function DynamicWorkspaceSubpage() {{
         let _ = std::fs::create_dir_all(&check_src);
         let _ = std::fs::write(check_src.join("page.tsx"), page_code);
     }
+
+    // 4a. Multi-tenant public storefront + `/api/tenants/[slug]` when enabled in manifest
+    crate::multi_tenant::ensure_multi_tenant_storefront_files(proj_dir, &meta.proj_name, meta.profile.is_dark);
+    // 4a2. Embedded Digital Twin floating drawer + env + root layout mount when enabled in manifest
+    crate::digital_twin::ensure_digital_twin_embed_files(proj_dir, &meta.proj_name);
 
     // 4b. Synthesize missing schema-driven `/api/<slug>/[id]/route.ts`, `/<slug>/[id]/edit/page.tsx`,
     // and `/<slug>/[id]/page.tsx` so Edit/Detail/Delete buttons work across every entity resource.
@@ -26824,10 +27390,19 @@ export async function POST(req: NextRequest) {
         let model_out = post_process_generated_file("src/shared/models/User.ts", model_in, &mm, true);
         assert!(!model_out.contains("export default User"), "Type-only default export must be stripped: {}", model_out);
 
-        // 4. P1-3: Rename duplicate destructured prop vs useState (TS2300)
+        // 4. P1-3: Rename duplicate destructured prop vs useState (TS2300) on components,
+        //    and strip custom App Router page props cleanly on `page.tsx` (preventing TS2344/TS2559).
         let dup_in = "\"use client\";\nimport { useState } from 'react';\nexport default function AdminDash({ products = [], orders = [] }: any) {\n  const [products, setProducts] = useState([]);\n  const [orders, setOrders] = useState([]);\n  return <div>{products.length + orders.length}</div>;\n}\n";
-        let dup_out = post_process_generated_file("src/app/admin-dashboard/page.tsx", dup_in, &mm, true);
+        let dup_out = post_process_generated_file("src/components/AdminDash.tsx", dup_in, &mm, true);
         assert!(dup_out.contains("products: _prop_products") && dup_out.contains("orders: _prop_orders"), "Duplicate prop must be aliased: {}", dup_out);
+        let page_dup_out = post_process_generated_file("src/app/admin-dashboard/page.tsx", dup_in, &mm, true);
+        assert!(
+            page_dup_out.contains("export default function AdminDash()")
+                && page_dup_out.contains("const _prop_products: any = []")
+                && page_dup_out.contains("const [products, setProducts]"),
+            "App Router page custom props must be stripped without colliding with useState: {}",
+            page_dup_out
+        );
 
         // 5. P1-4: Expo SecureStore alias on AsyncStorage + '@/components/ui' -> 'react-native'
         let expo_auth = "import * as SecureStore from '@react-native-async-storage/async-storage';\nasync function f(){ await SecureStore.setItemAsync('k','v'); await SecureStore.removeItemAsync('k'); }\n";
@@ -27311,6 +27886,186 @@ export function useUserAuth() {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_app_router_page_props_strips_custom_props_and_preserves_route_props() {
+        let account_code = r#"import React from 'react';
+interface AccountPageProps {
+  userRole?: string;
+}
+export default function AccountPage({ userRole }: AccountPageProps) {
+  return <div>{userRole}</div>;
+}
+"#;
+        let fixed = sanitize_app_router_page_props(account_code, "src/app/account/page.tsx");
+        assert!(
+            fixed.contains("export default function AccountPage()"),
+            "Custom props should be stripped from App Router page signature:\n{}",
+            fixed
+        );
+        assert!(
+            fixed.contains("const userRole: any = 'USER';"),
+            "Stripped prop binding should have safe local fallback:\n{}",
+            fixed
+        );
+
+        let dynamic_code = r#"export default function ProductPage({ params }: { params: { id: string } }) {
+  return <div>{params.id}</div>;
+}
+"#;
+        let kept = sanitize_app_router_page_props(dynamic_code, "src/app/products/[id]/page.tsx");
+        assert!(
+            kept.contains("ProductPage({ params }: { params: { id: string } })"),
+            "Standard Next.js App Router params prop must remain intact:\n{}",
+            kept
+        );
+    }
+
+    #[test]
+    fn resolve_industry_profile_uses_llm_domain_key_for_about_and_service_pages() {
+        let dir = std::env::temp_dir().join(format!("axiom_san_dom_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".axiom")).unwrap();
+        std::fs::write(
+            dir.join(".axiom/generation_state.json"),
+            serde_json::json!({
+                "name": "StayPulse Hospitality OS",
+                "projectDescription": "Multi-property hotel operations featuring live occupancy telemetry",
+                "projectType": "nextjs"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".axiom/service_intent.json"),
+            serde_json::json!({
+                "includePricing": true,
+                "includeBlog": false,
+                "domainKey": "ecommerce",
+                "domainRationale": "Hospitality operations",
+                "decidedBy": "qwen2.5-coder:7b"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let meta = detect_project_meta_and_profile(&dir);
+        assert_eq!(meta.profile.archetype_tag, "Commerce & Hospitality Operations");
+        let about = build_about_page_tsx(&meta);
+        assert!(about.contains("Commerce &amp; Hospitality Operations") || about.contains("Commerce & Hospitality Operations"));
+        assert!(!about.contains("Industrial & Telemetry Command"), "Should NOT misclassify hospitality as IoT:\n{}", about);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dashboard_subpage_mounts_matching_component_or_wires_live_api() {
+        let dir = std::env::temp_dir().join(format!("axiom_san_sub_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/renderer/components")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/api/calibration-alerts")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/dashboard")).unwrap();
+        std::fs::create_dir_all(dir.join("src/components")).unwrap();
+
+        std::fs::write(
+            dir.join("src/renderer/components/TelemetryMonitor.tsx"),
+            "\"use client\";\nexport default function TelemetryMonitor() { return <div />; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/api/calibration-alerts/route.ts"),
+            "export async function GET() { return Response.json([]); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/components/Navbar.tsx"),
+            "<nav><Link href=\"/dashboard/sensors\">Sensors</Link><Link href=\"/dashboard/calibration\">Calibration</Link></nav>",
+        )
+        .unwrap();
+
+        let meta = detect_project_meta_and_profile(&dir);
+        ensure_complete_service_pages_and_shell(&dir, &meta);
+
+        let sensors_page = std::fs::read_to_string(dir.join("src/app/dashboard/sensors/page.tsx")).unwrap();
+        assert!(
+            sensors_page.contains("import TelemetryMonitor from '@/renderer/components/TelemetryMonitor'")
+                && sensors_page.contains("<TelemetryMonitor"),
+            "Subpage should mount matching TelemetryMonitor component:\n{}",
+            sensors_page
+        );
+
+        let cal_page = std::fs::read_to_string(dir.join("src/app/dashboard/calibration/page.tsx")).unwrap();
+        assert!(
+            cal_page.contains("fetch('/api/calibration-alerts')") && !cal_page.contains("Save Configuration"),
+            "Subpage with backing API route should wire live data fetch instead of generic config form:\n{}",
+            cal_page
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitizer_fixes_ssr_localstorage_undeclared_listener_date_crash_and_role_import() {
+        let broken = r#""use client";
+import React, { useState, useEffect } from 'react';
+import type { TelemetryReading, Role } from '@/types';
+
+export default function DashboardPage() {
+  const [activeRole, setActiveRole] = useState<Role>(localStorage.getItem('axiom_active_role_cryolab') as Role || Role.ADMIN);
+  useEffect(() => {
+    window.addEventListener('message', (event) => {
+      if (event.data === 'axiom-role-change') setActiveRole(Role.USER);
+    });
+    return () => {
+      window.removeEventListener('message', handleRoleChangeEvent);
+    };
+  }, []);
+  const order = { dueDate: '2026-12-15T00:00:00Z' };
+  return <div>{order.dueDate.toDateString()} {activeRole}</div>;
+}
+"#;
+        let mm = serde_json::json!({ "framework": "nextjs" });
+        let fixed = post_process_generated_file("src/app/dashboard/page.tsx", broken, &mm, true);
+        assert!(
+            fixed.contains("typeof window !== 'undefined'"),
+            "localStorage in useState must be SSR-guarded:\n{}",
+            fixed
+        );
+        assert!(
+            fixed.contains("const handleRoleChangeEvent = (event: any) =>"),
+            "Undeclared cleanup listener should hoist inline listener:\n{}",
+            fixed
+        );
+        assert!(
+            fixed.contains("new Date(order.dueDate).toDateString()"),
+            "Date method on object field should be guarded with new Date(...):\n{}",
+            fixed
+        );
+        assert!(
+            fixed.contains("import { TelemetryReading, Role } from '@/types'"),
+            "Runtime Role usage must promote import type to value import:\n{}",
+            fixed
+        );
+    }
+
+    #[test]
+    fn sanitizer_guards_empty_array_landing_overwrite() {
+        let landing = r#""use client";
+import axios from 'axios';
+export default function Home() {
+  const load = () => axios.get('/api/workflowSteps').then(response => {
+    if (Array.isArray(response.data)) {
+      console.log(response.data);
+    }
+  });
+  return <main onClick={load} />;
+}
+"#;
+        let fixed = sanitize_empty_array_landing_overwrite(landing, "src/app/page.tsx");
+        assert!(
+            fixed.contains("if (Array.isArray(response.data) && response.data.length > 0)"),
+            "Landing page should not wipe defaults on empty []:\n{}",
+            fixed
+        );
     }
 }
 

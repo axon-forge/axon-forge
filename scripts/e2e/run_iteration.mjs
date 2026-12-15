@@ -2,6 +2,7 @@ import { spawn, execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import net from 'net';
+import http from 'http';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -603,17 +604,49 @@ async function main() {
 
   await waitWhilePaused('pre-generation');
 
-  // 2. Run headless e2e_runner pointing at local Mock Manifest Server
-  const runnerExe = path.join(REPO_ROOT, 'src-tauri', 'target', 'debug', process.platform === 'win32' ? 'e2e_runner.exe' : 'e2e_runner');
-  updateState({ phase: 'generate-files', status: 'generating', progress: 2, message: `Generisanje projekta '${projectName}'...` }, `🚀 Pokrenut e2e_runner za ${projectId}`);
+  // 2. Ensure a manifest server is reachable; spin up an inline ephemeral server if monitor-server is not running
+  let manifestHost = `http://127.0.0.1:${MONITOR_PORT}`;
+  let inlineManifestServer = null;
+  try {
+    const probe = await fetch(`${manifestHost}/api/axiom/manifest/${encodeURIComponent(cfg.manifest)}`, {
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!probe.ok) throw new Error(`HTTP ${probe.status}`);
+  } catch {
+    inlineManifestServer = http.createServer((req, res) => {
+      const urlPath = (req.url || '').split('?')[0];
+      const match = urlPath.match(/^\/api\/axiom\/manifest\/([^/]+)$/);
+      if (match) {
+        const reqId = decodeURIComponent(match[1]);
+        const targetPath = path.join(MANIFESTS_DIR, `${reqId}.json`);
+        if (fs.existsSync(targetPath)) {
+          const data = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: true, data }));
+          return;
+        }
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: 'Manifest not found' }));
+    });
+    await new Promise((resolve) => inlineManifestServer.listen(0, '127.0.0.1', resolve));
+    const addr = inlineManifestServer.address();
+    manifestHost = `http://127.0.0.1:${addr.port}`;
+  }
 
-  const exitCode = await new Promise((resolve) => {
+  // 3. Run headless e2e_runner pointing at manifestHost
+  const runnerExe = path.join(REPO_ROOT, 'src-tauri', 'target', 'debug', process.platform === 'win32' ? 'e2e_runner.exe' : 'e2e_runner');
+  updateState({ phase: 'generate-files', status: 'generating', progress: 2, message: `Generisanje projekta '${projectName}'...` }, `🚀 Pokrenut e2e_runner za ${projectId} (manifest host: ${manifestHost})`);
+
+  let exitCode = 1;
+  try {
+  exitCode = await new Promise((resolve) => {
     const child = spawn(
       runnerExe,
       [
         '--manifest-id', cfg.manifest,
         '--project-id', projectId,
-        '--host', `http://127.0.0.1:${MONITOR_PORT}`,
+        '--host', manifestHost,
         '--model', cfg.model,
       ],
       {
@@ -704,6 +737,11 @@ async function main() {
 
     child.on('close', (code) => finish(code ?? 1));
   });
+  } finally {
+    if (inlineManifestServer) {
+      try { inlineManifestServer.close(); } catch {}
+    }
+  }
 
   await waitWhilePaused('pre-verify');
   const projDir = path.join(PROJECTS_ROOT, projectId);

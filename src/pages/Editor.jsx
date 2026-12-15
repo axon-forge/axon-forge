@@ -1987,6 +1987,43 @@ export default function EditorPage() {
     };
   }, [openFile, files, projectId, currentPreviewRoute, extractErrorSourceCandidate, resolveLocalFileBySuffixOrBasename, resolveRouteToFile]);
 
+  // Publish deep Editor context for the app-wide Axon Companion + handle 1-click Companion actions
+  useEffect(() => {
+    const errors = [];
+    if (previewRuntimeError?.message || previewRuntimeError?.details) {
+      errors.push(previewRuntimeError.details || previewRuntimeError.message);
+    }
+    if (compileError?.errorMessage) {
+      errors.push(compileError.errorMessage);
+    }
+    window.__AXON_WORKSPACE_CTX__ = {
+      route: `/projects/${projectId}/editor`,
+      projectId,
+      projectName: project?.name || '',
+      activeFilePath: activeTabPath || activePreviewFile?.path || '',
+      recentErrors: errors.slice(0, 4),
+    };
+    window.dispatchEvent(new CustomEvent('axon:workspace-context'));
+    return () => {
+      if (window.__AXON_WORKSPACE_CTX__?.projectId === projectId) {
+        delete window.__AXON_WORKSPACE_CTX__;
+      }
+    };
+  }, [projectId, project?.name, activeTabPath, activePreviewFile?.path, previewRuntimeError, compileError]);
+
+  useEffect(() => {
+    const onCompanionAction = (ev) => {
+      const { kind, payload } = ev.detail || {};
+      if (kind === 'open_variant_studio') {
+        setShowVariantStudio(true);
+      } else if (kind === 'run_autofix') {
+        handleAIFixCurrentPage();
+      }
+    };
+    window.addEventListener('axon:companion-action', onCompanionAction);
+    return () => window.removeEventListener('axon:companion-action', onCompanionAction);
+  }, [handleAIFixCurrentPage]);
+
   // Lightweight Agent Bridge: sync live Editor & Preview state (<20KB JSON, throttle-safe)
   const liveStateRef = useRef(null);
   const lastLiveStateSigRef = useRef('');

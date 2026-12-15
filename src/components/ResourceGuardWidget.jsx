@@ -199,9 +199,25 @@ export default function ResourceGuardWidget() {
           {snap.vramTotalMb && (
             <div className="mt-2 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between text-[11px]">
               <span className="text-slate-400">GPU VRAM</span>
-              <span className="font-mono text-slate-200 font-semibold">
-                {snap.vramUsedMb} / {snap.vramTotalMb} MB ({snap.vramPct?.toFixed(0)}%)
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-slate-200 font-semibold">
+                  {snap.vramUsedMb} / {snap.vramTotalMb} MB ({snap.vramPct?.toFixed(0)}%)
+                </span>
+                {typeof snap.gpuTempC === 'number' && (
+                  <span
+                    className={`font-mono px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                      snap.gpuTempC >= 82
+                        ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                        : snap.gpuTempC >= 78
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                    title={t('resourceGuard.gpuTempTooltip')}
+                  >
+                    {snap.gpuTempC}°C
+                  </span>
+                )}
+              </div>
             </div>
           )}
 

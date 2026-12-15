@@ -116,6 +116,38 @@ pub struct CustomCopyQaReply {
     pub model_used: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypographyPreset {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub font_heading: String,
+    pub font_body: String,
+    pub font_mono: String,
+    pub heading_tracking: String,
+    pub recommended: bool,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DensityPreset {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub density_scale: String,
+    pub card_padding: String,
+    pub section_gap: String,
+    pub radius_base: String,
+    pub recommended: bool,
+    pub is_active: bool,
+}
+
+fn default_original_variant() -> String {
+    "original".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectVariantArchive {
@@ -123,6 +155,10 @@ pub struct ProjectVariantArchive {
     pub project_id: String,
     pub storage_mode: String, // "copy_json" | "jsx_slots"
     pub active_palette_id: String,
+    #[serde(default = "default_original_variant")]
+    pub active_typography_id: String,
+    #[serde(default = "default_original_variant")]
+    pub active_density_id: String,
     pub original_css: Option<String>,
     pub original_css_path: Option<String>,
     pub active_copy_tone: String,
@@ -139,12 +175,18 @@ pub struct ProjectVariantState {
     pub storage_mode: String,
     pub recommended_tone_id: String,
     pub recommended_palette_id: String,
+    pub recommended_typography_id: String,
+    pub recommended_density_id: String,
     pub active_copy_tone: String,
     pub active_palette_id: String,
+    pub active_typography_id: String,
+    pub active_density_id: String,
     pub cache_size_bytes: u64,
     pub cached_tones_count: usize,
     pub copy_tones: Vec<CopyToneProfile>,
     pub color_palettes: Vec<ColorPaletteChord>,
+    pub typography_presets: Vec<TypographyPreset>,
+    pub density_presets: Vec<DensityPreset>,
     pub can_apply_palette: bool,
     pub custom_qa_eligible: bool,
     pub custom_qa_hint: String,
@@ -404,92 +446,71 @@ pub fn built_in_tones() -> Vec<ToneDefinition> {
     ]
 }
 
-pub fn detect_domain_key(project_name: &str, project_description: &str, category: &str) -> &'static str {
-    let combined = format!("{} {} {}", project_name, project_description, category).to_lowercase();
-    if combined.contains("tunnel")
-        || combined.contains("bore")
-        || combined.contains("sensor")
-        || combined.contains("iot")
-        || combined.contains("robot")
-        || combined.contains("telemetry")
-        || combined.contains("hardware")
-        || combined.contains("fleet")
-        || combined.contains("manufacturing")
-    {
-        "iot"
-    } else if combined.contains("fintech")
-        || combined.contains("finance")
-        || combined.contains("ledger")
-        || combined.contains("invoice")
-        || combined.contains("payment")
-        || combined.contains("crypto")
-        || combined.contains("trading")
-        || combined.contains("bank")
-        || combined.contains("billing")
-    {
-        "fintech"
-    } else if combined.contains("interop")
-        || combined.contains("protocol")
-        || combined.contains("sdk")
-        || combined.contains("devops")
-        || combined.contains("security")
-        || combined.contains("cyber")
-        || combined.contains("compiler")
-        || combined.contains("api")
-        || combined.contains("cloud")
-        || combined.contains("axon-onto")
-        || combined.contains("neuro-symbolic")
-    {
-        "devtools"
-    } else if combined.contains("ecommerce")
-        || combined.contains("e-commerce")
-        || combined.contains("marketplace")
-        || combined.contains("shop")
-        || combined.contains("store")
-        || combined.contains("booking")
-        || combined.contains("hotel")
-        || combined.contains("camp")
-        || combined.contains("rental")
-        || combined.contains("travel")
-        || combined.contains("restaurant")
-        || combined.contains("retail")
-    {
-        "ecommerce"
-    } else if combined.contains("health")
-        || combined.contains("medical")
-        || combined.contains("clinic")
-        || combined.contains("patient")
-        || combined.contains("care")
-        || combined.contains("wellness")
-        || combined.contains("edtech")
-        || combined.contains("education")
-        || combined.contains("learning")
-        || combined.contains("school")
-        || combined.contains("legal")
-        || combined.contains("compliance")
-    {
-        "health"
-    } else if combined.contains("internal")
-        || combined.contains("backoffice")
-        || combined.contains("back-office")
-        || combined.contains("admin panel")
-        || combined.contains("crud")
-        || combined.contains("inventory")
-        || combined.contains("white-label")
-        || combined.contains("boilerplate")
-        || combined.contains("utility")
-        || combined.contains("starter template")
-    {
-        "utility"
-    } else if combined.contains("media") || combined.contains("blog") || combined.contains("news") || combined.contains("magazine") {
-        "editorial"
-    } else {
-        "saas"
+pub fn normalize_domain_key(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ecommerce" | "commerce" | "hospitality" | "marketplace" | "booking" => Some("ecommerce"),
+        "fintech" | "finance" | "billing" => Some("fintech"),
+        "health" | "healthcare" | "medical" | "clinical" | "edtech" => Some("health"),
+        "iot" | "hardware" | "industrial" | "telemetry" | "manufacturing" => Some("iot"),
+        "devtools" | "developer" | "security" | "infrastructure" | "ai" => Some("devtools"),
+        "editorial" | "media" | "publishing" | "blog" => Some("editorial"),
+        "utility" | "internal" | "admin" => Some("utility"),
+        "saas" | "b2b" | "workspace" => Some("saas"),
+        _ => None,
     }
 }
 
-pub fn recommend_copy_tone_for_project(project_name: &str, project_description: &str, category: &str) -> &'static str {
-    match detect_domain_key(project_name, project_description, category) {
+pub fn resolve_project_domain_key(
+    proj_dir: Option<&Path>,
+    project_name: &str,
+    project_description: &str,
+    category: &str,
+) -> &'static str {
+    if let Some(dir) = proj_dir {
+        if let Some(intent) = crate::sanitizer::read_service_page_intent(dir) {
+            if let Some(norm) = normalize_domain_key(&intent.domain_key) {
+                return norm;
+            }
+        }
+    }
+    detect_domain_key(project_name, project_description, category)
+}
+
+pub fn detect_domain_key(project_name: &str, project_description: &str, category: &str) -> &'static str {
+    let title_low = format!("{} {}", project_name, category).to_lowercase();
+    let desc_low = project_description.to_lowercase();
+
+    let count_hits = |text: &str, kws: &[&str]| -> usize {
+        kws.iter().filter(|kw| text.contains(**kw)).count()
+    };
+
+    let buckets: [(&str, &[&str]); 7] = [
+        ("ecommerce", &["hospitality", "hotel", "resort", "vacation rental", "reservation", "guest", "housekeeping", "room", "booking", "ecommerce", "e-commerce", "marketplace", "shop", "store", "rental", "travel", "restaurant", "retail", "ota channel"]),
+        ("fintech", &["fintech", "finance", "ledger", "invoice", "payment", "crypto", "trading", "bank", "billing", "treasury", "reconciliation"]),
+        ("health", &["health", "medical", "clinic", "patient", "patient care", "biotech", "wellness", "edtech", "education", "learning", "course", "school", "iso-13485"]),
+        ("iot", &["cryogenic", "cryolab", "substation", "scada", "tunnel", "bore", "sensor", "iot", "robot", "hardware", "telemetry", "fleet", "manufacturing", "oscilloscope"]),
+        ("devtools", &["interop", "protocol", "sdk", "devops", "security", "cyber", "compiler", "cloud", "axon-onto", "neuro-symbolic", "observability", "incident"]),
+        ("utility", &["internal tool", "backoffice", "back-office", "admin panel", "crud", "inventory", "white-label", "boilerplate", "starter template"]),
+        ("editorial", &["magazine", "newsroom", "editorial", "publication", "media hub", "storytelling"]),
+    ];
+
+    let mut best_domain: &'static str = "saas";
+    let mut best_score: usize = 0;
+
+    for (dom, kws) in buckets {
+        // Title + explicit category carry 3x semantic weight over incidental description buzzwords
+        let score = count_hits(&title_low, kws) * 3 + count_hits(&desc_low, kws);
+        if score > best_score {
+            best_score = score;
+            best_domain = dom;
+        }
+    }
+
+    best_domain
+}
+
+pub fn copy_tone_for_domain(dom: &str) -> &'static str {
+    match dom {
         "iot" | "devtools" => "technical_precision",
         "fintech" | "health" => "trust_clarity",
         "ecommerce" | "editorial" => "warm_editorial",
@@ -498,8 +519,12 @@ pub fn recommend_copy_tone_for_project(project_name: &str, project_description: 
     }
 }
 
-pub fn recommend_palette_for_project(project_name: &str, project_description: &str, category: &str) -> &'static str {
-    match detect_domain_key(project_name, project_description, category) {
+pub fn recommend_copy_tone_for_project(project_name: &str, project_description: &str, category: &str) -> &'static str {
+    copy_tone_for_domain(detect_domain_key(project_name, project_description, category))
+}
+
+pub fn palette_for_domain(dom: &str) -> &'static str {
+    match dom {
         "iot" => "obsidian_amber",
         "fintech" => "midnight_fintech",
         "devtools" => "violet_devtools",
@@ -510,8 +535,135 @@ pub fn recommend_palette_for_project(project_name: &str, project_description: &s
     }
 }
 
-pub fn format_copywriting_tone_prompt(project_name: &str, project_description: &str, category: &str) -> String {
-    let tone_id = recommend_copy_tone_for_project(project_name, project_description, category);
+pub fn recommend_palette_for_project(project_name: &str, project_description: &str, category: &str) -> &'static str {
+    palette_for_domain(detect_domain_key(project_name, project_description, category))
+}
+
+pub fn built_in_typography_presets() -> Vec<TypographyPreset> {
+    vec![
+        TypographyPreset {
+            id: "modern_geometric".to_string(),
+            name: "Modern Geometric".to_string(),
+            tagline: "Tight SaaS sans headings with legible UI body (Inter / Plus Jakarta Sans stack)".to_string(),
+            font_heading: "'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif".to_string(),
+            font_body: "'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif".to_string(),
+            font_mono: "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace".to_string(),
+            heading_tracking: "-0.025em".to_string(),
+            recommended: false,
+            is_active: false,
+        },
+        TypographyPreset {
+            id: "editorial_serif".to_string(),
+            name: "Editorial Serif".to_string(),
+            tagline: "Warm magazine headings paired with clean human-readable body text".to_string(),
+            font_heading: "'Fraunces', 'Georgia', 'Times New Roman', serif".to_string(),
+            font_body: "'Inter', system-ui, -apple-system, sans-serif".to_string(),
+            font_mono: "'JetBrains Mono', ui-monospace, monospace".to_string(),
+            heading_tracking: "-0.02em".to_string(),
+            recommended: false,
+            is_active: false,
+        },
+        TypographyPreset {
+            id: "technical_mono".to_string(),
+            name: "Technical Mono".to_string(),
+            tagline: "Engineering console precision with tabular monospace metrics".to_string(),
+            font_heading: "'Space Grotesk', 'Inter', system-ui, sans-serif".to_string(),
+            font_body: "'Inter', system-ui, sans-serif".to_string(),
+            font_mono: "'JetBrains Mono', 'Fira Code', ui-monospace, monospace".to_string(),
+            heading_tracking: "-0.03em".to_string(),
+            recommended: false,
+            is_active: false,
+        },
+        TypographyPreset {
+            id: "clean_clinical".to_string(),
+            name: "Clean Clinical".to_string(),
+            tagline: "Open, relaxed character spacing optimized for forms, clinics & compliance".to_string(),
+            font_heading: "'DM Sans', 'Inter', system-ui, sans-serif".to_string(),
+            font_body: "'Inter', 'Segoe UI', system-ui, sans-serif".to_string(),
+            font_mono: "'IBM Plex Mono', ui-monospace, monospace".to_string(),
+            heading_tracking: "-0.01em".to_string(),
+            recommended: false,
+            is_active: false,
+        },
+        TypographyPreset {
+            id: "luxury_display".to_string(),
+            name: "Luxury Display".to_string(),
+            tagline: "High-contrast serif titles with airy upscale hierarchy".to_string(),
+            font_heading: "'Playfair Display', 'Georgia', serif".to_string(),
+            font_body: "'Plus Jakarta Sans', 'Inter', system-ui, sans-serif".to_string(),
+            font_mono: "'JetBrains Mono', ui-monospace, monospace".to_string(),
+            heading_tracking: "-0.015em".to_string(),
+            recommended: false,
+            is_active: false,
+        },
+    ]
+}
+
+pub fn typography_for_domain(dom: &str) -> &'static str {
+    match dom {
+        "iot" | "devtools" => "technical_mono",
+        "health" | "fintech" => "clean_clinical",
+        "ecommerce" | "editorial" => "editorial_serif",
+        _ => "modern_geometric",
+    }
+}
+
+pub fn recommend_typography_for_project(project_name: &str, project_description: &str, category: &str) -> &'static str {
+    typography_for_domain(detect_domain_key(project_name, project_description, category))
+}
+
+pub fn built_in_density_presets() -> Vec<DensityPreset> {
+    vec![
+        DensityPreset {
+            id: "compact".to_string(),
+            name: "Compact Console".to_string(),
+            tagline: "High information density for data tables, telemetry & power users".to_string(),
+            density_scale: "0.88".to_string(),
+            card_padding: "1rem".to_string(),
+            section_gap: "1rem".to_string(),
+            radius_base: "0.5rem".to_string(),
+            recommended: false,
+            is_active: false,
+        },
+        DensityPreset {
+            id: "balanced".to_string(),
+            name: "Balanced Standard".to_string(),
+            tagline: "Clean everyday rhythm across dashboards, modals & landing sections".to_string(),
+            density_scale: "1.0".to_string(),
+            card_padding: "1.5rem".to_string(),
+            section_gap: "1.75rem".to_string(),
+            radius_base: "0.75rem".to_string(),
+            recommended: false,
+            is_active: false,
+        },
+        DensityPreset {
+            id: "spacious".to_string(),
+            name: "Spacious Editorial".to_string(),
+            tagline: "Generous whitespace & soft corners for commerce, booking & showcase pages".to_string(),
+            density_scale: "1.14".to_string(),
+            card_padding: "2rem".to_string(),
+            section_gap: "2.5rem".to_string(),
+            radius_base: "1.125rem".to_string(),
+            recommended: false,
+            is_active: false,
+        },
+    ]
+}
+
+pub fn density_for_domain(dom: &str) -> &'static str {
+    match dom {
+        "iot" | "devtools" | "utility" => "compact",
+        "ecommerce" | "editorial" => "spacious",
+        _ => "balanced",
+    }
+}
+
+pub fn recommend_density_for_project(project_name: &str, project_description: &str, category: &str) -> &'static str {
+    density_for_domain(detect_domain_key(project_name, project_description, category))
+}
+
+pub fn format_copywriting_tone_prompt_for_domain(dom: &str) -> String {
+    let tone_id = copy_tone_for_domain(dom);
     let tone = built_in_tones()
         .into_iter()
         .find(|t| t.id == tone_id)
@@ -529,6 +681,10 @@ pub fn format_copywriting_tone_prompt(project_name: &str, project_description: &
          - {}\n\n",
         tone.name, tone.tagline, tone.directive, extra_rule
     )
+}
+
+pub fn format_copywriting_tone_prompt(project_name: &str, project_description: &str, category: &str) -> String {
+    format_copywriting_tone_prompt_for_domain(detect_domain_key(project_name, project_description, category))
 }
 
 // ==================== STORAGE PATHS & GZIP ARCHIVE I/O ====================
@@ -805,6 +961,111 @@ fn rewrite_expo_theme_colors(theme_src: &str, p: &PaletteSpec) -> String {
             }
         }
     }
+    out
+}
+
+fn upsert_css_root_vars(css_src: &str, vars: &[(&str, String)]) -> String {
+    if let Ok(root_re) = regex::Regex::new(r"(?s)(:root\s*\{)(.*?)(\})") {
+        if let Some(caps) = root_re.captures(css_src) {
+            let mut body = caps.get(2).map(|m| m.as_str().to_string()).unwrap_or_default();
+            for (var_name, val) in vars {
+                let pat = format!(r"(?m)^(\s*{}\s*:\s*)([^;\r\n]+)(;)", regex::escape(var_name));
+                if let Ok(line_re) = regex::Regex::new(&pat) {
+                    if line_re.is_match(&body) {
+                        body = line_re
+                            .replace_all(&body, |c: &regex::Captures| format!("{}{}{}", &c[1], val, &c[3]))
+                            .to_string();
+                    } else {
+                        if !body.ends_with('\n') {
+                            body.push('\n');
+                        }
+                        body.push_str(&format!("  {}: {};\n", var_name, val));
+                    }
+                }
+            }
+            let full_match = caps.get(0).unwrap();
+            let mut out = String::with_capacity(css_src.len() + 128);
+            out.push_str(&css_src[..full_match.start()]);
+            out.push_str(":root {");
+            out.push_str(&body);
+            out.push('}');
+            out.push_str(&css_src[full_match.end()..]);
+            return out;
+        }
+    }
+
+    let mut block = String::from(":root {\n");
+    for (var_name, val) in vars {
+        block.push_str(&format!("  {}: {};\n", var_name, val));
+    }
+    block.push_str("}\n");
+    if let Some(last_tw) = css_src.rmatch_indices("@tailwind ").next().map(|(i, _)| {
+        css_src[i..]
+            .find('\n')
+            .map(|nl| i + nl + 1)
+            .unwrap_or(css_src.len())
+    }) {
+        format!("{}\n{}{}", &css_src[..last_tw], block, &css_src[last_tw..])
+    } else {
+        format!("{}\n{}", block, css_src)
+    }
+}
+
+pub fn compose_variant_css_from_original(
+    orig_css: &str,
+    palette_id: &str,
+    typography_id: &str,
+    density_id: &str,
+) -> String {
+    let pal_id = if palette_id.is_empty() { "original" } else { palette_id };
+    let typo_id = if typography_id.is_empty() { "original" } else { typography_id };
+    let dens_id = if density_id.is_empty() { "original" } else { density_id };
+
+    if pal_id == "original" && typo_id == "original" && dens_id == "original" {
+        return orig_css.to_string();
+    }
+
+    let mut out = orig_css.to_string();
+    if pal_id != "original" {
+        if let Some(pal) = built_in_palettes().into_iter().find(|p| p.id == pal_id) {
+            out = rewrite_css_root_tokens(&out, &pal);
+        }
+    }
+
+    if typo_id != "original" {
+        if let Some(tp) = built_in_typography_presets().into_iter().find(|t| t.id == typo_id) {
+            out = upsert_css_root_vars(
+                &out,
+                &[
+                    ("--font-heading", tp.font_heading.clone()),
+                    ("--font-body", tp.font_body.clone()),
+                    ("--font-mono", tp.font_mono.clone()),
+                    ("--heading-tracking", tp.heading_tracking.clone()),
+                ],
+            );
+            out.push_str(&format!(
+                "\n/* AXON_VARIANT_TYPOGRAPHY_START */\nbody {{ font-family: var(--font-body); }}\nh1, h2, h3, h4 {{ font-family: var(--font-heading); letter-spacing: var(--heading-tracking); }}\ncode, pre, kbd, samp {{ font-family: var(--font-mono); }}\n/* AXON_VARIANT_TYPOGRAPHY_END */\n"
+            ));
+        }
+    }
+
+    if dens_id != "original" {
+        if let Some(dp) = built_in_density_presets().into_iter().find(|d| d.id == dens_id) {
+            out = upsert_css_root_vars(
+                &out,
+                &[
+                    ("--density-scale", dp.density_scale.clone()),
+                    ("--card-padding", dp.card_padding.clone()),
+                    ("--section-gap", dp.section_gap.clone()),
+                    ("--radius-base", dp.radius_base.clone()),
+                ],
+            );
+            out.push_str(&format!(
+                "\n/* AXON_VARIANT_DENSITY_START */\n.card, [class*='rounded-2xl'], [class*='rounded-xl'] {{ border-radius: var(--radius-base); }}\nmain > section + section {{ margin-top: var(--section-gap); }}\n/* AXON_VARIANT_DENSITY_END */\n"
+            ));
+        }
+    }
+
     out
 }
 
@@ -1316,6 +1577,8 @@ fn ensure_project_archive(project_id: &str) -> (PathBuf, String, String, String,
         project_id: project_id.to_string(),
         storage_mode: "jsx_slots".to_string(),
         active_palette_id: "original".to_string(),
+        active_typography_id: "original".to_string(),
+        active_density_id: "original".to_string(),
         original_css: None,
         original_css_path: None,
         active_copy_tone: "original".to_string(),
@@ -1323,6 +1586,12 @@ fn ensure_project_archive(project_id: &str) -> (PathBuf, String, String, String,
         custom_tones: BTreeMap::new(),
         copy_variants: BTreeMap::new(),
     });
+    if archive.active_typography_id.is_empty() {
+        archive.active_typography_id = "original".to_string();
+    }
+    if archive.active_density_id.is_empty() {
+        archive.active_density_id = "original".to_string();
+    }
 
     if !archive.copy_variants.contains_key("original") && proj_dir.is_dir() {
         let (mode, slots) = extract_project_copy_slots(&proj_dir);
@@ -1408,8 +1677,9 @@ pub fn is_custom_qa_hardware_eligible() -> (bool, String) {
 #[tauri::command]
 pub fn variant_get_project_state(project_id: String) -> Result<ProjectVariantState, String> {
     let (proj_dir, name, desc, category, archive) = ensure_project_archive(&project_id);
-    let rec_tone = recommend_copy_tone_for_project(&name, &desc, &category).to_string();
-    let rec_palette = recommend_palette_for_project(&name, &desc, &category).to_string();
+    let dom = resolve_project_domain_key(Some(&proj_dir), &name, &desc, &category);
+    let rec_tone = copy_tone_for_domain(dom).to_string();
+    let rec_palette = palette_for_domain(dom).to_string();
     let (custom_qa_eligible, custom_qa_hint) = is_custom_qa_hardware_eligible();
 
     let original_slot_count = archive
@@ -1477,11 +1747,44 @@ pub fn variant_get_project_state(project_id: String) -> Result<ProjectVariantSta
     let color_palettes = build_color_palettes_for_project(&name, &desc, &category);
     let can_apply_palette = find_project_style_file(&proj_dir).is_some();
 
+    let rec_typo = typography_for_domain(dom).to_string();
+    let rec_density = density_for_domain(dom).to_string();
+    let active_typo = if archive.active_typography_id.is_empty() {
+        "original".to_string()
+    } else {
+        archive.active_typography_id.clone()
+    };
+    let active_dens = if archive.active_density_id.is_empty() {
+        "original".to_string()
+    } else {
+        archive.active_density_id.clone()
+    };
+
+    let typography_presets = built_in_typography_presets()
+        .into_iter()
+        .map(|mut t| {
+            t.recommended = t.id == rec_typo;
+            t.is_active = t.id == active_typo;
+            t
+        })
+        .collect();
+
+    let density_presets = built_in_density_presets()
+        .into_iter()
+        .map(|mut d| {
+            d.recommended = d.id == rec_density;
+            d.is_active = d.id == active_dens;
+            d
+        })
+        .collect();
+
     Ok(ProjectVariantState {
         project_id,
         storage_mode: archive.storage_mode,
         recommended_tone_id: rec_tone,
         recommended_palette_id: rec_palette,
+        recommended_typography_id: rec_typo,
+        recommended_density_id: rec_density,
         active_copy_tone: if archive.active_copy_tone.is_empty() {
             "original".to_string()
         } else {
@@ -1492,14 +1795,55 @@ pub fn variant_get_project_state(project_id: String) -> Result<ProjectVariantSta
         } else {
             archive.active_palette_id
         },
+        active_typography_id: active_typo,
+        active_density_id: active_dens,
         cache_size_bytes,
         cached_tones_count: archive.copy_variants.len(),
         copy_tones: original_and_rest,
         color_palettes,
+        typography_presets,
+        density_presets,
         can_apply_palette,
         custom_qa_eligible,
         custom_qa_hint,
     })
+}
+
+fn apply_composed_style_to_project(
+    proj_dir: &Path,
+    archive: &mut ProjectVariantArchive,
+) -> Result<(String, usize), String> {
+    let (rel_path, cur_css) = find_project_style_file(proj_dir)
+        .ok_or_else(|| "No globals.css or theme.ts found in project.".to_string())?;
+
+    if archive.original_css.is_none() {
+        archive.original_css = Some(cur_css.clone());
+        archive.original_css_path = Some(rel_path.clone());
+    }
+    let orig_css = archive.original_css.as_deref().unwrap_or(&cur_css);
+
+    let next_css = if rel_path.ends_with(".ts") || rel_path.ends_with(".js") {
+        if archive.active_palette_id == "original" {
+            orig_css.to_string()
+        } else {
+            let pal = built_in_palettes()
+                .into_iter()
+                .find(|p| p.id == archive.active_palette_id)
+                .ok_or_else(|| format!("Unknown color palette '{}'", archive.active_palette_id))?;
+            rewrite_expo_theme_colors(orig_css, &pal)
+        }
+    } else {
+        compose_variant_css_from_original(
+            orig_css,
+            &archive.active_palette_id,
+            &archive.active_typography_id,
+            &archive.active_density_id,
+        )
+    };
+
+    fs::write(proj_dir.join(&rel_path), &next_css)
+        .map_err(|e| format!("Failed updating {}: {}", rel_path, e))?;
+    Ok((rel_path, 10))
 }
 
 #[tauri::command]
@@ -1510,65 +1854,156 @@ pub fn variant_apply_color_palette(project_id: String, palette_id: String) -> Re
         return Err("Project directory not found".to_string());
     }
 
-    if palette_id == "original" {
-        if let (Some(rel), Some(orig_css)) = (archive.original_css_path.clone(), archive.original_css.clone()) {
-            let full = proj_dir.join(&rel);
-            fs::write(&full, &orig_css).map_err(|e| format!("Failed restoring {}: {}", rel, e))?;
-            archive.active_palette_id = "original".to_string();
-            archive.updated_at = chrono::Utc::now().to_rfc3339();
-            let _ = save_project_archive(&archive);
-            return Ok(VariantApplyResult {
-                success: true,
-                kind: "palette".to_string(),
-                variant_id: "original".to_string(),
-                label: "Original Theme".to_string(),
-                from_cache: true,
-                latency_ms: t0.elapsed().as_millis() as u64,
-                updated_files: vec![rel],
-                slots_updated: 1,
-                message: "Restored original palette cleanly.".to_string(),
-            });
+    let label = if palette_id == "original" {
+        if archive.original_css.is_none() {
+            return Err("Original palette snapshot not stored yet.".to_string());
         }
-        return Err("Original palette snapshot not stored yet.".to_string());
-    }
-
-    let palette = built_in_palettes()
-        .into_iter()
-        .find(|p| p.id == palette_id)
-        .ok_or_else(|| format!("Unknown color palette '{}'", palette_id))?;
-
-    let (rel_path, cur_css) = find_project_style_file(&proj_dir)
-        .ok_or_else(|| "No globals.css or theme.ts found in project.".to_string())?;
-
-    if archive.original_css.is_none() {
-        archive.original_css = Some(cur_css.clone());
-        archive.original_css_path = Some(rel_path.clone());
-    }
-
-    let next_css = if rel_path.ends_with(".ts") || rel_path.ends_with(".js") {
-        rewrite_expo_theme_colors(&cur_css, &palette)
+        "Original Theme".to_string()
     } else {
-        rewrite_css_root_tokens(&cur_css, &palette)
+        let pal = built_in_palettes()
+            .into_iter()
+            .find(|p| p.id == palette_id)
+            .ok_or_else(|| format!("Unknown color palette '{}'", palette_id))?;
+        pal.name.to_string()
     };
 
-    fs::write(proj_dir.join(&rel_path), &next_css)
-        .map_err(|e| format!("Failed updating {}: {}", rel_path, e))?;
-
-    archive.active_palette_id = palette.id.to_string();
+    archive.active_palette_id = palette_id.clone();
+    let (rel_path, slots_updated) = apply_composed_style_to_project(&proj_dir, &mut archive)?;
     archive.updated_at = chrono::Utc::now().to_rfc3339();
     let _ = save_project_archive(&archive);
 
     Ok(VariantApplyResult {
         success: true,
         kind: "palette".to_string(),
-        variant_id: palette.id.to_string(),
-        label: palette.name.to_string(),
+        variant_id: palette_id,
+        label: label.clone(),
         from_cache: true,
         latency_ms: t0.elapsed().as_millis() as u64,
         updated_files: vec![rel_path],
-        slots_updated: 10,
-        message: format!("Applied '{}' palette instantaneously.", palette.name),
+        slots_updated,
+        message: format!("Applied '{}' palette instantaneously.", label),
     })
+}
+
+#[tauri::command]
+pub fn variant_apply_typography(project_id: String, preset_id: String) -> Result<VariantApplyResult, String> {
+    let t0 = std::time::Instant::now();
+    let (proj_dir, _name, _desc, _cat, mut archive) = ensure_project_archive(&project_id);
+    if !proj_dir.is_dir() {
+        return Err("Project directory not found".to_string());
+    }
+
+    let label = if preset_id == "original" {
+        "Original Typography".to_string()
+    } else {
+        built_in_typography_presets()
+            .into_iter()
+            .find(|t| t.id == preset_id)
+            .map(|t| t.name)
+            .ok_or_else(|| format!("Unknown typography preset '{}'", preset_id))?
+    };
+
+    archive.active_typography_id = preset_id.clone();
+    let (rel_path, _) = apply_composed_style_to_project(&proj_dir, &mut archive)?;
+    archive.updated_at = chrono::Utc::now().to_rfc3339();
+    let _ = save_project_archive(&archive);
+
+    Ok(VariantApplyResult {
+        success: true,
+        kind: "typography".to_string(),
+        variant_id: preset_id,
+        label: label.clone(),
+        from_cache: true,
+        latency_ms: t0.elapsed().as_millis() as u64,
+        updated_files: vec![rel_path],
+        slots_updated: 4,
+        message: format!("Applied '{}' typography preset instantaneously.", label),
+    })
+}
+
+#[tauri::command]
+pub fn variant_apply_density(project_id: String, preset_id: String) -> Result<VariantApplyResult, String> {
+    let t0 = std::time::Instant::now();
+    let (proj_dir, _name, _desc, _cat, mut archive) = ensure_project_archive(&project_id);
+    if !proj_dir.is_dir() {
+        return Err("Project directory not found".to_string());
+    }
+
+    let label = if preset_id == "original" {
+        "Original Density".to_string()
+    } else {
+        built_in_density_presets()
+            .into_iter()
+            .find(|d| d.id == preset_id)
+            .map(|d| d.name)
+            .ok_or_else(|| format!("Unknown density preset '{}'", preset_id))?
+    };
+
+    archive.active_density_id = preset_id.clone();
+    let (rel_path, _) = apply_composed_style_to_project(&proj_dir, &mut archive)?;
+    archive.updated_at = chrono::Utc::now().to_rfc3339();
+    let _ = save_project_archive(&archive);
+
+    Ok(VariantApplyResult {
+        success: true,
+        kind: "density".to_string(),
+        variant_id: preset_id,
+        label: label.clone(),
+        from_cache: true,
+        latency_ms: t0.elapsed().as_millis() as u64,
+        updated_files: vec![rel_path],
+        slots_updated: 4,
+        message: format!("Applied '{}' layout density instantaneously.", label),
+    })
+}
+
+pub fn collect_variant_telemetry_distributions() -> (
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+    bool,
+) {
+    let mut palettes: BTreeMap<String, usize> = BTreeMap::new();
+    let mut tones: BTreeMap<String, usize> = BTreeMap::new();
+    let mut typos: BTreeMap<String, usize> = BTreeMap::new();
+    let mut densities: BTreeMap<String, usize> = BTreeMap::new();
+
+    let dir = get_variant_cache_dir();
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("axvc") {
+                continue;
+            }
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                if let Some(arc) = load_project_archive(stem) {
+                    if !arc.active_palette_id.is_empty() {
+                        *palettes.entry(arc.active_palette_id).or_insert(0) += 1;
+                    }
+                    if !arc.active_copy_tone.is_empty() {
+                        let key = if arc.active_copy_tone.starts_with("custom_") {
+                            "custom_qa".to_string()
+                        } else {
+                            arc.active_copy_tone
+                        };
+                        *tones.entry(key).or_insert(0) += 1;
+                    }
+                    if !arc.active_typography_id.is_empty() {
+                        *typos.entry(arc.active_typography_id).or_insert(0) += 1;
+                    }
+                    if !arc.active_density_id.is_empty() {
+                        *densities.entry(arc.active_density_id).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let wcag_all_pass = built_in_palettes()
+        .iter()
+        .all(|p| wcag_contrast_ratio(&p.background, &p.foreground) >= 4.5);
+    (palettes, tones, typos, densities, wcag_all_pass)
 }
 
 #[tauri::command]
@@ -2243,6 +2678,8 @@ mod tests {
             project_id: format!("test_proj_{}", uuid::Uuid::new_v4()),
             storage_mode: "copy_json".to_string(),
             active_palette_id: "indigo_executive".to_string(),
+            active_typography_id: "modern_geometric".to_string(),
+            active_density_id: "balanced".to_string(),
             original_css: None,
             original_css_path: None,
             active_copy_tone: "executive_crisp".to_string(),
@@ -2262,6 +2699,175 @@ mod tests {
         assert!(bytes_written < 2048);
         let loaded = load_project_archive(&archive.project_id).unwrap();
         assert_eq!(loaded.active_palette_id, "indigo_executive");
+        assert_eq!(loaded.active_typography_id, "modern_geometric");
+        assert_eq!(loaded.active_density_id, "balanced");
         let _ = fs::remove_file(get_archive_path(&archive.project_id));
+    }
+
+    #[test]
+    fn composable_css_layers_palette_typography_density_and_reverts_verbatim() {
+        let orig = "@tailwind base;\n@tailwind utilities;\n\n:root {\n  --background: 248 250 252;\n  --primary: 79 70 229;\n}\n";
+        let full = compose_variant_css_from_original(orig, "clinical_emerald", "editorial_serif", "spacious");
+        assert!(full.contains("--primary: 15 118 110;"));
+        assert!(full.contains("--font-heading: 'Fraunces'"));
+        assert!(full.contains("AXON_VARIANT_TYPOGRAPHY_START"));
+        assert!(full.contains("--density-scale: 1.14;"));
+        assert!(full.contains("AXON_VARIANT_DENSITY_START"));
+
+        // Resetting palette alone preserves typography & density while restoring original primary color
+        let partial_reset = compose_variant_css_from_original(orig, "original", "editorial_serif", "spacious");
+        assert!(partial_reset.contains("--primary: 79 70 229;"));
+        assert!(partial_reset.contains("AXON_VARIANT_TYPOGRAPHY_START"));
+        assert!(partial_reset.contains("AXON_VARIANT_DENSITY_START"));
+
+        // Resetting all three restores exact original string verbatim
+        let reverted = compose_variant_css_from_original(orig, "original", "original", "original");
+        assert_eq!(reverted, orig);
+    }
+
+    #[test]
+    fn ux_archetypes_and_variant_studio_multipage_e2e_lifecycle() {
+        // 1. Verify distinct domain recommendations across 4 core archetypes
+        assert_eq!(recommend_copy_tone_for_project("VoltScope", "IoT hardware & edge telemetry cockpit", "IoT"), "technical_precision");
+        assert_eq!(recommend_palette_for_project("VoltScope", "IoT hardware & edge telemetry cockpit", "IoT"), "obsidian_amber");
+        assert_eq!(recommend_typography_for_project("VoltScope", "IoT hardware & edge telemetry cockpit", "IoT"), "technical_mono");
+        assert_eq!(recommend_density_for_project("VoltScope", "IoT hardware & edge telemetry cockpit", "IoT"), "compact");
+
+        assert_eq!(recommend_copy_tone_for_project("ArtisanStay", "Boutique ecommerce & hospitality rentals", "E-Commerce"), "warm_editorial");
+        assert_eq!(recommend_palette_for_project("ArtisanStay", "Boutique ecommerce & hospitality rentals", "E-Commerce"), "editorial_terracotta");
+        assert_eq!(recommend_typography_for_project("ArtisanStay", "Boutique ecommerce & hospitality rentals", "E-Commerce"), "editorial_serif");
+        assert_eq!(recommend_density_for_project("ArtisanStay", "Boutique ecommerce & hospitality rentals", "E-Commerce"), "spacious");
+
+        assert_eq!(recommend_copy_tone_for_project("PulseFlow", "B2B SaaS collaborative workspace", "SaaS"), "executive_crisp");
+        assert_eq!(recommend_palette_for_project("PulseFlow", "B2B SaaS collaborative workspace", "SaaS"), "indigo_executive");
+        assert_eq!(recommend_typography_for_project("PulseFlow", "B2B SaaS collaborative workspace", "SaaS"), "modern_geometric");
+        assert_eq!(recommend_density_for_project("PulseFlow", "B2B SaaS collaborative workspace", "SaaS"), "balanced");
+
+        assert_eq!(recommend_copy_tone_for_project("OpsAdmin", "Internal admin panel & CRUD utility", "Internal Tool"), "neutral_standard");
+        assert_eq!(recommend_density_for_project("OpsAdmin", "Internal admin panel & CRUD utility", "Internal Tool"), "compact");
+
+        // 2. End-to-end multi-page Variant Studio fixture lifecycle
+        let tmp = std::env::temp_dir().join(format!("axiom_ux_e2e_{}", uuid::Uuid::new_v4()));
+        for sub in ["src/app", "src/app/pricing", "src/app/about", "src/app/blog", "src/app/account"] {
+            fs::create_dir_all(tmp.join(sub)).unwrap();
+        }
+        let orig_css = ":root {\n  --background: 248 250 252;\n  --primary: 79 70 229;\n}\n";
+        fs::write(tmp.join("src/app/globals.css"), orig_css).unwrap();
+
+        fs::write(
+            tmp.join("src/app/page.tsx"),
+            r#"export default function Home(){return(<main id="home-main"><h1 id="hero-h1" className="hero-title">Manage billing seamlessly</h1><a className="cta-link">View transparent pricing</a></main>);}"#,
+        ).unwrap();
+        fs::write(
+            tmp.join("src/app/pricing/page.tsx"),
+            r#"export default function Pricing(){return(<section><h2 id="price-h2">Flexible plans for every team</h2></section>);}"#,
+        ).unwrap();
+        fs::write(
+            tmp.join("src/app/about/page.tsx"),
+            r#"export default function About(){return(<section><p id="about-p">Founded to simplify local engineering workflows</p></section>);}"#,
+        ).unwrap();
+        fs::write(
+            tmp.join("src/app/blog/page.tsx"),
+            r#"export default function Blog(){return(<section><h3 id="blog-h3">Latest release engineering notes</h3></section>);}"#,
+        ).unwrap();
+        fs::write(
+            tmp.join("src/app/account/page.tsx"),
+            r#"export default function Account(){return(<section><button id="acct-save">Save account preferences</button></section>);}"#,
+        ).unwrap();
+
+        let (mode, orig_slots) = extract_project_copy_slots(&tmp);
+        assert_eq!(mode, "jsx_slots");
+        assert!(orig_slots.contains_key("src/app/page.tsx::id::hero-h1"));
+        assert!(orig_slots.contains_key("src/app/pricing/page.tsx::id::price-h2"));
+        assert!(orig_slots.contains_key("src/app/about/page.tsx::id::about-p"));
+        assert!(orig_slots.contains_key("src/app/blog/page.tsx::id::blog-h3"));
+        assert!(orig_slots.contains_key("src/app/account/page.tsx::id::acct-save"));
+
+        // Apply Palette + Typography + Density cleanly over original CSS
+        let composed = compose_variant_css_from_original(orig_css, "obsidian_amber", "technical_mono", "compact");
+        fs::write(tmp.join("src/app/globals.css"), &composed).unwrap();
+        assert!(composed.contains("--font-mono: 'JetBrains Mono'"));
+        assert!(composed.contains("--density-scale: 0.88;"));
+
+        // Apply neutral_standard variant across all pages, then mutate <a> -> <p> and insert banner
+        let mut neutral_slots = orig_slots.clone();
+        neutral_slots.insert("src/app/page.tsx::id::hero-h1".to_string(), "Billing Management Console".to_string());
+        neutral_slots.insert("src/app/page.tsx::slot::0".to_string(), "Open Pricing Table".to_string());
+        neutral_slots.insert("src/app/pricing/page.tsx::id::price-h2".to_string(), "Standard Plan Comparison".to_string());
+        neutral_slots.insert("src/app/about/page.tsx::id::about-p".to_string(), "Local Engineering Platform Overview".to_string());
+        neutral_slots.insert("src/app/blog/page.tsx::id::blog-h3".to_string(), "Release Changelog Archive".to_string());
+        neutral_slots.insert("src/app/account/page.tsx::id::acct-save".to_string(), "Save Settings".to_string());
+
+        let mut variants = BTreeMap::new();
+        variants.insert("original".to_string(), CachedCopyVariant {
+            tone_id: "original".to_string(),
+            source: "original".to_string(),
+            updated_at: "2026-12-14T16:00:00Z".to_string(),
+            slots: orig_slots.clone(),
+        });
+        variants.insert("neutral_standard".to_string(), CachedCopyVariant {
+            tone_id: "neutral_standard".to_string(),
+            source: "manual".to_string(),
+            updated_at: "2026-12-14T16:01:00Z".to_string(),
+            slots: neutral_slots.clone(),
+        });
+
+        let (_, count1) = apply_jsx_slots_to_disk(&tmp, &neutral_slots, &variants).unwrap();
+        assert_eq!(count1, orig_slots.len());
+
+        // Mutate <a> -> <p> on home page and insert a new element before it
+        fs::write(
+            tmp.join("src/app/page.tsx"),
+            r#"export default function Home(){return(<main id="home-main"><span className="tag">Updated</span><h1 id="hero-h1" className="hero-title">Billing Management Console</h1><p className="cta-link">Open Pricing Table</p></main>);}"#,
+        ).unwrap();
+
+        // Revert to original: <p> reverts cleanly back to original copy without touching <span className="tag">Updated</span> or changing IDs/classNames
+        let (_, rev_count) = apply_jsx_slots_to_disk(&tmp, &orig_slots, &variants).unwrap();
+        assert_eq!(rev_count, orig_slots.len());
+        let restored_home = fs::read_to_string(tmp.join("src/app/page.tsx")).unwrap();
+        assert!(restored_home.contains(r#"<span className="tag">Updated</span>"#));
+        assert!(restored_home.contains(r#"<h1 id="hero-h1" className="hero-title">Manage billing seamlessly</h1>"#));
+        assert!(restored_home.contains(r#"<p className="cta-link">View transparent pricing</p>"#));
+
+        // Revert CSS verbatim
+        let css_reverted = compose_variant_css_from_original(orig_css, "original", "original", "original");
+        assert_eq!(css_reverted, orig_css);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn llm_service_intent_overrides_weighted_domain_and_avoids_hospitality_iot_trap() {
+        // Offline weighted scoring MUST classify StayPulse Hospitality (even with "occupancy telemetry") as ecommerce
+        assert_eq!(
+            detect_domain_key(
+                "StayPulse Hospitality & Revenue OS",
+                "Enterprise multi-property hotel, resort, vacation rental reservations, guest CRM, housekeeping, and live occupancy telemetry",
+                "Hospitality"
+            ),
+            "ecommerce"
+        );
+        // CryoLab Telemetry Studio MUST remain iot
+        assert_eq!(
+            detect_domain_key(
+                "CryoLab Telemetry Studio",
+                "Native Electron desktop workstation for laboratory cryogenics monitoring, sensor stream diagnostics, and calibration alerts",
+                ""
+            ),
+            "iot"
+        );
+
+        // .axiom/service_intent.json domainKey MUST override offline heuristics cleanly
+        let tmp = std::env::temp_dir().join(format!("axiom_dom_intent_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(tmp.join(".axiom")).unwrap();
+        fs::write(
+            tmp.join(".axiom/service_intent.json"),
+            r#"{"includePricing":true,"includeBlog":false,"domainKey":"ecommerce","domainRationale":"Hospitality bookings platform","decidedBy":"test"}"#,
+        ).unwrap();
+        assert_eq!(
+            resolve_project_domain_key(Some(&tmp), "Generic App", "live sensor stream telemetry", ""),
+            "ecommerce"
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

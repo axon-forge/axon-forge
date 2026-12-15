@@ -32,6 +32,9 @@ pub mod diagnostics;
 pub mod variant_cache;
 pub mod resource_guard;
 pub mod companion;
+pub mod community_telemetry;
+pub mod multi_tenant;
+pub mod digital_twin;
 
 pub use ollama::*;
 pub use project::*;
@@ -435,6 +438,8 @@ pub fn run() {
             updater::check_desktop_update,
             variant_cache::variant_get_project_state,
             variant_cache::variant_apply_color_palette,
+            variant_cache::variant_apply_typography,
+            variant_cache::variant_apply_density,
             variant_cache::variant_apply_copy_tone,
             variant_cache::variant_get_cache_stats,
             variant_cache::variant_clear_project_cache,
@@ -443,7 +448,12 @@ pub fn run() {
             resource_guard::system_get_resource_guard_snapshot,
             resource_guard::system_set_idle_worker_config,
             companion::companion_get_status,
-            companion::companion_chat
+            companion::companion_switch_model,
+            companion::companion_chat,
+            community_telemetry::telemetry_get_config,
+            community_telemetry::telemetry_set_enabled,
+            community_telemetry::telemetry_preview_payload,
+            community_telemetry::telemetry_send_snapshot_now
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

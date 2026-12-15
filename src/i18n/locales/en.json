@@ -215,7 +215,18 @@
     "enterClientMode": "Enter Client Mode",
     "aboutTitle": "About Axon Forge",
     "aboutSubtitle": "Open-source local agent for the idea-to-app pipeline",
-    "viewGithub": "View on GitHub"
+    "viewGithub": "View on GitHub",
+    "communityTelemetryTitle": "Optional Community Telemetry & Pro Profile",
+    "communityTelemetrySubtitle": "Strictly OFF by default — independent offline open-source use always stays 100% full-featured",
+    "communityTelemetryOnBadge": "OPTED IN",
+    "communityTelemetryOffBadge": "OFF (OFFLINE)",
+    "communityTelemetryPrivacyNote": "If you optionally choose to help improve Axon Forge defaults, only aggregated structural counts (app archetype bucket, palette/typography/density/copy IDs, WCAG pass flag, Katastar rule IDs) are previewed and sent. Zero project names, zero code, zero copy text, and zero PII ever leave your device.",
+    "communityTelemetryToggleLabel": "Share anonymous structural metrics (Optional)",
+    "communityTelemetryToggleDesc": "Manual or 24h-capped structural snapshot toward Pro Profile contributor recognition.",
+    "communityTelemetryInspectJson": "Inspect exact JSON payload",
+    "communityTelemetryHideJson": "Hide JSON payload",
+    "communityTelemetrySendNow": "Send structural snapshot",
+    "communityTelemetrySnapshotDone": "Snapshot check complete."
   },
   "wizard": {
     "welcomeTitle": "Welcome to Axon Forge",
@@ -479,7 +490,13 @@
     "qaInputPlaceholder": "Answer or describe your audience & goals...",
     "qaNamePlaceholder": "Custom style name (e.g. Boutique SaaS)",
     "qaDirectivePlaceholder": "Synthesized style directive (auto-filled by Q&A or edit manually)...",
-    "qaApplyBtn": "Generate & Cache Custom Style"
+    "qaApplyBtn": "Generate & Cache Custom Style",
+    "tabTypeDensity": "Type & Density",
+    "typeDensityHelp": "Layer font pairings and spacing rhythm on top of any palette. Zero AI tokens and instant lossless restore.",
+    "typographySection": "Typography Pairings",
+    "densitySection": "Layout Density",
+    "typographyApplied": "Typography '{{label}}' applied in {{ms}} ms",
+    "densityApplied": "Density '{{label}}' applied in {{ms}} ms"
   },
   "resourceGuard": {
     "toggleTooltip": "System Resource Guard & Open-App Optimizer",
@@ -493,7 +510,8 @@
     "on": "ON",
     "off": "OFF",
     "allowOnBattery": "Allow on battery",
-    "quietNotifications": "Quiet notices (only when app is active)"
+    "quietNotifications": "Quiet notices (only when app is active)",
+    "gpuTempTooltip": "Live NVIDIA GPU core temperature"
   },
   "companion": {
     "title": "Axon Companion",
@@ -506,6 +524,8 @@
     "quickLimitations": "Explain current limits & Safe Zones",
     "clearChat": "Clear conversation",
     "thinking": "Thinking...",
-    "inputPlaceholder": "Ask your Axon Forge collaborator..."
+    "inputPlaceholder": "Ask your Axon Forge collaborator...",
+    "modelSwitched": "Active model switched to {{model}}",
+    "actionDispatched": "Triggered: {{label}}"
   }
 }

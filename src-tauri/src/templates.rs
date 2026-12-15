@@ -991,11 +991,17 @@ pub fn render_root_layout(proj_dir: &Path, spec_desc: &str) -> String {
     let has_disclaimer_bar = comp_cfg
         .as_ref()
         .map_or(false, |c| !c.disclaimers.is_empty());
+    let has_digital_twin = crate::digital_twin::load_digital_twin_config(proj_dir).is_some();
 
     let navbar_imp = if has_navbar { "import Navbar from \"@/components/Navbar\";\n" } else { "" };
     let footer_imp = if has_footer { "import Footer from \"@/components/Footer\";\n" } else { "" };
     let disclaimer_imp = if has_disclaimer_bar {
         "import { ComplianceDisclaimerBar } from \"@/components/ComplianceDisclaimerBar\";\n"
+    } else {
+        ""
+    };
+    let twin_imp = if has_digital_twin {
+        "import DigitalTwinWidget from \"@/components/DigitalTwinWidget\";\n"
     } else {
         ""
     };
@@ -1007,12 +1013,15 @@ pub fn render_root_layout(proj_dir: &Path, spec_desc: &str) -> String {
     if has_footer {
         footer_jsx.push_str("\n          <Footer />");
     }
+    if has_digital_twin {
+        footer_jsx.push_str("\n          <DigitalTwinWidget />");
+    }
 
     format!(
         "import type {{ Metadata }} from \"next\";\n\
 import \"./globals.css\";\n\
 import {{ Providers }} from \"@/components/Providers\";\n\
-{}{}{}\n\
+{}{}{}{}\n\
 export const metadata: Metadata = {{\n  \
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || process.env.NEXTAUTH_URL || \"http://localhost:3000\"),\n  \
   title: {},\n  \
@@ -1036,7 +1045,7 @@ export default function RootLayout({{ children }}: {{ children: React.ReactNode 
     </html>\n  \
   );\n\
 }}\n",
-        navbar_imp, footer_imp, disclaimer_imp, title_json, desc_json, navbar_jsx, footer_jsx
+        navbar_imp, footer_imp, disclaimer_imp, twin_imp, title_json, desc_json, navbar_jsx, footer_jsx
     )
 }
 
@@ -1184,6 +1193,13 @@ pub fn render_deterministic_file(
                 ));
             }
         }
+        if let Some(dt_cfg) = crate::digital_twin::load_digital_twin_config(proj_dir) {
+            let (proj_title, _, _) = read_pkg_meta(proj_dir);
+            side_files.push((
+                format!("{}/DigitalTwinWidget.tsx", comp_prefix),
+                crate::digital_twin::render_digital_twin_widget_tsx(&dt_cfg, &proj_title),
+            ));
+        }
         return Some(DeterministicFile {
             content: render_root_layout(proj_dir, spec_desc),
             side_files,
@@ -1215,7 +1231,20 @@ pub fn render_deterministic_file(
         return plain(&crate::compliance::render_compliance_disclaimer_bar_tsx(&cfg));
     }
 
+    if p == "src/components/digitaltwinwidget.tsx" || p == "components/digitaltwinwidget.tsx" {
+        if let Some(dt_cfg) = crate::digital_twin::load_digital_twin_config(proj_dir) {
+            let (proj_title, _, _) = read_pkg_meta(proj_dir);
+            return plain(&crate::digital_twin::render_digital_twin_widget_tsx(&dt_cfg, &proj_title));
+        }
+    }
+
     if p == "src/middleware.ts" || p == "middleware.ts" {
+        if let Some(mt_cfg) = crate::multi_tenant::load_multi_tenant_config(proj_dir) {
+            if mt_cfg.enabled {
+                let has_auth = project_has_auth(proj_dir, spec_desc);
+                return plain(&crate::multi_tenant::render_multi_tenant_middleware_ts(&mt_cfg, has_auth));
+            }
+        }
         let spec_low = spec_desc.to_lowercase();
         let needs_custom_routing = spec_low.contains("next-intl")
             || spec_low.contains("multi-tenant")
@@ -1914,6 +1943,84 @@ model Session {
         assert!(reg_tsx.contains("window.location.assign(targetUrl)"));
         assert!(!reg_tsx.contains("router.push(\"/dashboard\")"));
     }
+
+    #[test]
+    fn seed_generator_emits_realistic_domain_values_and_tenant_slugs() {
+        let dir = temp_proj("seed_real");
+        std::fs::write(
+            dir.join("prisma/schema.prisma"),
+            r#"
+model Tenant {
+  id   String @id @default(cuid())
+  name String
+  slug String @unique
+}
+model SensorNode {
+  id          String  @id @default(cuid())
+  name        String
+  location    String?
+  temperature Float?
+  pressure    Float?
+}
+model Guest {
+  id       String  @id @default(cuid())
+  fullName String
+  email    String  @unique
+  vipTier  String?
+}
+"#,
+        )
+        .unwrap();
+        assert!(ensure_deterministic_prisma_seed(&dir));
+        let seed_src = std::fs::read_to_string(dir.join("prisma/seed.cjs")).unwrap();
+        assert!(seed_src.contains("acme-studio"), "Tenant slug should seed realistic slugs:\n{}", seed_src);
+        assert!(seed_src.contains("Cryo Bay A-1"), "Sensor location should seed realistic bay names");
+        assert!(seed_src.contains("-195.8"), "Cryo temperature should seed realistic Kelvin/Celsius floats");
+        assert!(seed_src.contains("Elena Vance"), "Guest fullName should seed realistic names");
+        assert!(seed_src.contains("vipTier:"), "Optional vipTier should be seeded");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deterministic_multi_tenant_middleware_rewrites_subdomains_and_preserves_public_storefront() {
+        let dir = temp_proj("mt_mw");
+        std::fs::write(dir.join("prisma/schema.prisma"), SCHEMA).unwrap();
+        let manifest = serde_json::json!({
+            "multiTenant": {
+                "enabled": true,
+                "routingMode": "hybrid",
+                "rootDomain": "saasapp.com",
+                "storefrontPrefix": "/s",
+                "customDomains": true
+            }
+        });
+        crate::multi_tenant::resolve_and_save_multi_tenant(&dir, &manifest, "AcmeSaaS", "Multi-tenant SaaS with next-auth");
+        let df = render_deterministic_file(&dir, "nextjs", "src/middleware.ts", "Multi-tenant SaaS with next-auth").unwrap();
+        assert!(df.content.contains("CONFIGURED_ROOT_DOMAIN = \"saasapp.com\""));
+        assert!(df.content.contains("STOREFRONT_PREFIX = \"/s\""));
+        assert!(df.content.contains("NextResponse.rewrite"));
+        assert!(df.content.contains("getToken"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deterministic_root_layout_mounts_digital_twin_widget_when_enabled() {
+        let dir = temp_proj("dt_layout");
+        std::fs::write(dir.join("prisma/schema.prisma"), SCHEMA).unwrap();
+        let manifest = serde_json::json!({
+            "digitalTwinEmbed": {
+                "enabled": true,
+                "slug": "developer-tool-automated-educ",
+                "embedUrl": "https://www.axon-forge.com/en/agent/v/developer-tool-automated-educ"
+            }
+        });
+        assert!(crate::digital_twin::resolve_and_save_digital_twin(&dir, &manifest, "web").is_some());
+        let df = render_deterministic_file(&dir, "nextjs", "src/app/layout.tsx", "web app").unwrap();
+        assert!(df.content.contains("import DigitalTwinWidget from \"@/components/DigitalTwinWidget\";"));
+        assert!(df.content.contains("<DigitalTwinWidget />"));
+        assert!(df.side_files.iter().any(|(path, src)| path == "src/components/DigitalTwinWidget.tsx" && src.contains("NEXT_PUBLIC_AXON_TWIN_EMBED_URL")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -2194,6 +2301,20 @@ async function main() {\n\
                     | "specialty"
                     | "phone"
                     | "role"
+                    | "location"
+                    | "category"
+                    | "roomcategory"
+                    | "viptier"
+                    | "channel"
+                    | "temperature"
+                    | "pressure"
+                    | "humidity"
+                    | "duedate"
+                    | "lastreadingtime"
+                    | "headline"
+                    | "primarycolor"
+                    | "customdomain"
+                    | "slug"
             );
             if f.optional && !useful_optional {
                 continue;
@@ -2202,6 +2323,7 @@ async function main() {\n\
                 continue;
             }
 
+            let m_low = m.name.to_lowercase();
             let expr = if f.is_enum {
                 let vals = enum_map.get(&f.ty).cloned().unwrap_or_default();
                 if vals.is_empty() {
@@ -2224,6 +2346,25 @@ async function main() {\n\
                             "'$2a$10$demoSeedHashPlaceholder000000000000000000000000000000'".to_string()
                         } else if fl.contains("phone") {
                             "`+1-555-010${i + 1}`".to_string()
+                        } else if fl == "slug"
+                            && (m_low.contains("tenant")
+                                || m_low.contains("org")
+                                || m_low.contains("workspace")
+                                || m_low.contains("client"))
+                        {
+                            "['acme-studio', 'nova-clinic', 'apex-hotels', 'orbit-labs', 'lumina-co'][i % 5]".to_string()
+                        } else if fl == "fullname" || fl == "guestname" || fl == "contactname" || fl == "author" {
+                            "['Elena Vance', 'Marcus Chen', 'Sofia Alvarez', 'Liam OConnor', 'Nadia Patel'][i % 5]".to_string()
+                        } else if fl == "category" || fl == "roomcategory" || fl == "roomtype" {
+                            "['Standard', 'Deluxe', 'Suite', 'Executive', 'Penthouse'][i % 5]".to_string()
+                        } else if fl == "viptier" || fl == "tier" || fl == "plan" {
+                            "['Standard', 'Gold', 'Platinum', 'Enterprise', 'VIP'][i % 5]".to_string()
+                        } else if fl == "channel" || fl == "source" {
+                            "['Direct', 'Booking.com', 'Airbnb', 'Expedia', 'Corporate'][i % 5]".to_string()
+                        } else if fl == "location" || fl == "zone" || fl == "bay" || fl == "site" {
+                            "['Cryo Bay A-1', 'Sector B-2', 'Wing C-3', 'Vault D-4', 'Deck E-5'][i % 5]".to_string()
+                        } else if fl == "primarycolor" || fl == "brandcolor" || fl == "color" {
+                            "['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899'][i % 5]".to_string()
                         } else if fl.contains("slug")
                             || fl.contains("code")
                             || fl.contains("sku")
@@ -2248,7 +2389,17 @@ async function main() {\n\
                             "(i + 1) * 10".to_string()
                         }
                     }
-                    "Float" | "Decimal" => "Number(((i + 1) * 42.5).toFixed(2))".to_string(),
+                    "Float" | "Decimal" => {
+                        if fl.contains("temp") {
+                            "Number((-195.8 + i * 2.4).toFixed(2))".to_string()
+                        } else if fl.contains("press") {
+                            "Number((101.3 + i * 1.8).toFixed(2))".to_string()
+                        } else if fl.contains("humid") {
+                            "Number((42.0 + i * 3.5).toFixed(1))".to_string()
+                        } else {
+                            "Number(((i + 1) * 42.5).toFixed(2))".to_string()
+                        }
+                    }
                     "Boolean" => "(i % 2 === 0)".to_string(),
                     "DateTime" => {
                         if fl.contains("end") || fl.contains("checkout") || fl.contains("due") {

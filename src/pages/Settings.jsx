@@ -21,7 +21,10 @@ import {
   AlertTriangle,
   Download,
   Check,
-  Loader2
+  Loader2,
+  ChevronDown,
+  ChevronRight,
+  Send
 } from 'lucide-react';
 import { useAppStore } from '../hooks/useAppStore';
 import { useI18n, LanguageSelector } from '../i18n/I18nContext';
@@ -197,6 +200,179 @@ function TokenInput({
         </p>
       )}
     </div>
+  );
+}
+
+function CommunityTelemetrySection({ t }) {
+  const [expanded, setExpanded] = useState(false);
+  const [config, setConfig] = useState(null);
+  const [previewJson, setPreviewJson] = useState(null);
+  const [showJson, setShowJson] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        if (window.electronAPI?.communityTelemetry?.getConfig) {
+          const c = await window.electronAPI.communityTelemetry.getConfig();
+          setConfig(c);
+        }
+      } catch {}
+    })();
+  }, []);
+
+  const handleToggle = async (nextVal) => {
+    if (!window.electronAPI?.communityTelemetry?.setEnabled || busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const updated = await window.electronAPI.communityTelemetry.setEnabled(nextVal);
+      setConfig(updated);
+    } catch (e) {
+      setNotice({ type: 'error', text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTogglePreview = async () => {
+    if (showJson) {
+      setShowJson(false);
+      return;
+    }
+    if (!window.electronAPI?.communityTelemetry?.previewPayload) return;
+    try {
+      const payload = await window.electronAPI.communityTelemetry.previewPayload();
+      setPreviewJson(JSON.stringify(payload, null, 2));
+      setShowJson(true);
+    } catch (e) {
+      setNotice({ type: 'error', text: String(e) });
+    }
+  };
+
+  const handleSendSnapshot = async () => {
+    if (!window.electronAPI?.communityTelemetry?.sendSnapshotNow || busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await window.electronAPI.communityTelemetry.sendSnapshotNow();
+      setNotice({
+        type: res?.sent ? 'success' : 'info',
+        text: res?.message || t('settings.communityTelemetrySnapshotDone'),
+      });
+      const c = await window.electronAPI.communityTelemetry.getConfig();
+      setConfig(c);
+    } catch (e) {
+      setNotice({ type: 'error', text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card p-5 space-y-3 border border-slate-800/80">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex items-center justify-between text-left gap-3"
+      >
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-lg bg-slate-800 border border-slate-700/70 flex items-center justify-center text-slate-300 shrink-0">
+            <Shield className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-slate-200">
+                {t('settings.communityTelemetryTitle')}
+              </h2>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                {config?.enabled ? t('settings.communityTelemetryOnBadge') : t('settings.communityTelemetryOffBadge')}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500">
+              {t('settings.communityTelemetrySubtitle')}
+            </p>
+          </div>
+        </div>
+        {expanded ? (
+          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+        ) : (
+          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+        )}
+      </button>
+
+      {expanded && (
+        <div className="pt-3 border-t border-slate-800/80 space-y-3">
+          <p className="text-xs text-slate-400 leading-relaxed">
+            {t('settings.communityTelemetryPrivacyNote')}
+          </p>
+
+          <div className="p-3.5 rounded-xl bg-slate-800/40 border border-slate-800 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-medium text-white">
+                {t('settings.communityTelemetryToggleLabel')}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {t('settings.communityTelemetryToggleDesc')}
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={!!config?.enabled}
+              disabled={busy}
+              onChange={(e) => handleToggle(e.target.checked)}
+              className="h-4 w-4 accent-indigo-500 cursor-pointer shrink-0"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleTogglePreview}
+              className="btn-secondary text-xs px-3 py-1.5 inline-flex items-center gap-1.5"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>
+                {showJson
+                  ? t('settings.communityTelemetryHideJson')
+                  : t('settings.communityTelemetryInspectJson')}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSendSnapshot}
+              disabled={busy || !config?.enabled}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white inline-flex items-center gap-1.5 transition-colors"
+            >
+              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+              <span>{t('settings.communityTelemetrySendNow')}</span>
+            </button>
+          </div>
+
+          {notice && (
+            <div
+              className={`rounded-lg px-3 py-2 text-xs border ${
+                notice.type === 'error'
+                  ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                  : notice.type === 'success'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                  : 'bg-slate-800/70 border-slate-700 text-slate-300'
+              }`}
+            >
+              {notice.text}
+            </div>
+          )}
+
+          {showJson && previewJson && (
+            <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-56">
+              {previewJson}
+            </pre>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -1189,6 +1365,10 @@ function Settings() {
           </div>
         </div>
       </section>
+
+      {/* TODO(axon-forge.com prod): Re-enable subtle Opt-In Community Telemetry + Pro Profile UI once web production is stabilized
+      <CommunityTelemetrySection t={t} />
+      */}
 
       {/* About Section */}
       <section className="card p-6 space-y-4">

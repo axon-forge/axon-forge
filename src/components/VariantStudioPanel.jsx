@@ -15,6 +15,7 @@ import {
   MessageSquare,
   Lock,
   Send,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 
@@ -25,7 +26,7 @@ export default function VariantStudioPanel({
   isClientMode = false,
 }) {
   const { t } = useI18n();
-  const [activeTab, setActiveTab] = useState('copy'); // 'copy' | 'palette' | 'qa'
+  const [activeTab, setActiveTab] = useState('copy'); // 'copy' | 'palette' | 'layout' | 'qa'
   const [state, setState] = useState(null);
   const [loading, setLoading] = useState(true);
   const [applyingId, setApplyingId] = useState(null);
@@ -90,6 +91,44 @@ export default function VariantStudioPanel({
       setFeedback({
         type: 'success',
         text: t('variantStudio.paletteApplied', { label, ms: res?.latencyMs ?? 1 }),
+      });
+      await loadState();
+      if (onApplied) onApplied(res);
+    } catch (err) {
+      setFeedback({ type: 'error', text: String(err) });
+    } finally {
+      setApplyingId(null);
+    }
+  };
+
+  const handleApplyTypography = async (presetId, label) => {
+    if (!projectId || applyingId || !window.electronAPI?.variants?.applyTypography) return;
+    setApplyingId(`typo:${presetId}`);
+    setFeedback(null);
+    try {
+      const res = await window.electronAPI.variants.applyTypography(projectId, presetId);
+      setFeedback({
+        type: 'success',
+        text: t('variantStudio.typographyApplied', { label, ms: res?.latencyMs ?? 1 }),
+      });
+      await loadState();
+      if (onApplied) onApplied(res);
+    } catch (err) {
+      setFeedback({ type: 'error', text: String(err) });
+    } finally {
+      setApplyingId(null);
+    }
+  };
+
+  const handleApplyDensity = async (presetId, label) => {
+    if (!projectId || applyingId || !window.electronAPI?.variants?.applyDensity) return;
+    setApplyingId(`dens:${presetId}`);
+    setFeedback(null);
+    try {
+      const res = await window.electronAPI.variants.applyDensity(projectId, presetId);
+      setFeedback({
+        type: 'success',
+        text: t('variantStudio.densityApplied', { label, ms: res?.latencyMs ?? 1 }),
       });
       await loadState();
       if (onApplied) onApplied(res);
@@ -190,40 +229,51 @@ export default function VariantStudioPanel({
       </div>
 
       {/* Tabs */}
-      <div className="px-4 pt-3 pb-2 border-b border-slate-800 flex items-center gap-2 bg-slate-950/40">
+      <div className="px-3 pt-3 pb-2 border-b border-slate-800 flex items-center gap-1.5 bg-slate-950/40">
         <button
           onClick={() => setActiveTab('copy')}
-          className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all ${
+          className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all ${
             activeTab === 'copy'
               ? 'bg-indigo-600 text-white shadow-sm'
               : 'bg-slate-800/60 text-slate-400 hover:text-slate-200'
           }`}
         >
-          <Type className="w-3.5 h-3.5" />
-          <span>{t('variantStudio.tabCopy')}</span>
+          <Type className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{t('variantStudio.tabCopy')}</span>
         </button>
         <button
           onClick={() => setActiveTab('palette')}
-          className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-all ${
+          className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all ${
             activeTab === 'palette'
               ? 'bg-indigo-600 text-white shadow-sm'
               : 'bg-slate-800/60 text-slate-400 hover:text-slate-200'
           }`}
         >
-          <Palette className="w-3.5 h-3.5" />
-          <span>{t('variantStudio.tabColors')}</span>
+          <Palette className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{t('variantStudio.tabColors')}</span>
+        </button>
+        <button
+          onClick={() => setActiveTab('layout')}
+          className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all ${
+            activeTab === 'layout'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-slate-800/60 text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{t('variantStudio.tabTypeDensity')}</span>
         </button>
         {!isClientMode && (
           <button
             onClick={() => setActiveTab('qa')}
-            className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-all ${
+            className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all ${
               activeTab === 'qa'
                 ? 'bg-indigo-600 text-white shadow-sm'
                 : 'bg-slate-800/60 text-slate-400 hover:text-slate-200'
             }`}
           >
-            {state?.customQaEligible ? <MessageSquare className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-amber-400" />}
-            <span>{t('variantStudio.tabCustomQa')}</span>
+            {state?.customQaEligible ? <MessageSquare className="w-3.5 h-3.5 shrink-0" /> : <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+            <span className="truncate">{t('variantStudio.tabCustomQa')}</span>
           </button>
         )}
       </div>
@@ -433,6 +483,154 @@ export default function VariantStudioPanel({
               );
             })}
           </>
+        ) : activeTab === 'layout' ? (
+          <div className="space-y-4">
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {t('variantStudio.typeDensityHelp')}
+            </p>
+            {!state?.canApplyPalette && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+                {t('variantStudio.noStyleFile')}
+              </div>
+            )}
+
+            {/* Typography Section */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {t('variantStudio.typographySection')}
+                </p>
+                {state?.activeTypographyId && state.activeTypographyId !== 'original' && (
+                  <button
+                    onClick={() => handleApplyTypography('original', t('variantStudio.originalTheme'))}
+                    disabled={!!applyingId}
+                    className="text-[10px] text-slate-400 hover:text-white flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{t('variantStudio.revert')}</span>
+                  </button>
+                )}
+              </div>
+
+              {(state?.typographyPresets || []).map((tp) => {
+                const isBusy = applyingId === `typo:${tp.id}`;
+                return (
+                  <div
+                    key={tp.id}
+                    className={`rounded-xl border p-3 transition-all ${
+                      tp.isActive
+                        ? 'bg-indigo-500/10 border-indigo-500/50 shadow-sm'
+                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-bold text-white">{tp.name}</span>
+                          {tp.recommended && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              {t('variantStudio.recommendedBadge')}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{tp.tagline}</p>
+                      </div>
+                      <button
+                        onClick={() => handleApplyTypography(tp.id, tp.name)}
+                        disabled={!!applyingId || !state?.canApplyPalette || tp.isActive}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 flex items-center gap-1 transition-all ${
+                          tp.isActive
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 cursor-default'
+                            : 'bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-40'
+                        }`}
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : tp.isActive ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>{t('variantStudio.active')}</span>
+                          </>
+                        ) : (
+                          <span>{t('variantStudio.applyInstant')}</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Density Section */}
+            <div className="space-y-2 pt-2 border-t border-slate-800">
+              <div className="flex items-center justify-between">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {t('variantStudio.densitySection')}
+                </p>
+                {state?.activeDensityId && state.activeDensityId !== 'original' && (
+                  <button
+                    onClick={() => handleApplyDensity('original', t('variantStudio.originalTheme'))}
+                    disabled={!!applyingId}
+                    className="text-[10px] text-slate-400 hover:text-white flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{t('variantStudio.revert')}</span>
+                  </button>
+                )}
+              </div>
+
+              {(state?.densityPresets || []).map((dp) => {
+                const isBusy = applyingId === `dens:${dp.id}`;
+                return (
+                  <div
+                    key={dp.id}
+                    className={`rounded-xl border p-3 transition-all ${
+                      dp.isActive
+                        ? 'bg-indigo-500/10 border-indigo-500/50 shadow-sm'
+                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-bold text-white">{dp.name}</span>
+                          {dp.recommended && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              {t('variantStudio.recommendedBadge')}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{dp.tagline}</p>
+                        <p className="text-[10px] font-mono text-slate-500 mt-1">
+                          pad {dp.cardPadding} · gap {dp.sectionGap} · radius {dp.radiusBase}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => handleApplyDensity(dp.id, dp.name)}
+                        disabled={!!applyingId || !state?.canApplyPalette || dp.isActive}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 flex items-center gap-1 transition-all ${
+                          dp.isActive
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 cursor-default'
+                            : 'bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-40'
+                        }`}
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : dp.isActive ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>{t('variantStudio.active')}</span>
+                          </>
+                        ) : (
+                          <span>{t('variantStudio.applyInstant')}</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         ) : (
           <div className="space-y-3">
             {!state?.customQaEligible ? (
