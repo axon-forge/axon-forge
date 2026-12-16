@@ -19415,8 +19415,13 @@ fn build_industry_homepage_tsx(meta: &ProjectServiceMeta) -> String {
     };
     let bottom_banner_html = if meta.include_pricing {
         format!(
-            "<section className=\"max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12\">\n        <div className=\"p-8 sm:p-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 {}\">\n          <div className=\"space-y-2 max-w-2xl\">\n            <span className=\"text-xs font-bold uppercase tracking-wider {}\">Plans &amp; Tiers</span>\n            <h2 className=\"text-2xl sm:text-3xl font-extrabold\">Start Free, Scale With Pro &amp; Enterprise</h2>\n            <p className=\"text-sm sm:text-base {}\">\n              Compare Starter, Pro, and Enterprise tiers or inspect your active plan quotas anytime from your Account dashboard.\n            </p>\n          </div>\n          <div className=\"flex flex-wrap gap-3 shrink-0\">\n            <Link href=\"/pricing\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm transition-all {}\">\n              Compare Plans\n            </Link>\n            <Link href=\"/account\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm font-semibold transition-all {}\">\n              Account Settings\n            </Link>\n          </div>\n        </div>\n      </section>",
-            p.card_cls, p.accent_text, p.text_muted, p.cta_cls, p.secondary_btn_cls
+            "<section id=\"pricing-preview\" className=\"max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 space-y-8\">\n        <div className=\"flex flex-col sm:flex-row sm:items-end justify-between gap-4\">\n          <div className=\"space-y-1.5\">\n            <span className=\"text-xs font-bold uppercase tracking-wider {accent}\">Plans &amp; Tiers</span>\n            <h2 className=\"text-2xl sm:text-3xl font-extrabold\">Start Free, Scale With Pro &amp; Enterprise</h2>\n            <p className=\"text-sm sm:text-base {muted}\">Compare transparent tiers or manage active quotas anytime from your Account dashboard.</p>\n          </div>\n          <div className=\"flex flex-wrap gap-3 shrink-0\">\n            <Link href=\"/pricing\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm transition-all {cta}\">Compare All Plans</Link>\n            <Link href=\"/account\" prefetch={{false}} className=\"px-5 py-2.5 rounded-xl text-sm font-semibold transition-all {sec}\">Account Settings</Link>\n          </div>\n        </div>\n        <div className=\"grid grid-cols-1 md:grid-cols-3 gap-6\">\n          <div className=\"p-6 flex flex-col justify-between space-y-4 {card}\">\n            <div>\n              <h3 className=\"text-lg font-bold\">Starter</h3>\n              <p className=\"text-3xl font-extrabold mt-2\">$0<span className=\"text-sm font-normal {muted}\">/mo</span></p>\n              <p className=\"text-xs mt-1 {muted}\">Core operational workspace for single teams and live evaluation.</p>\n            </div>\n            <Link href=\"/pricing\" prefetch={{false}} className=\"w-full text-center px-4 py-2 rounded-xl text-xs font-semibold {sec}\">Get Started</Link>\n          </div>\n          <div className=\"p-6 flex flex-col justify-between space-y-4 {card} ring-2 ring-current/15\">\n            <div>\n              <div className=\"flex items-center justify-between gap-2\">\n                <h3 className=\"text-lg font-bold\">Pro</h3>\n                <span className=\"px-2.5 py-0.5 rounded-full text-[11px] font-bold {badge}\">Most Popular</span>\n              </div>\n              <p className=\"text-3xl font-extrabold mt-2\">$49<span className=\"text-sm font-normal {muted}\">/mo</span></p>\n              <p className=\"text-xs mt-1 {muted}\">Expanded automation rules, higher quotas, and priority telemetry.</p>\n            </div>\n            <Link href=\"/pricing\" prefetch={{false}} className=\"w-full text-center px-4 py-2 rounded-xl text-xs font-semibold {cta}\">Choose Pro</Link>\n          </div>\n          <div className=\"p-6 flex flex-col justify-between space-y-4 {card}\">\n            <div>\n              <h3 className=\"text-lg font-bold\">Enterprise</h3>\n              <p className=\"text-3xl font-extrabold mt-2\">$199<span className=\"text-sm font-normal {muted}\">/mo</span></p>\n              <p className=\"text-xs mt-1 {muted}\">Multi-workspace governance, full audit retention, and SLA support.</p>\n            </div>\n            <Link href=\"/pricing\" prefetch={{false}} className=\"w-full text-center px-4 py-2 rounded-xl text-xs font-semibold {sec}\">Explore Enterprise</Link>\n          </div>\n        </div>\n      </section>",
+            accent = p.accent_text,
+            muted = p.text_muted,
+            cta = p.cta_cls,
+            sec = p.secondary_btn_cls,
+            card = p.card_cls,
+            badge = p.badge_cls,
         )
     } else if !meta.roles.is_empty() {
         format!(
@@ -23005,6 +23010,42 @@ export default function ResourceDetailPage() {{
     }
 }
 
+fn is_low_quality_placeholder_homepage(content: &str) -> bool {
+    let low = content.to_lowercase();
+    let placeholder_hits = [
+        "step one",
+        "step two",
+        "description for step",
+        "item one",
+        "item two",
+        "feature one",
+        "feature two",
+        "question one?",
+        "answer to question",
+        "kpi1",
+        "kpi2",
+        "/icon1.png",
+        "price: $99",
+    ]
+    .iter()
+    .filter(|m| low.contains(*m))
+    .count();
+
+    let has_fake_marketing_api = [
+        "/api/trustbardata",
+        "/api/workflowsteps",
+        "/api/featureshowcaseitems",
+        "/api/pricingpreviewdetails",
+        "/api/faqaccordionquestions",
+    ]
+    .iter()
+    .any(|ep| low.contains(*ep));
+
+    let has_unstyled_h1 = content.contains("<h1>");
+
+    placeholder_hits >= 2 || has_fake_marketing_api || has_unstyled_h1
+}
+
 fn ensure_complete_service_pages_and_shell(proj_dir: &std::path::Path, meta: &ProjectServiceMeta) {
     let src_app = proj_dir.join("src/app");
     let _ = std::fs::create_dir_all(&src_app);
@@ -23299,21 +23340,25 @@ export default function MobileDashboardPage() {{
         }
     }
 
-    // 2. Replace thin `redirect('/dashboard')` homepage with rich industry Homepage
+    // 2. Replace thin `redirect('/dashboard')` or low-quality unstyled placeholder homepage with rich industry Homepage
     let home_page = src_app.join("page.tsx");
-    let has_redirect_stub = if home_page.is_file() {
-        std::fs::read_to_string(&home_page)
-            .map(|c| {
-                c.lines().count() < 15
-                    && (c.contains("redirect('/dashboard')") || c.contains("redirect(\"/dashboard\")"))
-            })
-            .unwrap_or(false)
-    } else {
-        false
-    };
+    let home_page_jsx = src_app.join("page.jsx");
+    let existing_home_src = std::fs::read_to_string(&home_page)
+        .or_else(|_| std::fs::read_to_string(&home_page_jsx))
+        .ok();
+    let has_redirect_stub = existing_home_src.as_deref().map_or(false, |c| {
+        c.lines().count() < 15
+            && (c.contains("redirect('/dashboard')") || c.contains("redirect(\"/dashboard\")"))
+    });
+    let has_placeholder_home = !meta.is_desktop
+        && !meta.is_mobile
+        && existing_home_src
+            .as_deref()
+            .map_or(false, is_low_quality_placeholder_homepage);
     let should_write_rich_home = has_redirect_stub
+        || has_placeholder_home
         || (!home_page.exists()
-            && !src_app.join("page.jsx").exists()
+            && !home_page_jsx.exists()
             && !proj_dir.join("src/renderer/App.tsx").exists()
             && !proj_dir.join("src/renderer/App.jsx").exists()
             && !proj_dir.join("app/(tabs)/index.tsx").exists());
@@ -23586,50 +23631,14 @@ export default function DynamicWorkspaceSubpage() {{
                 || (!meta.domain_routes.is_empty() && domain_hits < ((meta.domain_routes.len() + 1) / 2).min(meta.domain_routes.len()))
                 || (!nav_src.contains("<Link") && !nav_src.contains("href="));
 
-            if missing_desktop_nav {
+            let missing_service_nav = (meta.include_pricing && !nav_src.contains("/pricing"))
+                || !nav_src.contains("/about")
+                || !nav_src.contains("/account");
+
+            if missing_desktop_nav || missing_service_nav {
+                // Upgrade the whole Navbar cleanly so every center & right link shares
+                // identical spacing, typography, hover state, and mobile drawer behavior.
                 let _ = std::fs::write(&navbar_path, build_industry_navbar_tsx(proj_dir, meta, &nav_links));
-            } else if (meta.include_pricing && !nav_src.contains("/pricing"))
-                || (!meta.include_pricing && !nav_src.contains("/account"))
-            {
-                if let Some(close_nav) = nav_src.find("</nav>") {
-                    let nav_is_light = nav_src.contains("bg-white")
-                        || nav_src.contains("bg-slate-50")
-                        || nav_src.contains("bg-gray-50");
-                    let link_cls = if meta.profile.is_dark && !nav_is_light {
-                        "text-slate-300 hover:text-white hover:bg-slate-800 px-3 py-2 rounded-lg text-sm font-medium transition-colors"
-                    } else {
-                        "text-slate-600 hover:text-slate-900 hover:bg-slate-100 px-3 py-2 rounded-lg text-sm font-medium transition-colors"
-                    };
-                    let mut extra = String::new();
-                    if meta.include_pricing && !nav_src.contains("/pricing") {
-                        extra.push_str(&format!(
-                            "          <Link href=\"/pricing\" prefetch={{false}} className=\"{}\">Pricing</Link>\n",
-                            link_cls
-                        ));
-                    }
-                    if !nav_src.contains("/about") {
-                        extra.push_str(&format!(
-                            "          <Link href=\"/about\" prefetch={{false}} className=\"{}\">About</Link>\n",
-                            link_cls
-                        ));
-                    }
-                    if !nav_src.contains("/account") {
-                        extra.push_str(&format!(
-                            "          <Link href=\"/account\" prefetch={{false}} className=\"{}\">Account</Link>\n",
-                            link_cls
-                        ));
-                    }
-                    if !extra.is_empty() {
-                        let extra_links = format!("{}        ", extra);
-                        let mut cand = nav_src.clone();
-                        cand.insert_str(close_nav, &extra_links);
-                        if let Some(verified) = crate::ast_engine::verified_rewrite("Navbar.tsx", &nav_src, cand) {
-                            let _ = std::fs::write(&navbar_path, verified);
-                        }
-                    }
-                } else {
-                    let _ = std::fs::write(&navbar_path, build_industry_navbar_tsx(proj_dir, meta, &nav_links));
-                }
             }
         }
     }
@@ -28066,6 +28075,72 @@ export default function Home() {
             "Landing page should not wipe defaults on empty []:\n{}",
             fixed
         );
+    }
+
+    #[test]
+    fn navbar_missing_service_links_upgrades_to_uniform_industry_navbar() {
+        let dir = std::env::temp_dir().join(format!("axiom_nav_uni_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/components")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/dashboard")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/guests")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/pricing")).unwrap();
+        std::fs::write(dir.join("src/app/dashboard/page.tsx"), "export default function D() { return <div />; }").unwrap();
+        std::fs::write(dir.join("src/app/guests/page.tsx"), "export default function G() { return <div />; }").unwrap();
+        std::fs::write(dir.join("src/app/pricing/page.tsx"), "export default function P() { return <div />; }").unwrap();
+        std::fs::write(
+            dir.join("src/components/Navbar.tsx"),
+            "<nav className=\"bg-white\"><ul><li><a href=\"/\">Home</a></li><li><a href=\"/dashboard\">Dashboard</a></li><li><a href=\"/guests\">Guests</a></li></ul></nav>",
+        )
+        .unwrap();
+
+        let meta = detect_project_meta_and_profile(&dir);
+        ensure_complete_service_pages_and_shell(&dir, &meta);
+
+        let nav_after = std::fs::read_to_string(dir.join("src/components/Navbar.tsx")).unwrap();
+        assert!(
+            nav_after.contains("NAV_ITEMS")
+                && nav_after.contains("/pricing")
+                && nav_after.contains("/about")
+                && nav_after.contains("/account"),
+            "Navbar missing service routes must upgrade to unified NAV_ITEMS layout:\n{}",
+            nav_after
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn placeholder_homepage_with_unstyled_pricing_and_dead_faq_upgrades_to_rich_homepage() {
+        let dir = std::env::temp_dir().join(format!("axiom_home_up_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/app/pricing")).unwrap();
+        std::fs::create_dir_all(dir.join(".axiom")).unwrap();
+        std::fs::write(
+            dir.join(".axiom/service_intent.json"),
+            r#"{"includePricing":true,"pricingRationale":"SaaS","includeBlog":false,"blogRationale":"Ops","domainKey":"ecommerce","decidedBy":"qwen2.5-coder:7b"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/app/pricing/page.tsx"), "export default function P() { return <div />; }").unwrap();
+        std::fs::write(
+            dir.join("src/app/page.tsx"),
+            r#""use client";
+import { useEffect } from "react";
+export default function Home() {
+  useEffect(() => { fetch('/api/trustBarData'); }, []);
+  return <div><h1>StayPulse</h1><span>kpi1</span><p>Step One</p><p>Price: $99</p><li>Feature One</li><p>Question One?</p></div>;
+}
+"#,
+        )
+        .unwrap();
+
+        let meta = detect_project_meta_and_profile(&dir);
+        ensure_complete_service_pages_and_shell(&dir, &meta);
+
+        let home_after = std::fs::read_to_string(dir.join("src/app/page.tsx")).unwrap();
+        assert!(home_after.contains("openFaq"), "Upgraded homepage must have working FAQ accordion state:\n{}", home_after);
+        assert!(home_after.contains("Most Popular") && home_after.contains("$49"), "Upgraded homepage must have styled pricing tier cards:\n{}", home_after);
+        assert!(!home_after.contains("kpi1") && !home_after.contains("Question One?"), "Dummy placeholders must be gone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

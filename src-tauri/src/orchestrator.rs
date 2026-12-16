@@ -2563,6 +2563,19 @@ pub async fn validate_file_with_abstract_rules(
                     ));
                 }
             }
+            if path_lower == "src/app/page.tsx" || path_lower == "app/page.tsx" {
+                let low = trimmed.to_lowercase();
+                let dummy_hits = ["step one", "item one", "feature one", "question one?", "kpi1", "price: $99"]
+                    .iter()
+                    .filter(|m| low.contains(*m))
+                    .count();
+                if dummy_hits >= 2 {
+                    return Err(format!(
+                        "Landing page `{}` contains generic placeholder text (`Step One` / `Feature One` / `Question One?` / `kpi1`). Replace all placeholders with rich domain-authentic copy, styled pricing cards, and an interactive FAQ accordion.",
+                        file_path
+                    ));
+                }
+            }
         }
         // Reject dead Edit/Delete buttons that lack both an `onClick`/`type="submit"` handler and a wrapping `<Link>/<a>`
         let code_no_comments = strip_ts_js_comments_preserving_strings(trimmed);
