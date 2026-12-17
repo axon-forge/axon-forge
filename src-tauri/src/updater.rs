@@ -336,6 +336,118 @@ pub async fn check_desktop_update(api_host: Option<String>) -> Result<Value, Str
     }
 }
 
+pub fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return false;
+    }
+    let low = trimmed.to_lowercase();
+    if !(low.starts_with("https://") || low.starts_with("http://")) {
+        return false;
+    }
+    !trimmed.chars().any(|c| c.is_control() || c == '\r' || c == '\n')
+}
+
+pub fn pick_first_existing_browser<'a>(
+    candidates: &[(&'a str, std::path::PathBuf)],
+) -> Option<(&'a str, std::path::PathBuf)> {
+    candidates
+        .iter()
+        .find(|(_, p)| {
+            if cfg!(target_os = "macos") {
+                p.exists()
+            } else {
+                p.is_file()
+            }
+        })
+        .map(|(name, p)| (*name, p.clone()))
+}
+
+fn preferred_browser_candidates() -> Vec<(&'static str, std::path::PathBuf)> {
+    let mut out = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        let roots: Vec<std::path::PathBuf> = [
+            std::env::var_os("PROGRAMFILES"),
+            std::env::var_os("PROGRAMFILES(X86)"),
+            std::env::var_os("LOCALAPPDATA"),
+        ]
+        .into_iter()
+        .flatten()
+        .map(std::path::PathBuf::from)
+        .collect();
+
+        let order: [(&str, &str); 4] = [
+            ("chrome", r"Google\Chrome\Application\chrome.exe"),
+            ("firefox", r"Mozilla Firefox\firefox.exe"),
+            ("brave", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+            ("edge", r"Microsoft\Edge\Application\msedge.exe"),
+        ];
+        for (name, rel) in order {
+            for root in &roots {
+                out.push((name, root.join(rel)));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let order: [(&str, &str); 4] = [
+            ("chrome", "/Applications/Google Chrome.app"),
+            ("firefox", "/Applications/Firefox.app"),
+            ("brave", "/Applications/Brave Browser.app"),
+            ("edge", "/Applications/Microsoft Edge.app"),
+        ];
+        for (name, path) in order {
+            out.push((name, std::path::PathBuf::from(path)));
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let order: [(&str, &str); 7] = [
+            ("chrome", "/usr/bin/google-chrome"),
+            ("chrome", "/usr/bin/google-chrome-stable"),
+            ("chrome", "/usr/bin/chromium"),
+            ("firefox", "/usr/bin/firefox"),
+            ("brave", "/usr/bin/brave-browser"),
+            ("brave", "/usr/bin/brave"),
+            ("edge", "/usr/bin/microsoft-edge"),
+        ];
+        for (name, path) in order {
+            out.push((name, std::path::PathBuf::from(path)));
+        }
+    }
+    out
+}
+
+/// Opens an external HTTP(S) URL in the first installed preferred browser:
+/// Google Chrome -> Mozilla Firefox -> Brave -> Microsoft Edge.
+#[tauri::command]
+pub fn open_url_preferred_browser(url: String) -> Result<String, String> {
+    let trimmed = url.trim().to_string();
+    if !is_safe_http_url(&trimmed) {
+        return Err("INVALID_URL".to_string());
+    }
+    let Some((browser_name, browser_path)) = pick_first_existing_browser(&preferred_browser_candidates()) else {
+        return Err("NO_PREFERRED_BROWSER".to_string());
+    };
+
+    #[cfg(target_os = "macos")]
+    let spawn_res = std::process::Command::new("open")
+        .arg("-a")
+        .arg(&browser_path)
+        .arg(&trimmed)
+        .spawn();
+
+    #[cfg(not(target_os = "macos"))]
+    let spawn_res = std::process::Command::new(&browser_path)
+        .arg(&trimmed)
+        .spawn();
+
+    spawn_res
+        .map(|_| browser_name.to_string())
+        .map_err(|e| format!("SPAWN_FAILED: {}", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +502,45 @@ mod tests {
         let explicit_min = evaluate_desktop_version_status("0.1.60", "0.1.62", &recent_patch_list(), Some("0.1.61"), RELEASES_PAGE_URL, None, None);
         assert_eq!(explicit_min["status"], "update_required");
         assert_eq!(explicit_min["minRequiredVersion"], "0.1.61");
+    }
+
+    #[test]
+    fn test_preferred_browser_priority_chrome_firefox_brave_edge() {
+        let base = std::env::temp_dir().join(format!("axiom_upd_br_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let p_chrome = base.join("chrome.exe");
+        let p_firefox = base.join("firefox.exe");
+        let p_brave = base.join("brave.exe");
+        let p_edge = base.join("msedge.exe");
+        std::fs::write(&p_edge, b"edge").unwrap();
+        std::fs::write(&p_brave, b"brave").unwrap();
+
+        let candidates = vec![
+            ("chrome", p_chrome.clone()),
+            ("firefox", p_firefox.clone()),
+            ("brave", p_brave.clone()),
+            ("edge", p_edge.clone()),
+        ];
+
+        assert_eq!(pick_first_existing_browser(&candidates).unwrap().0, "brave");
+
+        std::fs::write(&p_firefox, b"ff").unwrap();
+        assert_eq!(pick_first_existing_browser(&candidates).unwrap().0, "firefox");
+
+        std::fs::write(&p_chrome, b"chrome").unwrap();
+        assert_eq!(pick_first_existing_browser(&candidates).unwrap().0, "chrome");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_is_safe_http_url_validation() {
+        assert!(is_safe_http_url("https://github.com/axon-forge/axon-forge/releases"));
+        assert!(is_safe_http_url("http://localhost:3000"));
+        assert!(!is_safe_http_url("javascript:alert(1)"));
+        assert!(!is_safe_http_url("file:///C:/Windows/win.ini"));
+        assert!(!is_safe_http_url("https://example.com\n--flag"));
     }
 }

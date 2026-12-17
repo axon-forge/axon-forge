@@ -657,9 +657,13 @@ window.electronAPI = {
   shell: {
     openExternal: async (url) => {
       try {
-        await invoke('plugin:opener|open_url', { url: url });
-      } catch (e) {
-        console.error("Failed to open external URL:", e);
+        await invoke('open_url_preferred_browser', { url });
+      } catch (_preferredErr) {
+        try {
+          await invoke('plugin:opener|open_url', { url });
+        } catch (e) {
+          console.error("Failed to open external URL:", e);
+        }
       }
     }
   },

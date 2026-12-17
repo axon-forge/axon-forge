@@ -436,6 +436,7 @@ pub fn run() {
             brand_logo::brand_logo_apply,
             updater::get_app_version,
             updater::check_desktop_update,
+            updater::open_url_preferred_browser,
             variant_cache::variant_get_project_state,
             variant_cache::variant_apply_color_palette,
             variant_cache::variant_apply_typography,
