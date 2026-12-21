@@ -77,8 +77,13 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
   const [neonRegion, setNeonRegion] = useState('aws-eu-central-1');
   const [customDatabaseUrl, setCustomDatabaseUrl] = useState('');
   const [runPrismaPush, setRunPrismaPush] = useState(true);
+  const [allowDestructivePush, setAllowDestructivePush] = useState(false);
+  const [bootstrapAdminEmail, setBootstrapAdminEmail] = useState('');
+  const [bootstrapAdminPassword, setBootstrapAdminPassword] = useState('');
+  const [showAdminBootstrap, setShowAdminBootstrap] = useState(false);
   const [syncLocalEnvKeys, setSyncLocalEnvKeys] = useState(true);
   const [customDomain, setCustomDomain] = useState('');
+  const [attachWildcardSubdomain, setAttachWildcardSubdomain] = useState(false);
   const [autoCloudflareDns, setAutoCloudflareDns] = useState(false);
   const [vercelTeamId, setVercelTeamId] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -86,6 +91,7 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
   const [upstashUrl, setUpstashUrl] = useState('');
   const [upstashToken, setUpstashToken] = useState('');
   const [redisUrl, setRedisUrl] = useState('');
+  const [blobReadWriteToken, setBlobReadWriteToken] = useState('');
 
   // Execution state
   const [isPublishing, setIsPublishing] = useState(false);
@@ -107,6 +113,9 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
     setPublishError(null);
     setPublishResult(null);
     setDomainVerifyInfo(null);
+    setAllowDestructivePush(false);
+    setAttachWildcardSubdomain(false);
+    setBootstrapAdminPassword('');
 
     window.electronAPI.publish
       .getPreflight(project.id)
@@ -203,13 +212,18 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
         customDatabaseUrl: dbMode === 'custom_url' ? customDatabaseUrl.trim() : null,
         neonRegion,
         runPrismaPush: preflight.hasPrisma && dbMode !== 'skip' && runPrismaPush,
+        allowDestructivePush: Boolean(preflight.hasPrisma && dbMode !== 'skip' && allowDestructivePush),
         customDomain: customDomain.trim() || null,
+        attachWildcardSubdomain: Boolean(customDomain.trim() && attachWildcardSubdomain),
         autoCloudflareDns: Boolean(customDomain.trim() && autoCloudflareDns && preflight.hasCloudflareToken),
         syncLocalEnvKeys,
         vercelTeamId: vercelTeamId.trim() || null,
         upstashRedisRestUrl: upstashUrl.trim() || null,
         upstashRedisRestToken: upstashToken.trim() || null,
-        redisUrl: redisUrl.trim() || null
+        redisUrl: redisUrl.trim() || null,
+        blobReadWriteToken: blobReadWriteToken.trim() || null,
+        bootstrapAdminEmail: bootstrapAdminEmail.trim() || null,
+        bootstrapAdminPassword: bootstrapAdminPassword.trim() || null
       });
       setPublishResult(result);
       if (typeof onPublished === 'function') {
@@ -747,15 +761,80 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                       )}
 
                       {dbMode !== 'skip' && (
-                        <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
-                          <input
-                            type="checkbox"
-                            checked={runPrismaPush}
-                            onChange={(e) => setRunPrismaPush(e.target.checked)}
-                            className="rounded border-slate-600 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
-                          />
-                          Run <code className="text-emerald-300">prisma db push</code> automatically to create tables
-                        </label>
+                        <div className="space-y-2.5 pt-1 border-t border-slate-700/60">
+                          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                            <input
+                              type="checkbox"
+                              checked={runPrismaPush}
+                              onChange={(e) => setRunPrismaPush(e.target.checked)}
+                              className="rounded border-slate-600 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
+                            />
+                            Sync Prisma schema automatically ({preflight.hasPrismaMigrations ? (
+                              <code className="text-emerald-300">prisma migrate deploy</code>
+                            ) : (
+                              <code className="text-emerald-300">prisma db push</code>
+                            )})
+                          </label>
+
+                          {runPrismaPush && (
+                            <>
+                              <p className="text-[11px] text-slate-400">
+                                {preflight.hasPrismaMigrations
+                                  ? 'Migrations detected in prisma/migrations — running safe prisma migrate deploy.'
+                                  : dbMode === 'neon' && !preflight.existingState?.neonProjectId
+                                  ? 'Fresh Neon database — initial prisma db push runs cleanly and directUrl is injected automatically.'
+                                  : 'Safe mode enabled — runs prisma db push without --accept-data-loss on existing databases unless checked below.'}
+                              </p>
+
+                              {!preflight.hasPrismaMigrations && (
+                                <label className="flex items-center gap-2 text-[11px] text-amber-300/90 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={allowDestructivePush}
+                                    onChange={(e) => setAllowDestructivePush(e.target.checked)}
+                                    className="rounded border-amber-500/40 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                                  />
+                                  Allow destructive schema push (<code className="text-amber-200">--accept-data-loss</code>)
+                                </label>
+                              )}
+
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setShowAdminBootstrap((v) => !v)}
+                                  className="text-xs text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1"
+                                >
+                                  {showAdminBootstrap ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                                  {showAdminBootstrap ? 'Hide Production Super-Admin Bootstrap' : 'Optional: Bootstrap Production Super-Admin'}
+                                </button>
+
+                                {showAdminBootstrap && (
+                                  <div className="mt-2 p-3 rounded-lg bg-slate-900/60 border border-slate-700/70 space-y-2">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      <input
+                                        type="email"
+                                        value={bootstrapAdminEmail}
+                                        onChange={(e) => setBootstrapAdminEmail(e.target.value)}
+                                        placeholder="admin@yourdomain.com"
+                                        className="input w-full font-mono text-xs"
+                                      />
+                                      <input
+                                        type="password"
+                                        value={bootstrapAdminPassword}
+                                        onChange={(e) => setBootstrapAdminPassword(e.target.value)}
+                                        placeholder="Password (min 8 chars)"
+                                        className="input w-full font-mono text-xs"
+                                      />
+                                    </div>
+                                    <p className="text-[11px] text-slate-500">
+                                      Creates or promotes one <code className="text-slate-300">SUPER_ADMIN</code> user in production via env vars (never saved to Git or disk).
+                                    </p>
+                                  </div>
+                                )}
+                              </div>
+                            </>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
@@ -864,6 +943,20 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                         )}
                       </div>
                     )}
+
+                    {/* Optional Vercel Blob Token */}
+                    <div className="pt-2 border-t border-slate-700/60 space-y-1.5">
+                      <label className="text-xs font-medium text-slate-300 block">
+                        Vercel Blob Token <span className="font-normal text-slate-500">(Optional — BLOB_READ_WRITE_TOKEN)</span>
+                      </label>
+                      <input
+                        type="password"
+                        value={blobReadWriteToken}
+                        onChange={(e) => setBlobReadWriteToken(e.target.value)}
+                        placeholder="vercel_blob_rw_..."
+                        className="input w-full font-mono text-xs"
+                      />
+                    </div>
                   </div>
 
                   {/* 4. Custom Domain & Optional Cloudflare Auto-DNS */}
@@ -909,6 +1002,22 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                         </button>
                       )}
                     </div>
+                    <label
+                      className={`flex items-center gap-2 text-xs ${
+                        customDomain.trim()
+                          ? 'text-slate-300 cursor-pointer'
+                          : 'text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!customDomain.trim()}
+                        checked={attachWildcardSubdomain}
+                        onChange={(e) => setAttachWildcardSubdomain(e.target.checked)}
+                        className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                      />
+                      Also attach wildcard subdomain (<code className="text-indigo-300">*.{customDomain.trim() || 'domain.com'}</code>) &amp; set <code className="text-indigo-300">ENABLE_SUBDOMAINS=true</code>
+                    </label>
                     {domainVerifyInfo && (
                       <div
                         className={`p-2.5 rounded-lg text-xs border ${

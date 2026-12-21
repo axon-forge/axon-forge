@@ -51,6 +51,8 @@ pub struct PublishPreflight {
     pub has_neon_token: bool,
     pub has_cloudflare_token: bool,
     pub has_prisma: bool,
+    #[serde(default)]
+    pub has_prisma_migrations: bool,
     pub is_expo: bool,
     pub detected_env_keys: Vec<String>,
     pub existing_state: Option<PublishStateFile>,
@@ -84,6 +86,16 @@ pub struct PublishRequest {
     pub upstash_redis_rest_token: Option<String>,
     #[serde(default)]
     pub redis_url: Option<String>,
+    #[serde(default)]
+    pub allow_destructive_push: bool,
+    #[serde(default)]
+    pub blob_read_write_token: Option<String>,
+    #[serde(default)]
+    pub attach_wildcard_subdomain: bool,
+    #[serde(default)]
+    pub bootstrap_admin_email: Option<String>,
+    #[serde(default)]
+    pub bootstrap_admin_password: Option<String>,
 }
 
 fn default_db_mode() -> String {
@@ -557,18 +569,177 @@ pub async fn neon_provision_database_at(
     Ok((neon_project_id, pooled, direct))
 }
 
-async fn run_prisma_db_push(proj_dir: &Path, direct_db_url: &str) -> Result<String, String> {
+/// Returns true when `prisma/migrations` contains at least one migration subdirectory.
+pub fn has_prisma_migrations(proj_dir: &Path) -> bool {
+    let mig_dir = proj_dir.join("prisma").join("migrations");
+    let Ok(entries) = fs::read_dir(mig_dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| e.path().is_dir())
+}
+
+/// Ensures Vercel/Neon PostgreSQL Prisma readiness (idempotent):
+/// 1. Injects `directUrl = env("DIRECT_URL")` into PostgreSQL `datasource` block when missing and `use_direct_url` is true.
+/// 2. Ensures `package.json` runs `prisma generate` on `postinstall` and before `next build`.
+pub fn ensure_vercel_prisma_readiness(proj_dir: &Path, use_direct_url: bool) -> Vec<String> {
+    let mut notes = Vec::new();
+    let schema_path = proj_dir.join("prisma").join("schema.prisma");
+    if !schema_path.is_file() {
+        return notes;
+    }
+
+    if use_direct_url {
+        if let Ok(schema) = fs::read_to_string(&schema_path) {
+            let low = schema.to_lowercase();
+            let is_postgres = low.contains("\"postgresql\"") || low.contains("\"postgres\"");
+            let has_direct_url = schema.contains("directUrl");
+            if is_postgres && !has_direct_url && schema.contains("env(\"DATABASE_URL\")") {
+                let mut out_lines = Vec::new();
+                let mut injected = false;
+                let mut in_datasource = false;
+
+                for line in schema.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("datasource ") && trimmed.contains('{') {
+                        in_datasource = true;
+                    }
+                    if !injected
+                        && in_datasource
+                        && trimmed.contains("url")
+                        && trimmed.contains("env(\"DATABASE_URL\")")
+                    {
+                        if trimmed.ends_with('}') && trimmed.contains('{') {
+                            // Single-line datasource block
+                            if let Some(pos) = line.rfind('}') {
+                                let (head, tail) = line.split_at(pos);
+                                out_lines.push(format!(
+                                    "{} directUrl = env(\"DIRECT_URL\") {}",
+                                    head.trim_end(),
+                                    tail
+                                ));
+                                injected = true;
+                                in_datasource = false;
+                                continue;
+                            }
+                        } else {
+                            let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+                            out_lines.push(line.to_string());
+                            out_lines.push(format!("{}directUrl = env(\"DIRECT_URL\")", indent));
+                            injected = true;
+                            continue;
+                        }
+                    }
+                    if in_datasource && trimmed == "}" {
+                        in_datasource = false;
+                    }
+                    out_lines.push(line.to_string());
+                }
+
+                if injected {
+                    let mut next = out_lines.join("\n");
+                    if schema.ends_with('\n') {
+                        next.push('\n');
+                    }
+                    if fs::write(&schema_path, next).is_ok() {
+                        notes.push("Added directUrl = env(\"DIRECT_URL\") to prisma/schema.prisma".to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let pkg_path = proj_dir.join("package.json");
+    if pkg_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&pkg_path) {
+            if let Ok(mut pkg) = serde_json::from_str::<Value>(&raw) {
+                let mut changed = false;
+                if pkg.get("scripts").is_none() {
+                    if let Some(obj) = pkg.as_object_mut() {
+                        obj.insert("scripts".to_string(), json!({}));
+                    }
+                }
+                if let Some(scripts) = pkg.get_mut("scripts").and_then(|s| s.as_object_mut()) {
+                    let postinstall = scripts
+                        .get("postinstall")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !postinstall.contains("prisma generate") {
+                        scripts.insert("postinstall".to_string(), json!("prisma generate"));
+                        changed = true;
+                    }
+                    let build_cmd = scripts
+                        .get("build")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("next build");
+                    if build_cmd.contains("next build") && !build_cmd.contains("prisma generate") {
+                        scripts.insert(
+                            "build".to_string(),
+                            json!(format!("prisma generate && {}", build_cmd)),
+                        );
+                        changed = true;
+                    }
+                }
+                if changed {
+                    if let Ok(pretty) = serde_json::to_string_pretty(&pkg) {
+                        if fs::write(&pkg_path, pretty).is_ok() {
+                            notes.push("Ensured prisma generate in package.json scripts".to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    notes
+}
+
+/// Resolves the safest Prisma schema sync command args for production deploys:
+/// - Uses `prisma migrate deploy` when `prisma/migrations/<dir>` exists.
+/// - Otherwise uses `prisma db push --skip-generate`, appending `--accept-data-loss`
+///   only for fresh databases or explicit opt-in (`allow_destructive_push`).
+pub fn resolve_prisma_sync_args(
+    proj_dir: &Path,
+    is_fresh_db: bool,
+    allow_destructive_push: bool,
+) -> Vec<&'static str> {
+    if has_prisma_migrations(proj_dir) {
+        vec!["--no-install", "prisma", "migrate", "deploy"]
+    } else if is_fresh_db || allow_destructive_push {
+        vec![
+            "--no-install",
+            "prisma",
+            "db",
+            "push",
+            "--skip-generate",
+            "--accept-data-loss",
+        ]
+    } else {
+        vec!["--no-install", "prisma", "db", "push", "--skip-generate"]
+    }
+}
+
+async fn run_prisma_schema_sync(
+    proj_dir: &Path,
+    direct_db_url: &str,
+    is_fresh_db: bool,
+    allow_destructive_push: bool,
+) -> Result<(String, String), String> {
+    let npx_args = resolve_prisma_sync_args(proj_dir, is_fresh_db, allow_destructive_push);
+    let label = npx_args[1..].join(" ");
+
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let mut c = tokio::process::Command::new("cmd");
-        c.args(["/C", "npx", "--no-install", "prisma", "db", "push", "--skip-generate", "--accept-data-loss"]);
+        let mut full_args = vec!["/C", "npx"];
+        full_args.extend(npx_args.iter().copied());
+        c.args(full_args);
         c.creation_flags(0x08000000);
         c
     };
     #[cfg(not(target_os = "windows"))]
     let mut cmd = {
         let mut c = tokio::process::Command::new("npx");
-        c.args(["--no-install", "prisma", "db", "push", "--skip-generate", "--accept-data-loss"]);
+        c.args(npx_args.iter().copied());
         c
     };
 
@@ -578,16 +749,129 @@ async fn run_prisma_db_push(proj_dir: &Path, direct_db_url: &str) -> Result<Stri
 
     let out = tokio::time::timeout(Duration::from_secs(90), cmd.output())
         .await
-        .map_err(|_| "prisma db push timed out after 90s".to_string())?
-        .map_err(|e| format!("Failed spawning prisma db push: {}", e))?;
+        .map_err(|_| format!("{} timed out after 90s", label))?
+        .map_err(|e| format!("Failed spawning {}: {}", label, e))?;
 
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
-        Ok(stdout)
+        Ok((label, stdout))
     } else {
         Err(format!(
-            "prisma db push failed: {}",
+            "{} failed: {}",
+            label,
+            if !stderr.is_empty() { stderr } else { stdout }
+        ))
+    }
+}
+
+async fn run_production_admin_bootstrap(
+    proj_dir: &Path,
+    direct_db_url: &str,
+    email: &str,
+    password: &str,
+) -> Result<(), String> {
+    let clean_email = email.trim().to_lowercase();
+    if clean_email.is_empty() || !clean_email.contains('@') {
+        return Err("Bootstrap admin email is invalid.".to_string());
+    }
+    if password.len() < 8 {
+        return Err("Bootstrap admin password must be at least 8 characters.".to_string());
+    }
+
+    let script = r#"
+const { PrismaClient, Prisma } = require('@prisma/client');
+let bcrypt;
+try { bcrypt = require('bcryptjs'); } catch { bcrypt = require('bcrypt'); }
+(async () => {
+  const email = (process.env.AXON_BOOTSTRAP_EMAIL || '').trim().toLowerCase();
+  const password = process.env.AXON_BOOTSTRAP_PASSWORD || '';
+  if (!email || password.length < 8) {
+    throw new Error('Invalid bootstrap credentials');
+  }
+  const models = (Prisma && Prisma.dmmf && Prisma.dmmf.datamodel && Prisma.dmmf.datamodel.models) || [];
+  const userModel = models.find((m) => m.name === 'User');
+  if (!userModel) {
+    throw new Error('Prisma schema has no User model');
+  }
+  const fieldNames = new Set(userModel.fields.map((f) => f.name));
+  const hash = await bcrypt.hash(password, 12);
+  const updateData = {};
+  const createData = { email };
+  if (fieldNames.has('role')) {
+    updateData.role = 'SUPER_ADMIN';
+    createData.role = 'SUPER_ADMIN';
+  }
+  if (fieldNames.has('passwordHash')) {
+    updateData.passwordHash = hash;
+    createData.passwordHash = hash;
+  } else if (fieldNames.has('password')) {
+    updateData.password = hash;
+    createData.password = hash;
+  } else {
+    throw new Error('User model has neither passwordHash nor password field');
+  }
+  if (fieldNames.has('name')) {
+    createData.name = 'Super Admin';
+  }
+  if (fieldNames.has('emailVerified')) {
+    const f = userModel.fields.find((x) => x.name === 'emailVerified');
+    if (f && f.type === 'Boolean') {
+      updateData.emailVerified = true;
+      createData.emailVerified = true;
+    } else if (f && f.type === 'DateTime') {
+      updateData.emailVerified = new Date();
+      createData.emailVerified = new Date();
+    }
+  }
+  const prisma = new PrismaClient();
+  try {
+    await prisma.user.upsert({
+      where: { email },
+      update: updateData,
+      create: createData,
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+})().catch((err) => {
+  console.error(err && err.message ? err.message : String(err));
+  process.exit(1);
+});
+"#;
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("node");
+        c.args(["-e", script]);
+        c.creation_flags(0x08000000);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("node");
+        c.args(["-e", script]);
+        c
+    };
+
+    cmd.current_dir(proj_dir)
+        .env("DATABASE_URL", direct_db_url)
+        .env("DIRECT_URL", direct_db_url)
+        .env("AXON_BOOTSTRAP_EMAIL", &clean_email)
+        .env("AXON_BOOTSTRAP_PASSWORD", password);
+
+    let out = tokio::time::timeout(Duration::from_secs(45), cmd.output())
+        .await
+        .map_err(|_| "Production admin bootstrap timed out after 45s".to_string())?
+        .map_err(|e| format!("Failed spawning node for admin bootstrap: {}", e))?;
+
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Err(format!(
+            "Admin bootstrap failed: {}",
             if !stderr.is_empty() { stderr } else { stdout }
         ))
     }
@@ -826,6 +1110,7 @@ pub fn publish_get_preflight(project_id: String) -> Result<PublishPreflight, Str
     let has_neon_token = get_token("neon-token".to_string()).success;
     let has_cloudflare_token = get_token("cloudflare-token".to_string()).success;
     let has_prisma = proj_dir.join("prisma").join("schema.prisma").is_file();
+    let has_prisma_migrations = has_prisma && has_prisma_migrations(&proj_dir);
     let is_expo = crate::templates_expo::is_expo_project_dir(&proj_dir);
     let existing_state = load_publish_state(&proj_dir);
 
@@ -863,6 +1148,7 @@ pub fn publish_get_preflight(project_id: String) -> Result<PublishPreflight, Str
         has_neon_token,
         has_cloudflare_token,
         has_prisma,
+        has_prisma_migrations,
         is_expo,
         detected_env_keys,
         existing_state,
@@ -917,6 +1203,12 @@ pub async fn publish_project_fullstack(
     let prep_notes = prepare_project_for_vercel_publish(&proj_dir)?;
     for n in prep_notes {
         warnings.push(n);
+    }
+    if has_prisma {
+        let prisma_notes = ensure_vercel_prisma_readiness(&proj_dir, req.db_mode != "skip");
+        for n in prisma_notes {
+            warnings.push(n);
+        }
     }
 
     emit_progress("github", 15, "Authenticating with GitHub...");
@@ -1007,6 +1299,7 @@ pub async fn publish_project_fullstack(
     let mut pooled_db_url: Option<String> = None;
     let mut direct_db_url: Option<String> = None;
     let mut prisma_pushed = false;
+    let is_fresh_db = req.db_mode == "neon" && state.neon_project_id.is_none();
 
     if has_prisma && req.db_mode != "skip" {
         if req.db_mode == "neon" {
@@ -1048,10 +1341,26 @@ pub async fn publish_project_fullstack(
 
         if req.run_prisma_push {
             if let Some(ref direct) = direct_db_url {
-                emit_progress("prisma", 52, "Syncing Prisma schema to PostgreSQL (prisma db push)...");
-                match run_prisma_db_push(&proj_dir, direct).await {
-                    Ok(_) => prisma_pushed = true,
-                    Err(e) => warnings.push(format!("Prisma db push warning (continuing deploy): {}", e)),
+                let sync_args = resolve_prisma_sync_args(&proj_dir, is_fresh_db, req.allow_destructive_push);
+                let sync_label = sync_args[1..].join(" ");
+                emit_progress("prisma", 52, &format!("Syncing Prisma schema to PostgreSQL ({})...", sync_label));
+                match run_prisma_schema_sync(&proj_dir, direct, is_fresh_db, req.allow_destructive_push).await {
+                    Ok((used_label, _)) => {
+                        prisma_pushed = true;
+                        warnings.push(format!("Prisma schema synced via `{}`", used_label));
+                    }
+                    Err(e) => warnings.push(format!("Prisma schema sync warning (continuing deploy): {}", e)),
+                }
+
+                // Optional production Super-Admin bootstrap (credentials passed strictly via env vars)
+                let admin_email = req.bootstrap_admin_email.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty());
+                let admin_password = req.bootstrap_admin_password.as_deref().filter(|s| !s.is_empty());
+                if let (Some(email), Some(password)) = (admin_email, admin_password) {
+                    emit_progress("prisma", 57, "Bootstrapping production Super-Admin account...");
+                    match run_production_admin_bootstrap(&proj_dir, direct, email, password).await {
+                        Ok(()) => warnings.push(format!("Production Super-Admin account ready for {}", email)),
+                        Err(e) => warnings.push(format!("Super-Admin bootstrap warning (continuing deploy): {}", e)),
+                    }
                 }
             }
         }
@@ -1105,6 +1414,16 @@ pub async fn publish_project_fullstack(
     }
     if let Some(r) = req.redis_url.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
         env_vars.insert("REDIS_URL".to_string(), r.to_string());
+    }
+    if let Some(b) = req.blob_read_write_token.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        env_vars.insert("BLOB_READ_WRITE_TOKEN".to_string(), b.to_string());
+    }
+    if req.attach_wildcard_subdomain {
+        if let Some(ref dom) = clean_custom_domain {
+            let root = dom.strip_prefix("*.").unwrap_or(dom);
+            env_vars.insert("ENABLE_SUBDOMAINS".to_string(), "true".to_string());
+            env_vars.insert("NEXT_PUBLIC_ROOT_DOMAIN".to_string(), root.to_string());
+        }
     }
 
     let mut env_keys_synced: Vec<String> = env_vars.keys().cloned().collect();
@@ -1263,6 +1582,42 @@ pub async fn publish_project_fullstack(
                 state.domain_verified = domain_verified;
             }
             Err(e) => warnings.push(format!("Custom domain warning: {}", e)),
+        }
+
+        if req.attach_wildcard_subdomain {
+            let wildcard = if dom.starts_with("*.") {
+                dom.clone()
+            } else {
+                format!("*.{}", dom)
+            };
+            emit_progress("domain", 98, &format!("Attaching wildcard subdomain {} on Vercel...", wildcard));
+            match vercel_attach_domain_at(
+                &client,
+                VERCEL_API_BASE,
+                &vercel_token,
+                &vp_id,
+                &wildcard,
+                req.vercel_team_id.as_deref(),
+            )
+            .await
+            {
+                Ok((_w_verified, w_recs)) => {
+                    for rec in w_recs {
+                        let dup = dns_records.iter().any(|r| {
+                            r.record_type == rec.record_type && r.name == rec.name && r.value == rec.value
+                        });
+                        if !dup {
+                            dns_records.push(rec);
+                        }
+                    }
+                    warnings.push(format!(
+                        "Wildcard domain {} attached on Vercel (ENABLE_SUBDOMAINS=true, NEXT_PUBLIC_ROOT_DOMAIN={})",
+                        wildcard,
+                        dom.strip_prefix("*.").unwrap_or(dom)
+                    ));
+                }
+                Err(e) => warnings.push(format!("Wildcard domain ({}) warning: {}", wildcard, e)),
+            }
         }
     }
 
@@ -1576,5 +1931,98 @@ mod tests {
         assert!(!verified);
         assert_eq!(dns[0].record_type, "CNAME");
         assert_eq!(dns[1].record_type, "TXT");
+    }
+
+    #[test]
+    fn test_ensure_vercel_prisma_readiness_injects_direct_url_and_scripts() {
+        let dir = std::env::temp_dir().join(format!("axiom-prisma-ready-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("prisma")).unwrap();
+
+        // Multi-line PostgreSQL schema without directUrl
+        let schema_multi = concat!(
+            "datasource db {\n",
+            "  provider = \"postgresql\"\n",
+            "  url      = env(\"DATABASE_URL\")\n",
+            "}\n"
+        );
+        fs::write(dir.join("prisma/schema.prisma"), schema_multi).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"demo","scripts":{"build":"next build"}}"#,
+        )
+        .unwrap();
+
+        let notes = ensure_vercel_prisma_readiness(&dir, true);
+        assert_eq!(notes.len(), 2, "expected directUrl + package.json notes, got: {:?}", notes);
+
+        let updated_schema = fs::read_to_string(dir.join("prisma/schema.prisma")).unwrap();
+        assert!(updated_schema.contains("directUrl = env(\"DIRECT_URL\")"));
+
+        let pkg: Value = serde_json::from_str(&fs::read_to_string(dir.join("package.json")).unwrap()).unwrap();
+        assert_eq!(pkg["scripts"]["postinstall"].as_str(), Some("prisma generate"));
+        assert_eq!(pkg["scripts"]["build"].as_str(), Some("prisma generate && next build"));
+
+        // Idempotent second run
+        let notes2 = ensure_vercel_prisma_readiness(&dir, true);
+        assert!(notes2.is_empty(), "expected idempotent second run, got: {:?}", notes2);
+
+        // Single-line PostgreSQL schema
+        fs::write(
+            dir.join("prisma/schema.prisma"),
+            "datasource db { provider = \"postgresql\" url = env(\"DATABASE_URL\") }\n",
+        )
+        .unwrap();
+        let notes3 = ensure_vercel_prisma_readiness(&dir, true);
+        assert!(!notes3.is_empty());
+        let updated_single = fs::read_to_string(dir.join("prisma/schema.prisma")).unwrap();
+        assert!(updated_single.contains("directUrl = env(\"DIRECT_URL\") }"));
+
+        // SQLite schema stays untouched when directUrl is missing
+        fs::write(
+            dir.join("prisma/schema.prisma"),
+            "datasource db {\n  provider = \"sqlite\"\n  url      = env(\"DATABASE_URL\")\n}\n",
+        )
+        .unwrap();
+        let notes4 = ensure_vercel_prisma_readiness(&dir, true);
+        assert!(notes4.is_empty());
+        let sqlite_schema = fs::read_to_string(dir.join("prisma/schema.prisma")).unwrap();
+        assert!(!sqlite_schema.contains("directUrl"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_resolve_prisma_sync_args_prefers_migrations_and_guards_data_loss() {
+        let dir = std::env::temp_dir().join(format!("axiom-prisma-sync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("prisma/migrations")).unwrap();
+
+        // Empty migrations dir: safe db push on existing DB (no --accept-data-loss)
+        assert_eq!(
+            resolve_prisma_sync_args(&dir, false, false),
+            vec!["--no-install", "prisma", "db", "push", "--skip-generate"]
+        );
+
+        // Fresh DB allows --accept-data-loss
+        assert_eq!(
+            resolve_prisma_sync_args(&dir, true, false),
+            vec!["--no-install", "prisma", "db", "push", "--skip-generate", "--accept-data-loss"]
+        );
+
+        // Explicit opt-in allows --accept-data-loss
+        assert_eq!(
+            resolve_prisma_sync_args(&dir, false, true),
+            vec!["--no-install", "prisma", "db", "push", "--skip-generate", "--accept-data-loss"]
+        );
+
+        // Migration subdirectory switches to prisma migrate deploy
+        fs::create_dir_all(dir.join("prisma/migrations/20261221_init")).unwrap();
+        assert_eq!(
+            resolve_prisma_sync_args(&dir, true, true),
+            vec!["--no-install", "prisma", "migrate", "deploy"]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
