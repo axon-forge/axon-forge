@@ -18945,6 +18945,19 @@ fn detect_project_meta_and_profile(proj_dir: &std::path::Path) -> ProjectService
             }
         }
     }
+    if let Ok(raw) = std::fs::read_to_string(proj_dir.join(".axiom/brand-logo.json")) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(bn) = val
+                .get("brief")
+                .and_then(|b| b.get("brandName"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                proj_name = bn.to_string();
+            }
+        }
+    }
     if let Ok(raw) = std::fs::read_to_string(proj_dir.join(".axiom/live_builder_guide.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             if let Some(cat) = val.get("projectSpecification").and_then(|s| s.get("category")).and_then(|c| c.as_str()) {

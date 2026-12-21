@@ -96,6 +96,14 @@ pub struct PublishRequest {
     pub bootstrap_admin_email: Option<String>,
     #[serde(default)]
     pub bootstrap_admin_password: Option<String>,
+    #[serde(default)]
+    pub google_client_id: Option<String>,
+    #[serde(default)]
+    pub google_client_secret: Option<String>,
+    #[serde(default)]
+    pub github_id: Option<String>,
+    #[serde(default)]
+    pub github_secret: Option<String>,
 }
 
 fn default_db_mode() -> String {
@@ -1417,6 +1425,18 @@ pub async fn publish_project_fullstack(
     }
     if let Some(b) = req.blob_read_write_token.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
         env_vars.insert("BLOB_READ_WRITE_TOKEN".to_string(), b.to_string());
+    }
+    if let Some(gid) = req.google_client_id.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        env_vars.insert("GOOGLE_CLIENT_ID".to_string(), gid.to_string());
+    }
+    if let Some(gsec) = req.google_client_secret.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        env_vars.insert("GOOGLE_CLIENT_SECRET".to_string(), gsec.to_string());
+    }
+    if let Some(ghid) = req.github_id.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        env_vars.insert("GITHUB_ID".to_string(), ghid.to_string());
+    }
+    if let Some(ghsec) = req.github_secret.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        env_vars.insert("GITHUB_SECRET".to_string(), ghsec.to_string());
     }
     if req.attach_wildcard_subdomain {
         if let Some(ref dom) = clean_custom_domain {

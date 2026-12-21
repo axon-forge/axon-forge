@@ -92,6 +92,11 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
   const [upstashToken, setUpstashToken] = useState('');
   const [redisUrl, setRedisUrl] = useState('');
   const [blobReadWriteToken, setBlobReadWriteToken] = useState('');
+  const [showAuthSetup, setShowAuthSetup] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState('');
+  const [googleClientSecret, setGoogleClientSecret] = useState('');
+  const [githubClientId, setGithubClientId] = useState('');
+  const [githubClientSecret, setGithubClientSecret] = useState('');
 
   // Execution state
   const [isPublishing, setIsPublishing] = useState(false);
@@ -116,6 +121,8 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
     setAllowDestructivePush(false);
     setAttachWildcardSubdomain(false);
     setBootstrapAdminPassword('');
+    setGoogleClientSecret('');
+    setGithubClientSecret('');
 
     window.electronAPI.publish
       .getPreflight(project.id)
@@ -223,7 +230,11 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
         redisUrl: redisUrl.trim() || null,
         blobReadWriteToken: blobReadWriteToken.trim() || null,
         bootstrapAdminEmail: bootstrapAdminEmail.trim() || null,
-        bootstrapAdminPassword: bootstrapAdminPassword.trim() || null
+        bootstrapAdminPassword: bootstrapAdminPassword.trim() || null,
+        googleClientId: googleClientId.trim() || null,
+        googleClientSecret: googleClientSecret.trim() || null,
+        githubId: githubClientId.trim() || null,
+        githubSecret: githubClientSecret.trim() || null
       });
       setPublishResult(result);
       if (typeof onPublished === 'function') {
@@ -956,6 +967,118 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                         placeholder="vercel_blob_rw_..."
                         className="input w-full font-mono text-xs"
                       />
+                    </div>
+
+                    {/* OAuth & Auth Setup (Google / GitHub) + Copy-Paste Callbacks & Guide */}
+                    <div className="pt-2 border-t border-slate-700/60 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs font-medium text-slate-300">
+                          OAuth Sign-In <span className="font-normal text-slate-500">(Google / GitHub)</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowAuthSetup((v) => !v)}
+                          className="text-xs text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1"
+                        >
+                          {showAuthSetup ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          {showAuthSetup ? 'Hide Auth Setup' : 'Configure Google / GitHub OAuth'}
+                        </button>
+                      </div>
+
+                      {showAuthSetup && (() => {
+                        const cleanDom = customDomain.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+                        const prodOrigin = cleanDom
+                          ? `https://${cleanDom}`
+                          : `https://${(repoName || 'your-app').trim()}.vercel.app`;
+                        const localGoogleCb = 'http://localhost:3000/api/auth/callback/google';
+                        const prodGoogleCb = `${prodOrigin}/api/auth/callback/google`;
+                        const localGithubCb = 'http://localhost:3000/api/auth/callback/github';
+                        const prodGithubCb = `${prodOrigin}/api/auth/callback/github`;
+
+                        return (
+                          <div className="p-3 rounded-lg bg-slate-900/65 border border-slate-700/70 space-y-3 text-xs">
+                            {/* Copy-paste callback URLs */}
+                            <div className="space-y-1.5">
+                              <p className="text-[11px] font-semibold text-indigo-300">
+                                Copy-Paste Callback URLs (Redirect URIs)
+                              </p>
+                              {[
+                                { key: 'g-local', label: 'Google (Local)', val: localGoogleCb },
+                                { key: 'g-prod', label: 'Google (Prod)', val: prodGoogleCb },
+                                { key: 'gh-local', label: 'GitHub (Local)', val: localGithubCb },
+                                { key: 'gh-prod', label: 'GitHub (Prod)', val: prodGithubCb }
+                              ].map((item) => (
+                                <div key={item.key} className="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded px-2 py-1">
+                                  <span className="text-[10px] text-slate-400 shrink-0 w-24">{item.label}</span>
+                                  <code className="text-[10px] text-emerald-300 truncate flex-1">{item.val}</code>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(item.val, item.key)}
+                                    className="p-1 rounded hover:bg-slate-800 text-slate-300 shrink-0"
+                                    title="Copy URL"
+                                  >
+                                    {copiedKey === item.key ? (
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+
+                            {/* Google Keys */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={googleClientId}
+                                onChange={(e) => setGoogleClientId(e.target.value)}
+                                placeholder="GOOGLE_CLIENT_ID"
+                                className="input w-full font-mono text-xs"
+                              />
+                              <input
+                                type="password"
+                                value={googleClientSecret}
+                                onChange={(e) => setGoogleClientSecret(e.target.value)}
+                                placeholder="GOOGLE_CLIENT_SECRET"
+                                className="input w-full font-mono text-xs"
+                              />
+                            </div>
+
+                            {/* GitHub Keys */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={githubClientId}
+                                onChange={(e) => setGithubClientId(e.target.value)}
+                                placeholder="GITHUB_ID (OAuth Client ID)"
+                                className="input w-full font-mono text-xs"
+                              />
+                              <input
+                                type="password"
+                                value={githubClientSecret}
+                                onChange={(e) => setGithubClientSecret(e.target.value)}
+                                placeholder="GITHUB_SECRET"
+                                className="input w-full font-mono text-xs"
+                              />
+                            </div>
+
+                            {/* Built-in step-by-step guide */}
+                            <div className="p-2.5 rounded bg-slate-950/60 border border-slate-800 text-[11px] text-slate-400 space-y-1.5 leading-relaxed">
+                              <p className="font-semibold text-slate-200">Quick Setup Guide</p>
+                              <p>
+                                <strong className="text-slate-300">Google:</strong> Open Google Cloud Console → APIs &amp; Services → OAuth consent screen → Credentials → Create OAuth client ID (Web application). Add <code className="text-indigo-300">http://localhost:3000</code> and <code className="text-indigo-300">{prodOrigin}</code> to Authorized Origins, and paste the two Google Redirect URIs above.
+                              </p>
+                              <p>
+                                <strong className="text-slate-300">GitHub:</strong> Open GitHub → Settings → Developer settings → OAuth Apps → New OAuth App. Set Homepage URL to <code className="text-indigo-300">{prodOrigin}</code> and Authorization callback URL to the GitHub Callback URL above.
+                              </p>
+                              <p className="text-slate-500">
+                                Note: Email/password (Credentials) works automatically out of the box using PostgreSQL + NEXTAUTH_SECRET. Any OAuth keys entered here are encrypted and pushed to Vercel automatically.
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 

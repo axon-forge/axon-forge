@@ -61,6 +61,8 @@ pub struct BrandBrief {
     pub motif: String,
     pub monogram: String,
     pub corner_radius: u16,
+    #[serde(default = "default_true")]
+    pub show_tagline: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -462,10 +464,15 @@ pub fn derive_deterministic_brief(name: &str, description: &str, extra_prompt: O
         bg_color: bg.to_string(),
         motif: motif.to_string(),
         corner_radius: 26,
+        show_tagline: true,
     }
 }
 
-pub fn sanitize_brand_brief(mut raw: BrandBrief, fallback: &BrandBrief) -> BrandBrief {
+pub fn sanitize_brand_brief_with_options(
+    mut raw: BrandBrief,
+    fallback: &BrandBrief,
+    allow_empty_tagline: bool,
+) -> BrandBrief {
     raw.brand_name = raw.brand_name.trim().to_string();
     if raw.brand_name.is_empty() {
         raw.brand_name = fallback.brand_name.clone();
@@ -475,7 +482,7 @@ pub fn sanitize_brand_brief(mut raw: BrandBrief, fallback: &BrandBrief) -> Brand
     }
 
     raw.tagline = raw.tagline.trim().to_string();
-    if raw.tagline.is_empty() {
+    if raw.tagline.is_empty() && !allow_empty_tagline && raw.show_tagline {
         raw.tagline = fallback.tagline.clone();
     }
     if raw.tagline.len() > 64 {
@@ -523,6 +530,10 @@ pub fn sanitize_brand_brief(mut raw: BrandBrief, fallback: &BrandBrief) -> Brand
 
     raw.corner_radius = raw.corner_radius.min(48);
     raw
+}
+
+pub fn sanitize_brand_brief(raw: BrandBrief, fallback: &BrandBrief) -> BrandBrief {
+    sanitize_brand_brief_with_options(raw, fallback, false)
 }
 
 // ==================== OPTIONAL LOCAL OLLAMA BRIEF GENERATOR ====================
@@ -656,6 +667,7 @@ async fn generate_brief_via_ollama(
             .and_then(|v| v.as_u64())
             .map(|n| n as u16)
             .unwrap_or(fallback.corner_radius),
+        show_tagline: fallback.show_tagline,
     };
 
     Ok(sanitize_brand_brief(candidate, fallback))
@@ -862,6 +874,7 @@ fn render_wordmark_svg(brief: &BrandBrief, mark_svg: &str, dark_mode: bool) -> S
     let title_color = if dark_mode { "#F8FAFC" } else { "#0F172A" };
     let sub_color = if dark_mode { "#94A3B8" } else { "#475569" };
     let name_esc = xml_escape(&brief.brand_name);
+    let show_sub = brief.show_tagline && !brief.tagline.trim().is_empty();
     let tag_short: String = brief.tagline.chars().take(34).collect();
     let tag_esc = xml_escape(&tag_short);
 
@@ -878,20 +891,33 @@ fn render_wordmark_svg(brief: &BrandBrief, mark_svg: &str, dark_mode: bool) -> S
         34
     };
 
+    let (title_y, tag_svg) = if show_sub {
+        (
+            52,
+            format!(
+                r##"
+  <text x="105" y="75" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="500" fill="{sc}">{tag}</text>"##,
+                sc = sub_color,
+                tag = tag_esc
+            ),
+        )
+    } else {
+        (60, String::new())
+    };
+
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 96" width="420" height="96" role="img" aria-label="{name}">
   <g transform="translate(8, 8) scale(0.625)">
     {inner}
   </g>
-  <text x="104" y="52" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="{fs}" font-weight="800" letter-spacing="-0.6" fill="{tc}">{name}</text>
-  <text x="105" y="75" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="500" fill="{sc}">{tag}</text>
+  <text x="104" y="{ty}" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="{fs}" font-weight="800" letter-spacing="-0.6" fill="{tc}">{name}</text>{tag_svg}
 </svg>"##,
         name = name_esc,
         inner = inner_mark,
+        ty = title_y,
         fs = font_size,
         tc = title_color,
-        sc = sub_color,
-        tag = tag_esc
+        tag_svg = tag_svg
     )
 }
 
@@ -986,6 +1012,18 @@ fn render_og_image_svg(brief: &BrandBrief, mark_svg: &str) -> String {
         19
     };
 
+    let show_og_tag = brief.show_tagline && !brief.tagline.trim().is_empty();
+    let tag_svg = if show_og_tag {
+        format!(
+            r##"<text x="382" y="{tag_y}" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="{tag_fs}" font-weight="400" fill="#CBD5E1">{tag}</text>"##,
+            tag_y = tag_y,
+            tag_fs = tag_fs,
+            tag = tag_esc
+        )
+    } else {
+        String::new()
+    };
+
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" role="img" aria-label="{name}">
   <defs>
@@ -1012,18 +1050,16 @@ fn render_og_image_svg(brief: &BrandBrief, mark_svg: &str) -> String {
   <rect x="380" y="188" width="{pill_w}" height="34" rx="17" fill="{p}" fill-opacity="0.18" stroke="{p}" stroke-opacity="0.45"/>
   <text x="{pill_cx}" y="210" text-anchor="middle" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="1.6" fill="{a}">{ind}</text>
   {title_svg}
-  <text x="382" y="{tag_y}" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="{tag_fs}" font-weight="400" fill="#CBD5E1">{tag}</text>
+  {tag_svg}
   <rect x="380" y="{bar_y}" width="120" height="6" rx="3" fill="{p}"/>
   <rect x="510" y="{bar_y}" width="48" height="6" rx="3" fill="{s}"/>
 </svg>"##,
         name = name_esc,
-        tag = tag_esc,
         ind = ind_esc,
         pill_w = pill_w,
         pill_cx = pill_cx,
         title_svg = title_svg,
-        tag_y = tag_y,
-        tag_fs = tag_fs,
+        tag_svg = tag_svg,
         bar_y = bar_y,
         bg = brief.bg_color,
         p = brief.primary_color,
@@ -1256,6 +1292,53 @@ export default BrandLogo;
     )
 }
 
+/// Updates the brand `alt` and adjacent brand `<span>` text next to `<img src="/logo-mark.svg" ... />`
+/// in generated Navbar / DashboardLayout files so applying a new Brand Name updates live navigation immediately.
+fn patch_navbar_and_workspace_brand_name(proj_dir: &Path, brand_name: &str) -> Vec<String> {
+    let mut updated = Vec::new();
+    let safe_name = brand_name.replace('{', "").replace('}', "").trim().to_string();
+    if safe_name.is_empty() {
+        return updated;
+    }
+    let attr_safe = safe_name.replace('"', "&quot;");
+
+    let Ok(re_alt) = regex::Regex::new(r#"(<img\b[^>]*src=["']/logo-mark\.svg["'][^>]*\balt=)["'][^"']*["']"#) else {
+        return updated;
+    };
+    let Ok(re_span) = regex::Regex::new(
+        r#"(<img\b[^>]*src=["']/logo-mark\.svg["'][^>]*/>\s*(?:\{!collapsed\s*&&\s*)?<span\b[^>]*>)([^<{]+)(</span>)"#,
+    ) else {
+        return updated;
+    };
+
+    for rel in [
+        "src/components/Navbar.tsx",
+        "components/Navbar.tsx",
+        "src/app/dashboard/layout.tsx",
+        "app/dashboard/layout.tsx",
+    ] {
+        let fp = proj_dir.join(rel);
+        let Ok(src) = fs::read_to_string(&fp) else { continue };
+        if !src.contains("/logo-mark.svg") {
+            continue;
+        }
+        let step1 = re_alt
+            .replace_all(&src, |caps: &regex::Captures| {
+                format!("{}\"{}\"", &caps[1], attr_safe)
+            })
+            .to_string();
+        let step2 = re_span
+            .replace_all(&step1, |caps: &regex::Captures| {
+                format!("{}{}{}", &caps[1], safe_name, &caps[3])
+            })
+            .to_string();
+        if step2 != src && fs::write(&fp, step2).is_ok() {
+            updated.push(rel.to_string());
+        }
+    }
+    updated
+}
+
 /// Safely injects `icons` and `openGraph` fields into Next.js `export const metadata: Metadata = { ... };`
 /// only when not already present. Never breaks syntax.
 fn patch_nextjs_layout_metadata(proj_dir: &Path) -> Option<String> {
@@ -1463,6 +1546,10 @@ pub fn apply_brand_assets_to_dir(
                 files_written.push(rel);
             }
         }
+
+        for rel in patch_navbar_and_workspace_brand_name(proj_dir, &brief.brand_name) {
+            files_written.push(rel);
+        }
     }
 
     let state = BrandLogoState {
@@ -1550,7 +1637,7 @@ pub async fn brand_logo_generate(
 
     // Direct parametric update (user tweaked color / motif / radius / text in Studio)
     if let Some(override_brief) = req.brief_override {
-        let sanitized = sanitize_brand_brief(override_brief, &base_fallback);
+        let sanitized = sanitize_brand_brief_with_options(override_brief, &base_fallback, true);
         let variants = render_logo_variants(&sanitized);
         return Ok(BrandLogoGenerateResponse {
             brief: sanitized,
@@ -1628,7 +1715,7 @@ pub fn brand_logo_apply(req: BrandLogoApplyRequest) -> Result<BrandLogoApplyResp
 
     let (proj_name, proj_desc) = read_project_info(&req.project_id, &proj_dir);
     let fallback = derive_deterministic_brief(&proj_name, &proj_desc, None);
-    let clean_brief = sanitize_brand_brief(req.brief, &fallback);
+    let clean_brief = sanitize_brand_brief_with_options(req.brief, &fallback, true);
 
     let (files_written, warnings) = apply_brand_assets_to_dir(
         &proj_dir,
@@ -1679,6 +1766,7 @@ mod tests {
             motif: "unknown_shape".to_string(),
             monogram: "abc!!!".to_string(),
             corner_radius: 999,
+            show_tagline: true,
         };
         let clean = sanitize_brand_brief(dirty, &b);
         assert_eq!(clean.brand_name, "PulseLedger");
@@ -1816,5 +1904,55 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         // Must rasterize cleanly to 1200x630 PNG
         let png = rasterize_svg_to_png(og, 1200, 630).expect("wrapped OG PNG must rasterize");
         assert_eq!(&png[0..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    }
+
+    #[test]
+    fn test_brand_logo_can_hide_tagline_and_center_wordmark() {
+        let mut brief = derive_deterministic_brief("SVET NEGE", "mesto za brigu o sebi", None);
+        let with_tag = render_logo_variants(&brief);
+        assert!(with_tag[0].wordmark_dark_svg.contains("mesto za brigu o sebi"));
+        assert!(with_tag[0].wordmark_dark_svg.contains("y=\"52\""));
+        assert!(with_tag[0].og_image_svg.contains("mesto za brigu o sebi"));
+
+        brief.show_tagline = false;
+        let sanitized = sanitize_brand_brief_with_options(brief.clone(), &brief, true);
+        assert!(!sanitized.show_tagline);
+        let no_tag = render_logo_variants(&sanitized);
+        assert!(!no_tag[0].wordmark_dark_svg.contains("mesto za brigu o sebi"));
+        assert!(no_tag[0].wordmark_dark_svg.contains("y=\"60\""));
+        assert!(!no_tag[0].og_image_svg.contains("mesto za brigu o sebi"));
+    }
+
+    #[test]
+    fn test_apply_brand_assets_updates_navbar_brand_name() {
+        let dir = std::env::temp_dir().join(format!("axiom-logo-nav-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src/components")).unwrap();
+        fs::create_dir_all(dir.join("src/app/dashboard")).unwrap();
+        fs::write(
+            dir.join("src/components/Navbar.tsx"),
+            "<Link href=\"/\">\n  <img src=\"/logo-mark.svg\" alt=\"Old Name\" className=\"w-9 h-9\" />\n  <span className=\"font-bold\">Old Name</span>\n</Link>\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/app/dashboard/layout.tsx"),
+            "<Link href=\"/\">\n  <img src=\"/logo-mark.svg\" alt=\"Old Name\" className=\"w-9 h-9\" />\n  {!collapsed && <span className=\"font-bold\">Old Name</span>}\n</Link>\n",
+        )
+        .unwrap();
+
+        let patched = patch_navbar_and_workspace_brand_name(&dir, "SVET NEGE");
+        assert_eq!(patched.len(), 2);
+
+        let nav = fs::read_to_string(dir.join("src/components/Navbar.tsx")).unwrap();
+        assert!(nav.contains("alt=\"SVET NEGE\""));
+        assert!(nav.contains("<span className=\"font-bold\">SVET NEGE</span>"));
+        assert!(!nav.contains("Old Name"));
+
+        let dash = fs::read_to_string(dir.join("src/app/dashboard/layout.tsx")).unwrap();
+        assert!(dash.contains("alt=\"SVET NEGE\""));
+        assert!(dash.contains("{!collapsed && <span className=\"font-bold\">SVET NEGE</span>}"));
+        assert!(!dash.contains("Old Name"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

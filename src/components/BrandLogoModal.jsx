@@ -344,12 +344,25 @@ export default function BrandLogoModal({ isOpen, onClose, project, onApplied }) 
                     </div>
 
                     <div>
-                      <label className="text-[11px] text-slate-400 block mb-1">Tagline</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] text-slate-400">Tagline</label>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={brief.showTagline !== false}
+                            onChange={(e) => updateBriefField('showTagline', e.target.checked)}
+                            className="rounded border-slate-600 bg-slate-900 text-violet-500"
+                          />
+                          Show tagline
+                        </label>
+                      </div>
                       <input
                         type="text"
+                        disabled={brief.showTagline === false}
                         value={brief.tagline}
+                        placeholder={brief.showTagline === false ? 'Tagline hidden' : 'Short brand tagline'}
                         onChange={(e) => updateBriefField('tagline', e.target.value)}
-                        className="input w-full text-xs"
+                        className="input w-full text-xs disabled:opacity-45"
                       />
                     </div>
 
