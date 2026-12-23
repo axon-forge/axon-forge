@@ -677,115 +677,258 @@ pub fn project_get_files(project_id: String) -> GetFilesResult {
     GetFilesResult { success: true, files, error: None }
 }
 
+async fn run_git_in_dir(proj_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(args).current_dir(proj_dir);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    cmd.output()
+        .await
+        .map_err(|e| format!("Failed to run git {}: {}", args.join(" "), e))
+}
+
+fn ensure_safe_gitignore(proj_dir: &Path) {
+    let gi_path = proj_dir.join(".gitignore");
+    let required = [
+        "node_modules/",
+        ".next/",
+        "dist/",
+        "target/",
+        ".env",
+        ".env.local",
+        ".env*.local",
+        "*.log",
+    ];
+    let mut content = fs::read_to_string(&gi_path).unwrap_or_default();
+    let mut changed = false;
+    for entry in required {
+        if !content.lines().any(|l| l.trim() == entry) {
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            content.push_str(entry);
+            content.push('\n');
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = fs::write(&gi_path, content);
+    }
+}
+
+async fn ensure_git_repo_and_identity(proj_dir: &Path) -> Result<(), String> {
+    if !proj_dir.join(".git").exists() {
+        let init_out = run_git_in_dir(proj_dir, &["init"]).await?;
+        if !init_out.status.success() {
+            return Err(format!(
+                "git init failed: {}",
+                String::from_utf8_lossy(&init_out.stderr).trim()
+            ));
+        }
+        let _ = run_git_in_dir(proj_dir, &["branch", "-M", "main"]).await;
+    }
+    let has_email = run_git_in_dir(proj_dir, &["config", "user.email"])
+        .await
+        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false);
+    if !has_email {
+        let _ = run_git_in_dir(proj_dir, &["config", "user.email", "axiom-forge@localhost"]).await;
+    }
+    let has_name = run_git_in_dir(proj_dir, &["config", "user.name"])
+        .await
+        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false);
+    if !has_name {
+        let _ = run_git_in_dir(proj_dir, &["config", "user.name", "Axiom Forge"]).await;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn project_commit(project_id: String, message: Option<String>) -> Result<Value, String> {
     let proj_dir = get_project_path(&project_id);
-    
-    let mut git_add = tokio::process::Command::new("git");
-    git_add.arg("add").arg(".").current_dir(&proj_dir);
-    #[cfg(target_os = "windows")]
-    git_add.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    let _ = git_add.output().await;
-    
-    let msg = message.unwrap_or_else(|| format!("Axiom Forge checkpoint - {}", chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")));
-    
-    let mut git_commit = tokio::process::Command::new("git");
-    git_commit.arg("commit").arg("-m").arg(&msg).current_dir(&proj_dir);
-    #[cfg(target_os = "windows")]
-    git_commit.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    
-    match git_commit.output().await {
-        Ok(_) => Ok(serde_json::json!({ "success": true, "message": msg })),
-        Err(e) => Err(e.to_string()),
+    if !proj_dir.exists() {
+        return Err(format!("Project directory not found for '{}'.", project_id));
     }
+
+    ensure_git_repo_and_identity(&proj_dir).await?;
+    ensure_safe_gitignore(&proj_dir);
+    let _ = run_git_in_dir(
+        &proj_dir,
+        &["rm", "--cached", "--ignore-unmatch", ".env", ".env.local"],
+    )
+    .await;
+
+    let add_out = run_git_in_dir(&proj_dir, &["add", "-A"]).await?;
+    if !add_out.status.success() {
+        return Err(format!(
+            "git add failed: {}",
+            String::from_utf8_lossy(&add_out.stderr).trim()
+        ));
+    }
+
+    let msg = message.unwrap_or_else(|| {
+        format!(
+            "Axiom Forge checkpoint - {}",
+            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")
+        )
+    });
+
+    let commit_out = run_git_in_dir(&proj_dir, &["commit", "-m", &msg]).await?;
+    if commit_out.status.success() {
+        return Ok(serde_json::json!({ "success": true, "message": msg }));
+    }
+
+    let stdout = String::from_utf8_lossy(&commit_out.stdout);
+    let stderr = String::from_utf8_lossy(&commit_out.stderr);
+    let combined = format!("{}\n{}", stdout, stderr);
+    let low = combined.to_lowercase();
+    if low.contains("nothing to commit") || low.contains("nothing added to commit") {
+        return Ok(serde_json::json!({
+            "success": true,
+            "message": "Nothing new to commit — working tree clean."
+        }));
+    }
+
+    Err(format!("git commit failed: {}", combined.trim()))
 }
 
 #[tauri::command]
 pub async fn project_push_to_github(project_id: String) -> Result<Value, String> {
     let proj_dir = get_project_path(&project_id);
     if !proj_dir.exists() {
-        return Err("Project directory not found".to_string());
+        return Err(format!("Project directory not found for '{}'.", project_id));
     }
 
-    // 1. Get token from security key-ring
+    // 1. Ensure git repo + at least one commit exist
+    if !proj_dir.join(".git").exists() {
+        let _ = project_commit(project_id.clone(), Some("Initial commit via Axiom Forge".to_string())).await?;
+    }
+
+    // 2. Get GitHub token from keyring
     let token_res = get_token("github-token".to_string());
-    let token = token_res.value;
+    let token = token_res
+        .value
+        .filter(|s| !s.trim().is_empty());
 
-    // 2. Detect current branch
-    let mut git_branch = tokio::process::Command::new("git");
-    git_branch.arg("rev-parse").arg("--abbrev-ref").arg("HEAD").current_dir(&proj_dir);
-    #[cfg(target_os = "windows")]
-    git_branch.creation_flags(0x08000000);
-    
-    let branch_output = git_branch.output().await.map_err(|e| format!("Failed to detect git branch: {}", e))?;
-    let branch_name = String::from_utf8_lossy(&branch_output.stdout).trim().to_string();
-    if branch_name.is_empty() {
-        return Err("Failed to detect active git branch. Make sure the project is initialized with git.".to_string());
-    }
-
-    // 3. Get current origin URL
-    let mut git_url = tokio::process::Command::new("git");
-    git_url.arg("remote").arg("get-url").arg("origin").current_dir(&proj_dir);
-    #[cfg(target_os = "windows")]
-    git_url.creation_flags(0x08000000);
-    
-    let url_output = git_url.output().await;
-    let original_url = match url_output {
-        Ok(out) => {
-            if out.status.success() {
-                String::from_utf8_lossy(&out.stdout).trim().to_string()
-            } else {
-                "".to_string()
-            }
-        }
-        Err(_) => "".to_string(),
+    // 3. Detect active branch (fallback to "main")
+    let branch_output = run_git_in_dir(&proj_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    let raw_branch = String::from_utf8_lossy(&branch_output.stdout).trim().to_string();
+    let branch_name = if raw_branch.is_empty() || raw_branch == "HEAD" {
+        "main".to_string()
+    } else {
+        raw_branch
     };
 
+    // 4. Get current origin URL (or auto-create GitHub repo if missing)
+    let url_output = run_git_in_dir(&proj_dir, &["remote", "get-url", "origin"]).await;
+    let mut original_url = match url_output {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        _ => String::new(),
+    };
+
+    let mut clean_web_url: Option<String> = None;
+
     if original_url.is_empty() {
-        return Err("No remote origin detected. Please configure a GitHub remote first.".to_string());
+        let gh_token = token.clone().ok_or_else(|| {
+            "No GitHub remote is configured and your GitHub token is missing. Add it in Settings first."
+                .to_string()
+        })?;
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .user_agent("Axiom-Forge-Desktop/1.0")
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let user_resp = client
+            .get("https://api.github.com/user")
+            .bearer_auth(&gh_token)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| format!("GitHub authentication request failed: {}", e))?;
+        if !user_resp.status().is_success() {
+            return Err(format!(
+                "GitHub authentication failed (HTTP {}). Check your GitHub token in Settings.",
+                user_resp.status()
+            ));
+        }
+        let user_json: Value = user_resp.json().await.map_err(|e| e.to_string())?;
+        let gh_login = user_json
+            .get("login")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "Could not read GitHub username from API.".to_string())?;
+
+        let pkg_name = fs::read_to_string(proj_dir.join("package.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()));
+        let repo_name = crate::publish::sanitize_repo_slug(
+            pkg_name.as_deref().unwrap_or(&project_id),
+        );
+
+        let create_resp = client
+            .post("https://api.github.com/user/repos")
+            .bearer_auth(&gh_token)
+            .header("Accept", "application/vnd.github+json")
+            .json(&serde_json::json!({
+                "name": repo_name,
+                "description": format!("Created via Axiom Forge ({})", project_id),
+                "private": true,
+                "auto_init": false
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to create GitHub repository: {}", e))?;
+        let c_status = create_resp.status();
+        if !c_status.is_success() && c_status.as_u16() != 422 {
+            let err_txt = create_resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "Failed to create GitHub repository '{}' (HTTP {}): {}",
+                repo_name, c_status, err_txt
+            ));
+        }
+
+        original_url = format!("https://github.com/{}/{}.git", gh_login, repo_name);
+        clean_web_url = Some(format!("https://github.com/{}/{}", gh_login, repo_name));
+        let _ = run_git_in_dir(&proj_dir, &["remote", "add", "origin", &original_url]).await;
+    } else if original_url.starts_with("https://github.com/") {
+        clean_web_url = Some(original_url.trim_end_matches(".git").to_string());
     }
 
-    // 4. Temporarily set remote URL with token if token is available
-    let has_token = token.is_some() && !token.as_ref().unwrap().trim().is_empty();
-    if has_token {
-        let t = token.as_ref().unwrap();
+    // 5. Temporarily inject token into remote URL for push
+    let has_token = token.is_some();
+    if let Some(ref t) = token {
         if original_url.starts_with("https://github.com/") {
-            let auth_url = original_url.replace("https://github.com/", &format!("https://{}@github.com/", t));
-            let mut git_set_url = tokio::process::Command::new("git");
-            git_set_url.arg("remote").arg("set-url").arg("origin").arg(&auth_url).current_dir(&proj_dir);
-            #[cfg(target_os = "windows")]
-            git_set_url.creation_flags(0x08000000);
-            let _ = git_set_url.output().await;
+            let auth_url = original_url.replace(
+                "https://github.com/",
+                &format!("https://x-access-token:{}@github.com/", t),
+            );
+            let _ = run_git_in_dir(&proj_dir, &["remote", "set-url", "origin", &auth_url]).await;
         }
     }
 
-    // 5. Run git push
-    let mut git_push = tokio::process::Command::new("git");
-    git_push.arg("push").arg("origin").arg(&branch_name).current_dir(&proj_dir);
-    #[cfg(target_os = "windows")]
-    git_push.creation_flags(0x08000000);
+    // 6. Push to origin
+    let push_result = run_git_in_dir(&proj_dir, &["push", "-u", "origin", &branch_name]).await;
 
-    let push_result = git_push.output().await;
-
-    // 6. Restore original URL (clean token from config)
+    // 7. Always restore clean remote URL (never leave token in .git/config)
     if has_token && original_url.starts_with("https://github.com/") {
-        let mut git_restore_url = tokio::process::Command::new("git");
-        git_restore_url.arg("remote").arg("set-url").arg("origin").arg(&original_url).current_dir(&proj_dir);
-        #[cfg(target_os = "windows")]
-        git_restore_url.creation_flags(0x08000000);
-        let _ = git_restore_url.output().await;
+        let _ = run_git_in_dir(&proj_dir, &["remote", "set-url", "origin", &original_url]).await;
     }
 
-    match push_result {
-        Ok(out) => {
-            if out.status.success() {
-                Ok(serde_json::json!({ "success": true, "message": format!("Successfully pushed branch '{}' to GitHub", branch_name) }))
-            } else {
-                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-                Err(format!("Git push failed: {}", stderr))
-            }
-        }
-        Err(e) => Err(format!("Failed to run git push: {}", e)),
+    let out = push_result?;
+    if out.status.success() {
+        Ok(serde_json::json!({
+            "success": true,
+            "repoUrl": clean_web_url,
+            "message": format!("Successfully pushed branch '{}' to GitHub", branch_name)
+        }))
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let details = if !stderr.is_empty() { stderr } else { stdout };
+        Err(format!("Git push failed: {}", details))
     }
 }
 

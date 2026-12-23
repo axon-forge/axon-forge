@@ -1195,6 +1195,14 @@ window.electronAPI = {
     sendSnapshotNow: async () => {
       return await invoke('telemetry_send_snapshot_now');
     }
+  },
+  superAdminOs: {
+    getStatus: async (projectId) => {
+      return await invoke('super_admin_os_get_status', { projectId });
+    },
+    install: async (projectId, forceOverwrite = false) => {
+      return await invoke('super_admin_os_install', { projectId, forceOverwrite });
+    }
   }
 };
 

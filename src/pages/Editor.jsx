@@ -2608,12 +2608,22 @@ export default function EditorPage() {
     setOpenTabs(tabs => tabs.map(t => ({ ...t, isDirty: false })));
 
     setIsCommitting(true);
-    const msg = `Axon Editor — ${new Date().toLocaleString()}`;
-    await window.electronAPI.editor.gitCommit(projectId, msg);
-    const pushResult = await window.electronAPI.project.pushToGitHub(projectId);
-    setIsCommitting(false);
-    setStatusMsg(pushResult.success ? '✅ Committed & pushed to GitHub' : `Push failed: ${pushResult.error}`);
-    setTimeout(() => setStatusMsg(''), 4000);
+    try {
+      const msg = `Axon Editor — ${new Date().toLocaleString()}`;
+      await window.electronAPI.editor.gitCommit(projectId, msg);
+      const pushResult = await window.electronAPI.project.pushToGitHub(projectId);
+      setStatusMsg(
+        pushResult.success
+          ? `✅ Committed & pushed to GitHub${pushResult.repoUrl ? ` → ${pushResult.repoUrl}` : ''}`
+          : `Push failed: ${pushResult.error || 'Unknown error'}`
+      );
+    } catch (error) {
+      const errMsg = typeof error === 'string' ? error : error?.message || JSON.stringify(error) || 'Unknown error';
+      setStatusMsg(`Commit/Push failed: ${errMsg}`);
+    } finally {
+      setIsCommitting(false);
+      setTimeout(() => setStatusMsg(''), 6000);
+    }
   };
 
 

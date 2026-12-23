@@ -28,6 +28,8 @@ pub mod publish_vps;
 pub mod publish_desktop;
 pub mod publish_mobile;
 pub mod publish_cloud;
+pub mod super_admin_os;
+pub mod super_admin_os_ui;
 pub mod brand_logo;
 pub mod compliance;
 pub mod cache_template;
@@ -458,7 +460,9 @@ pub fn run() {
             community_telemetry::telemetry_get_config,
             community_telemetry::telemetry_set_enabled,
             community_telemetry::telemetry_preview_payload,
-            community_telemetry::telemetry_send_snapshot_now
+            community_telemetry::telemetry_send_snapshot_now,
+            super_admin_os::super_admin_os_get_status,
+            super_admin_os::super_admin_os_install
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

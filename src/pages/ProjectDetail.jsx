@@ -21,7 +21,8 @@ import {
   Code2,
   WifiOff,
   Rocket,
-  Palette
+  Palette,
+  Activity
 } from 'lucide-react';
 import { useAppStore } from '../hooks/useAppStore';
 import { useI18n } from '../i18n/I18nContext';
@@ -152,6 +153,8 @@ function ProjectDetail() {
   const [isDeploying, setIsDeploying] = useState(false);
   const [showPublishModal, setShowPublishModal] = useState(false);
   const [showBrandLogoModal, setShowBrandLogoModal] = useState(false);
+  const [superAdminStatus, setSuperAdminStatus] = useState(null);
+  const [installingSuperAdmin, setInstallingSuperAdmin] = useState(false);
   const [isCommitting, setIsCommitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deployMessage, setDeployMessage] = useState(null);
@@ -186,8 +189,32 @@ function ProjectDetail() {
         })
         .catch(console.error)
         .finally(() => setIsLoadingFiles(false));
+      window.electronAPI.superAdminOs?.getStatus(projectId)
+        .then(setSuperAdminStatus)
+        .catch(() => setSuperAdminStatus(null));
     }
   }, [projectId, projects]);
+
+  const handleInstallSuperAdminOs = async () => {
+    if (!projectId || installingSuperAdmin) return;
+    setInstallingSuperAdmin(true);
+    setDeployMessage(null);
+    try {
+      const res = await window.electronAPI.superAdminOs.install(projectId, Boolean(superAdminStatus?.installed));
+      const updated = await window.electronAPI.superAdminOs.getStatus(projectId);
+      setSuperAdminStatus(updated);
+      const summary = res?.notes?.length
+        ? res.notes.join(' ')
+        : res?.filesWritten?.length
+        ? `Installed ${res.filesWritten.length} Super-Admin OS files.`
+        : 'Super-Admin OS is already up to date.';
+      setDeployMessage({ type: res?.success ? 'success' : 'error', text: summary });
+    } catch (err) {
+      setDeployMessage({ type: 'error', text: typeof err === 'string' ? err : err?.message || String(err) });
+    } finally {
+      setInstallingSuperAdmin(false);
+    }
+  };
 
   const handleDeploy = () => {
     setDeployMessage(null);
@@ -207,10 +234,11 @@ function ProjectDetail() {
         setDeployMessage({ type: 'success', text: `✅ Committed & pushed to GitHub${result.repoUrl ? ` → ${result.repoUrl}` : ''}` });
         loadProjects();
       } else {
-        setDeployMessage({ type: 'error', text: `Push failed: ${result.error}` });
+        setDeployMessage({ type: 'error', text: `Push failed: ${result.error || 'Unknown error'}` });
       }
     } catch (error) {
-      setDeployMessage({ type: 'error', text: `Commit failed: ${error.message}` });
+      const errMsg = typeof error === 'string' ? error : error?.message || JSON.stringify(error) || 'Unknown error';
+      setDeployMessage({ type: 'error', text: `Commit failed: ${errMsg}` });
     } finally {
       setIsCommitting(false);
     }
@@ -296,6 +324,27 @@ function ProjectDetail() {
             <Palette className="w-4 h-4 text-violet-400" />
             Brand Logo
           </button>
+
+          {/* 1-Click Super-Admin Business OS */}
+          {superAdminStatus?.isWebProject && (
+            <button
+              onClick={handleInstallSuperAdminOs}
+              disabled={installingSuperAdmin}
+              className={`btn-secondary ${superAdminStatus.installed ? 'border-emerald-500/40 text-emerald-300' : ''}`}
+              title={
+                superAdminStatus.installed
+                  ? 'Super-Admin Business OS installed (/admin & /admin/business-os) — click to refresh files'
+                  : 'Install provider-aware $0 analytics, 3D Globe + 2D Map, CRM, Feature Flags & Super-Admin OS'
+              }
+            >
+              {installingSuperAdmin ? (
+                <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+              ) : (
+                <Activity className={`w-4 h-4 ${superAdminStatus.installed ? 'text-emerald-400' : 'text-indigo-400'}`} />
+              )}
+              {superAdminStatus.installed ? 'Super-Admin OS ✓' : 'Add Super-Admin OS'}
+            </button>
+          )}
 
           {(project.status === 'generating' || project.status === 'paused' || project.status === 'stopped') && (
             <button

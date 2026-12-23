@@ -992,6 +992,7 @@ pub fn render_root_layout(proj_dir: &Path, spec_desc: &str) -> String {
         .as_ref()
         .map_or(false, |c| !c.disclaimers.is_empty());
     let has_digital_twin = crate::digital_twin::load_digital_twin_config(proj_dir).is_some();
+    let has_analytics_beacon = proj_dir.join("src/components/AnalyticsBeacon.tsx").is_file();
 
     let navbar_imp = if has_navbar { "import Navbar from \"@/components/Navbar\";\n" } else { "" };
     let footer_imp = if has_footer { "import Footer from \"@/components/Footer\";\n" } else { "" };
@@ -1002,6 +1003,11 @@ pub fn render_root_layout(proj_dir: &Path, spec_desc: &str) -> String {
     };
     let twin_imp = if has_digital_twin {
         "import DigitalTwinWidget from \"@/components/DigitalTwinWidget\";\n"
+    } else {
+        ""
+    };
+    let beacon_imp = if has_analytics_beacon {
+        "import AnalyticsBeacon from \"@/components/AnalyticsBeacon\";\n"
     } else {
         ""
     };
@@ -1016,12 +1022,15 @@ pub fn render_root_layout(proj_dir: &Path, spec_desc: &str) -> String {
     if has_digital_twin {
         footer_jsx.push_str("\n          <DigitalTwinWidget />");
     }
+    if has_analytics_beacon {
+        footer_jsx.push_str("\n          <AnalyticsBeacon />");
+    }
 
     format!(
         "import type {{ Metadata }} from \"next\";\n\
 import \"./globals.css\";\n\
 import {{ Providers }} from \"@/components/Providers\";\n\
-{}{}{}{}\n\
+{}{}{}{}{}\n\
 export const metadata: Metadata = {{\n  \
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || process.env.NEXTAUTH_URL || \"http://localhost:3000\"),\n  \
   title: {},\n  \
@@ -1045,7 +1054,7 @@ export default function RootLayout({{ children }}: {{ children: React.ReactNode 
     </html>\n  \
   );\n\
 }}\n",
-        navbar_imp, footer_imp, disclaimer_imp, twin_imp, title_json, desc_json, navbar_jsx, footer_jsx
+        navbar_imp, footer_imp, disclaimer_imp, twin_imp, beacon_imp, title_json, desc_json, navbar_jsx, footer_jsx
     )
 }
 

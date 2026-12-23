@@ -9577,6 +9577,11 @@ pub async fn run_orchestrator_opt(
         &manifest,
         &resolved_platform,
     );
+    let _super_admin_os_cfg = crate::super_admin_os::resolve_and_save_super_admin_os(
+        &proj_dir,
+        &manifest,
+        &resolved_platform,
+    );
 
     let initial_proj = serde_json::json!({
         "id": project_id,
@@ -11445,6 +11450,11 @@ pub async fn run_orchestrator_opt(
         crate::brand_logo::ensure_default_brand_assets(&proj_dir, &name, &project_description);
         crate::sanitizer::reconcile_missing_public_image_assets(&proj_dir);
         crate::cache_template::ensure_cache_infrastructure(&proj_dir);
+        if resolved_platform.eq_ignore_ascii_case("web")
+            && crate::super_admin_os::is_super_admin_os_enabled(&proj_dir)
+        {
+            let _ = crate::super_admin_os::ensure_super_admin_os(&proj_dir, false);
+        }
     }
 
     // 4. Save Project State
