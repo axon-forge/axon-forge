@@ -30,6 +30,44 @@ pub struct PublishStateFile {
     pub domain_verified: bool,
     pub nextauth_secret: Option<String>,
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub deploy_provider: Option<String>,
+    #[serde(default)]
+    pub hetzner_server_id: Option<String>,
+    #[serde(default)]
+    pub hetzner_server_ip: Option<String>,
+    #[serde(default)]
+    pub do_droplet_id: Option<String>,
+    #[serde(default)]
+    pub do_droplet_ip: Option<String>,
+    #[serde(default)]
+    pub coolify_app_uuid: Option<String>,
+    #[serde(default)]
+    pub coolify_base_url: Option<String>,
+    #[serde(default)]
+    pub local_postgres_password: Option<String>,
+    #[serde(default)]
+    pub last_release_tag: Option<String>,
+    #[serde(default)]
+    pub last_release_url: Option<String>,
+    #[serde(default)]
+    pub last_actions_url: Option<String>,
+    #[serde(default)]
+    pub last_eas_build_url: Option<String>,
+    #[serde(default)]
+    pub last_eas_update_url: Option<String>,
+    #[serde(default)]
+    pub mobile_bundle_id: Option<String>,
+    #[serde(default)]
+    pub aws_lightsail_instance_name: Option<String>,
+    #[serde(default)]
+    pub aws_lightsail_ip: Option<String>,
+    #[serde(default)]
+    pub vultr_instance_id: Option<String>,
+    #[serde(default)]
+    pub vultr_instance_ip: Option<String>,
+    #[serde(default)]
+    pub fly_app_name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -50,10 +88,34 @@ pub struct PublishPreflight {
     pub has_vercel_token: bool,
     pub has_neon_token: bool,
     pub has_cloudflare_token: bool,
+    #[serde(default)]
+    pub has_hetzner_token: bool,
+    #[serde(default)]
+    pub has_digitalocean_token: bool,
+    #[serde(default)]
+    pub has_coolify_token: bool,
+    #[serde(default)]
+    pub coolify_url_saved: Option<String>,
+    #[serde(default)]
+    pub has_expo_token: bool,
+    #[serde(default)]
+    pub has_aws_credentials: bool,
+    #[serde(default)]
+    pub has_vultr_token: bool,
+    #[serde(default)]
+    pub has_fly_token: bool,
     pub has_prisma: bool,
     #[serde(default)]
     pub has_prisma_migrations: bool,
     pub is_expo: bool,
+    #[serde(default = "default_project_kind")]
+    pub project_kind: String,
+    #[serde(default)]
+    pub desktop_version: Option<String>,
+    #[serde(default)]
+    pub mobile_version: Option<String>,
+    #[serde(default)]
+    pub mobile_bundle_id: Option<String>,
     pub detected_env_keys: Vec<String>,
     pub existing_state: Option<PublishStateFile>,
     pub compliance_summary: Option<crate::compliance::CompliancePreflightSummary>,
@@ -104,6 +166,54 @@ pub struct PublishRequest {
     pub github_id: Option<String>,
     #[serde(default)]
     pub github_secret: Option<String>,
+    /// "vercel" | "hetzner" | "digitalocean" | "coolify"
+    #[serde(default = "default_deploy_provider")]
+    pub deploy_provider: String,
+    #[serde(default)]
+    pub vps_region: Option<String>,
+    #[serde(default)]
+    pub vps_size: Option<String>,
+    #[serde(default)]
+    pub include_local_redis: bool,
+    #[serde(default)]
+    pub coolify_url: Option<String>,
+    #[serde(default)]
+    pub coolify_project_uuid: Option<String>,
+    #[serde(default)]
+    pub coolify_server_uuid: Option<String>,
+    /// "github_actions" | "local_build"
+    #[serde(default)]
+    pub desktop_mode: Option<String>,
+    #[serde(default)]
+    pub release_version: Option<String>,
+    #[serde(default)]
+    pub desktop_platforms: Vec<String>,
+    #[serde(default)]
+    pub enable_auto_updater: bool,
+    #[serde(default)]
+    pub upload_local_to_github_release: bool,
+    /// "eas_preview" | "eas_ota" | "eas_store" | "eas_github_ci"
+    #[serde(default)]
+    pub mobile_mode: Option<String>,
+    /// "android" | "ios" | "all"
+    #[serde(default)]
+    pub mobile_platform: Option<String>,
+    #[serde(default)]
+    pub mobile_bundle_id: Option<String>,
+    #[serde(default)]
+    pub mobile_ota_channel: Option<String>,
+    #[serde(default)]
+    pub mobile_ota_message: Option<String>,
+    #[serde(default)]
+    pub mobile_auto_submit: bool,
+}
+
+fn default_project_kind() -> String {
+    "web".to_string()
+}
+
+fn default_deploy_provider() -> String {
+    "vercel".to_string()
 }
 
 fn default_db_mode() -> String {
@@ -129,6 +239,24 @@ pub struct PublishResult {
     pub env_keys_synced: Vec<String>,
     pub warnings: Vec<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub deploy_provider: Option<String>,
+    #[serde(default)]
+    pub server_ip: Option<String>,
+    #[serde(default)]
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub release_url: Option<String>,
+    #[serde(default)]
+    pub actions_url: Option<String>,
+    #[serde(default)]
+    pub local_artifacts: Vec<String>,
+    #[serde(default)]
+    pub eas_build_url: Option<String>,
+    #[serde(default)]
+    pub eas_qr_url: Option<String>,
+    #[serde(default)]
+    pub eas_update_url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1044,7 +1172,7 @@ pub async fn vercel_attach_domain_at(
     Ok((verified, instructions))
 }
 
-async fn cloudflare_configure_dns_at(
+pub(crate) async fn cloudflare_configure_dns_at(
     client: &reqwest::Client,
     cf_base: &str,
     cf_token: &str,
@@ -1117,9 +1245,36 @@ pub fn publish_get_preflight(project_id: String) -> Result<PublishPreflight, Str
     let has_vercel_token = get_token("vercel-token".to_string()).success;
     let has_neon_token = get_token("neon-token".to_string()).success;
     let has_cloudflare_token = get_token("cloudflare-token".to_string()).success;
+    let has_hetzner_token = get_token("hetzner-token".to_string()).success;
+    let has_digitalocean_token = get_token("digitalocean-token".to_string()).success;
+    let has_coolify_token = get_token("coolify-token".to_string()).success;
+    let has_expo_token = get_token("expo-token".to_string()).success;
+    let has_aws_credentials = get_token("aws-access-key-id".to_string()).success
+        && get_token("aws-secret-access-key".to_string()).success;
+    let has_vultr_token = get_token("vultr-token".to_string()).success;
+    let has_fly_token = get_token("fly-token".to_string()).success;
+    let coolify_url_saved = get_token("coolify-url".to_string())
+        .value
+        .filter(|s| !s.trim().is_empty());
     let has_prisma = proj_dir.join("prisma").join("schema.prisma").is_file();
     let has_prisma_migrations = has_prisma && has_prisma_migrations(&proj_dir);
-    let is_expo = crate::templates_expo::is_expo_project_dir(&proj_dir);
+    let desktop_kind = crate::publish_desktop::detect_desktop_kind(&proj_dir);
+    let is_expo = desktop_kind.is_none() && crate::templates_expo::is_expo_project_dir(&proj_dir);
+    let project_kind = if let Some(k) = desktop_kind {
+        k.to_string()
+    } else if is_expo {
+        "expo".to_string()
+    } else {
+        "web".to_string()
+    };
+    let desktop_version = desktop_kind
+        .map(|k| crate::publish_desktop::read_desktop_app_version(&proj_dir, k));
+    let (mobile_version, mobile_bundle_id) = if is_expo {
+        let (mv, mb, _) = crate::publish_mobile::read_expo_app_meta(&proj_dir);
+        (Some(mv), Some(mb))
+    } else {
+        (None, None)
+    };
     let existing_state = load_publish_state(&proj_dir);
 
     let mut detected_env_keys: Vec<String> = extract_safe_local_env_vars(&proj_dir)
@@ -1142,7 +1297,7 @@ pub fn publish_get_preflight(project_id: String) -> Result<PublishPreflight, Str
         });
 
     let compliance_summary = crate::compliance::build_compliance_preflight_summary(&proj_dir);
-    let cache_summary = if is_expo {
+    let cache_summary = if is_expo || desktop_kind.is_some() {
         None
     } else {
         Some(crate::cache_template::build_cache_preflight_summary(&proj_dir))
@@ -1155,9 +1310,21 @@ pub fn publish_get_preflight(project_id: String) -> Result<PublishPreflight, Str
         has_vercel_token,
         has_neon_token,
         has_cloudflare_token,
+        has_hetzner_token,
+        has_digitalocean_token,
+        has_coolify_token,
+        coolify_url_saved,
+        has_expo_token,
+        has_aws_credentials,
+        has_vultr_token,
+        has_fly_token,
         has_prisma,
         has_prisma_migrations,
         is_expo,
+        project_kind,
+        desktop_version,
+        mobile_version,
+        mobile_bundle_id,
         detected_env_keys,
         existing_state,
         compliance_summary,
@@ -1187,14 +1354,706 @@ pub async fn publish_project_fullstack(
         return Err(format!("Project folder not found for '{}'", req.project_id));
     }
 
+    let raw_provider = req.deploy_provider.trim().to_lowercase();
+    let desktop_kind = crate::publish_desktop::detect_desktop_kind(&proj_dir);
+    let is_desktop_publish = desktop_kind.is_some()
+        && (matches!(raw_provider.as_str(), "desktop_github" | "desktop_local")
+            || req.desktop_mode.is_some());
+
+    if is_desktop_publish {
+        let kind = desktop_kind.expect("checked above");
+        let is_local_mode = raw_provider == "desktop_local"
+            || req.desktop_mode.as_deref() == Some("local_build");
+        let mut state = load_publish_state(&proj_dir).unwrap_or_default();
+        let mut warnings: Vec<String> = Vec::new();
+
+        // Version normalization & optional bump
+        let version_str = match req
+            .release_version
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            Some(v) => {
+                let norm = crate::publish_desktop::normalize_semver(v)?;
+                emit_progress("prepare", 10, &format!("Updating version files to v{}...", norm));
+                let updated = crate::publish_desktop::bump_desktop_version_files(&proj_dir, kind, &norm)?;
+                if !updated.is_empty() {
+                    warnings.push(format!("Updated version to {} in: {}", norm, updated.join(", ")));
+                }
+                norm
+            }
+            None => crate::publish_desktop::read_desktop_app_version(&proj_dir, kind),
+        };
+        let tag_name = format!("v{}", version_str);
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .user_agent("Axiom-Forge-Desktop/1.0")
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        if is_local_mode {
+            emit_progress("deploy", 35, &format!("Building local {} installer (this may take a few minutes)...", kind));
+            let artifact_paths = crate::publish_desktop::run_local_desktop_build(&proj_dir, kind).await?;
+            let local_artifacts: Vec<String> = artifact_paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            if local_artifacts.is_empty() {
+                warnings.push("Local build completed, but no installer files (.msi/.exe/.dmg/.AppImage/.deb) were found in standard output folders.".to_string());
+            } else {
+                warnings.push(format!("Built {} installer artifact(s) locally.", local_artifacts.len()));
+            }
+
+            let mut github_url: Option<String> = state.github_repo_url.clone();
+            let mut release_url: Option<String> = None;
+            if req.upload_local_to_github_release && !artifact_paths.is_empty() {
+                let gh_token = get_token("github-token".to_string())
+                    .value
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| "GitHub token is missing. Add it in Settings or disable GitHub Release upload.".to_string())?;
+                emit_progress("github", 72, "Authenticating with GitHub...");
+                let gh_user_resp = client
+                    .get(format!("{}/user", GITHUB_API_BASE))
+                    .bearer_auth(&gh_token)
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .await
+                    .map_err(|e| format!("GitHub auth request failed: {}", e))?;
+                if !gh_user_resp.status().is_success() {
+                    return Err(format!("GitHub authentication failed (HTTP {}).", gh_user_resp.status()));
+                }
+                let gh_user: Value = gh_user_resp.json().await.map_err(|e| e.to_string())?;
+                let gh_username = gh_user
+                    .get("login")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "Could not read GitHub username".to_string())?
+                    .to_string();
+                let repo_name = req
+                    .repo_name
+                    .as_deref()
+                    .map(sanitize_repo_slug)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| state.github_repo_name.clone())
+                    .unwrap_or_else(|| sanitize_repo_slug(&req.project_id));
+                let _ = client
+                    .post(format!("{}/user/repos", GITHUB_API_BASE))
+                    .bearer_auth(&gh_token)
+                    .header("Accept", "application/vnd.github+json")
+                    .json(&json!({
+                        "name": repo_name,
+                        "description": format!("Desktop release via Axiom Forge ({})", req.project_id),
+                        "private": req.is_private_repo,
+                        "auto_init": false
+                    }))
+                    .send()
+                    .await;
+                let repo_full = format!("{}/{}", gh_username, repo_name);
+                emit_progress("domain", 85, &format!("Uploading {} installer(s) to GitHub Release {}...", artifact_paths.len(), tag_name));
+                let (rel_url, uploaded) = crate::publish_desktop::github_create_release_and_upload_assets_at(
+                    &client,
+                    crate::publish_desktop::GITHUB_API_BASE,
+                    crate::publish_desktop::GITHUB_UPLOADS_BASE,
+                    &gh_token,
+                    &repo_full,
+                    &tag_name,
+                    &format!("{} {}", repo_name, tag_name),
+                    "Automated local desktop release built with Axiom Forge.",
+                    &artifact_paths,
+                )
+                .await?;
+                warnings.push(format!("Uploaded to GitHub Release {}: {}", tag_name, uploaded.join(", ")));
+                github_url = Some(format!("https://github.com/{}", repo_full));
+                release_url = Some(rel_url.clone());
+                state.github_repo_name = Some(repo_name);
+                state.github_repo_url = github_url.clone();
+                state.github_username = Some(gh_username);
+            }
+
+            state.deploy_provider = Some("desktop_local".to_string());
+            state.last_release_tag = Some(tag_name);
+            state.last_release_url = release_url.clone();
+            state.deploy_url = release_url.clone().or_else(|| state.deploy_url.clone());
+            state.updated_at = Some(chrono::Utc::now().to_rfc3339());
+            save_publish_state(&proj_dir, &state);
+            update_projects_json_metadata(&req.project_id, &state, true);
+            emit_progress("complete", 100, "Local desktop build complete!");
+
+            return Ok(PublishResult {
+                success: true,
+                github_url,
+                deploy_url: release_url.clone(),
+                custom_domain_url: None,
+                neon_project_id: None,
+                vercel_project_name: None,
+                prisma_pushed: false,
+                domain_verified: false,
+                cloudflare_dns_configured: false,
+                dns_records: Vec::new(),
+                env_keys_synced: Vec::new(),
+                warnings,
+                error: None,
+                deploy_provider: Some("desktop_local".to_string()),
+                server_ip: None,
+                server_id: None,
+                release_url,
+                actions_url: None,
+                local_artifacts,
+                eas_build_url: None,
+                eas_qr_url: None,
+                eas_update_url: None,
+            });
+        }
+
+        // Mode A: Cross-Platform Cloud Release (GitHub Actions)
+        let gh_token = get_token("github-token".to_string())
+            .value
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "GitHub token is missing. Add it in Settings first.".to_string())?;
+        emit_progress("github", 20, "Authenticating with GitHub...");
+        let gh_user_resp = client
+            .get(format!("{}/user", GITHUB_API_BASE))
+            .bearer_auth(&gh_token)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| format!("GitHub auth request failed: {}", e))?;
+        if !gh_user_resp.status().is_success() {
+            return Err(format!(
+                "GitHub authentication failed (HTTP {}). Check your GitHub token in Settings.",
+                gh_user_resp.status()
+            ));
+        }
+        let gh_user: Value = gh_user_resp.json().await.map_err(|e| e.to_string())?;
+        let gh_username = gh_user
+            .get("login")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "Could not read GitHub username".to_string())?
+            .to_string();
+        let repo_name = req
+            .repo_name
+            .as_deref()
+            .map(sanitize_repo_slug)
+            .filter(|s| !s.is_empty())
+            .or_else(|| state.github_repo_name.clone())
+            .unwrap_or_else(|| sanitize_repo_slug(&req.project_id));
+        let repo_full = format!("{}/{}", gh_username, repo_name);
+
+        emit_progress("github", 32, &format!("Ensuring GitHub repository {}...", repo_full));
+        let _ = client
+            .post(format!("{}/user/repos", GITHUB_API_BASE))
+            .bearer_auth(&gh_token)
+            .header("Accept", "application/vnd.github+json")
+            .json(&json!({
+                "name": repo_name,
+                "description": format!("Desktop app released via Axiom Forge ({})", req.project_id),
+                "private": req.is_private_repo,
+                "auto_init": false
+            }))
+            .send()
+            .await;
+
+        emit_progress("prepare", 45, &format!("Generating GitHub Actions release workflow for {}...", kind));
+        let wf_notes = crate::publish_desktop::prepare_desktop_release_workflow(
+            &proj_dir,
+            kind,
+            &repo_name,
+            &req.desktop_platforms,
+            req.enable_auto_updater,
+            Some(&repo_full),
+        )?;
+        warnings.extend(wf_notes);
+
+        emit_progress("github", 62, &format!("Pushing code and tag {} to GitHub...", tag_name));
+        if !proj_dir.join(".git").exists() {
+            run_git_cmd(&proj_dir, &["init"]).await?;
+            let _ = run_git_cmd(&proj_dir, &["branch", "-M", "main"]).await;
+        }
+        let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axiom-forge@localhost"]).await;
+        let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axiom Forge"]).await;
+        let _ = run_git_cmd(&proj_dir, &["rm", "--cached", "--ignore-unmatch", ".env", ".env.local"]).await;
+        run_git_cmd(&proj_dir, &["add", "-A"]).await?;
+        let commit_msg = format!("Axiom Forge — Desktop Release {}", tag_name);
+        let _ = run_git_cmd(&proj_dir, &["commit", "-m", &commit_msg]).await;
+
+        let clean_remote = format!("https://github.com/{}/{}.git", gh_username, repo_name);
+        let auth_remote = format!("https://{}:{}@github.com/{}/{}.git", gh_username, gh_token, gh_username, repo_name);
+        if run_git_cmd(&proj_dir, &["remote", "get-url", "origin"]).await.is_ok() {
+            let _ = run_git_cmd(&proj_dir, &["remote", "set-url", "origin", &auth_remote]).await;
+        } else {
+            let _ = run_git_cmd(&proj_dir, &["remote", "add", "origin", &auth_remote]).await;
+        }
+        let push_main = run_git_cmd(&proj_dir, &["push", "-u", "origin", "main", "--force"]).await;
+        let _ = run_git_cmd(&proj_dir, &["tag", "-fa", &tag_name, "-m", &format!("Release {}", tag_name)]).await;
+        let push_tag = run_git_cmd(&proj_dir, &["push", "origin", &tag_name, "--force"]).await;
+        let _ = run_git_cmd(&proj_dir, &["remote", "set-url", "origin", &clean_remote]).await;
+        push_main.map_err(|e| format!("GitHub main push failed: {}", e))?;
+        push_tag.map_err(|e| format!("GitHub tag push failed: {}", e))?;
+
+        emit_progress("deploy", 85, "Checking GitHub Actions workflow run...");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let (run_status, polled_url) = crate::publish_desktop::github_poll_latest_workflow_run_at(
+            &client,
+            crate::publish_desktop::GITHUB_API_BASE,
+            &gh_token,
+            &repo_full,
+            crate::publish_desktop::DESKTOP_WORKFLOW_FILENAME,
+        )
+        .await
+        .unwrap_or_else(|_| ("queued".to_string(), None));
+
+        let github_url = format!("https://github.com/{}", repo_full);
+        let actions_url = polled_url.unwrap_or_else(|| format!("{}/actions", github_url));
+        let release_url = format!("{}/releases/tag/{}", github_url, tag_name);
+        warnings.push(format!("GitHub Actions build triggered (status: {}). Installers will appear on the Releases page once runners finish.", run_status));
+
+        state.github_repo_name = Some(repo_name);
+        state.github_repo_url = Some(github_url.clone());
+        state.github_username = Some(gh_username);
+        state.deploy_provider = Some("desktop_github".to_string());
+        state.last_release_tag = Some(tag_name);
+        state.last_release_url = Some(release_url.clone());
+        state.last_actions_url = Some(actions_url.clone());
+        state.deploy_url = Some(release_url.clone());
+        state.updated_at = Some(chrono::Utc::now().to_rfc3339());
+        save_publish_state(&proj_dir, &state);
+        update_projects_json_metadata(&req.project_id, &state, true);
+        emit_progress("complete", 100, "Desktop Cloud Release triggered on GitHub Actions!");
+
+        return Ok(PublishResult {
+            success: true,
+            github_url: Some(github_url),
+            deploy_url: Some(release_url.clone()),
+            custom_domain_url: None,
+            neon_project_id: None,
+            vercel_project_name: None,
+            prisma_pushed: false,
+            domain_verified: false,
+            cloudflare_dns_configured: false,
+            dns_records: Vec::new(),
+            env_keys_synced: Vec::new(),
+            warnings,
+            error: None,
+            deploy_provider: Some("desktop_github".to_string()),
+            server_ip: None,
+            server_id: None,
+            release_url: Some(release_url),
+            actions_url: Some(actions_url),
+            local_artifacts: Vec::new(),
+            eas_build_url: None,
+            eas_qr_url: None,
+            eas_update_url: None,
+        });
+    }
+
+    let is_mobile_publish = desktop_kind.is_none()
+        && crate::templates_expo::is_expo_project_dir(&proj_dir)
+        && (matches!(
+            raw_provider.as_str(),
+            "expo_eas_preview" | "expo_eas_ota" | "expo_eas_store" | "expo_github_ci"
+        ) || req.mobile_mode.is_some());
+
+    if is_mobile_publish {
+        let mut state = load_publish_state(&proj_dir).unwrap_or_default();
+        let mut warnings: Vec<String> = Vec::new();
+        let (meta_ver, meta_bundle, _) = crate::publish_mobile::read_expo_app_meta(&proj_dir);
+        let version_str = match req
+            .release_version
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            Some(v) => crate::publish_desktop::normalize_semver(v)?,
+            None => meta_ver,
+        };
+        let bundle_id = req
+            .mobile_bundle_id
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(crate::publish_mobile::sanitize_bundle_id)
+            .or_else(|| state.mobile_bundle_id.clone())
+            .unwrap_or(meta_bundle);
+        let platform = req
+            .mobile_platform
+            .as_deref()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| matches!(s.as_str(), "android" | "ios" | "all"))
+            .unwrap_or_else(|| "android".to_string());
+        let repo_slug = req
+            .repo_name
+            .as_deref()
+            .map(sanitize_repo_slug)
+            .filter(|s| !s.is_empty())
+            .or_else(|| state.github_repo_name.clone())
+            .unwrap_or_else(|| sanitize_repo_slug(&req.project_id));
+
+        let mode = match req.mobile_mode.as_deref().unwrap_or(raw_provider.as_str()) {
+            "eas_ota" | "expo_eas_ota" => "expo_eas_ota",
+            "eas_store" | "expo_eas_store" => "expo_eas_store",
+            "eas_github_ci" | "expo_github_ci" => "expo_github_ci",
+            _ => "expo_eas_preview",
+        };
+
+        emit_progress("prepare", 15, "Preparing eas.json, app.json, and bundle IDs...");
+        let prep_notes = crate::publish_mobile::prepare_expo_eas_project(
+            &proj_dir,
+            &repo_slug,
+            &bundle_id,
+            &version_str,
+            true,
+        )?;
+        warnings.extend(prep_notes);
+        state.mobile_bundle_id = Some(bundle_id.clone());
+
+        if mode == "expo_github_ci" {
+            let gh_token = get_token("github-token".to_string())
+                .value
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "GitHub token is missing. Add it in Settings first.".to_string())?;
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(60))
+                .user_agent("Axiom-Forge-Desktop/1.0")
+                .build()
+                .map_err(|e| e.to_string())?;
+
+            emit_progress("github", 28, "Authenticating with GitHub...");
+            let gh_user_resp = client
+                .get(format!("{}/user", GITHUB_API_BASE))
+                .bearer_auth(&gh_token)
+                .header("Accept", "application/vnd.github+json")
+                .send()
+                .await
+                .map_err(|e| format!("GitHub auth request failed: {}", e))?;
+            if !gh_user_resp.status().is_success() {
+                return Err(format!(
+                    "GitHub authentication failed (HTTP {}). Check your GitHub token in Settings.",
+                    gh_user_resp.status()
+                ));
+            }
+            let gh_user: Value = gh_user_resp.json().await.map_err(|e| e.to_string())?;
+            let gh_username = gh_user
+                .get("login")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Could not read GitHub username".to_string())?
+                .to_string();
+            let repo_full = format!("{}/{}", gh_username, repo_slug);
+
+            let _ = client
+                .post(format!("{}/user/repos", GITHUB_API_BASE))
+                .bearer_auth(&gh_token)
+                .header("Accept", "application/vnd.github+json")
+                .json(&json!({
+                    "name": repo_slug,
+                    "description": format!("Expo mobile app released via Axiom Forge ({})", req.project_id),
+                    "private": req.is_private_repo,
+                    "auto_init": false
+                }))
+                .send()
+                .await;
+
+            let profile = if req.mobile_auto_submit { "production" } else { "preview" };
+            let wf_note = crate::publish_mobile::prepare_expo_github_workflow(
+                &proj_dir,
+                profile,
+                &platform,
+                req.mobile_auto_submit,
+            )?;
+            warnings.push(wf_note);
+
+            let tag_name = format!("mobile-v{}", version_str);
+            emit_progress("github", 60, &format!("Pushing code and tag {} to GitHub...", tag_name));
+            if !proj_dir.join(".git").exists() {
+                run_git_cmd(&proj_dir, &["init"]).await?;
+                let _ = run_git_cmd(&proj_dir, &["branch", "-M", "main"]).await;
+            }
+            let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axiom-forge@localhost"]).await;
+            let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axiom Forge"]).await;
+            let _ = run_git_cmd(&proj_dir, &["rm", "--cached", "--ignore-unmatch", ".env", ".env.local"]).await;
+            run_git_cmd(&proj_dir, &["add", "-A"]).await?;
+            let _ = run_git_cmd(&proj_dir, &["commit", "-m", &format!("Axiom Forge — Mobile Release {}", tag_name)]).await;
+
+            let clean_remote = format!("https://github.com/{}/{}.git", gh_username, repo_slug);
+            let auth_remote = format!("https://{}:{}@github.com/{}/{}.git", gh_username, gh_token, gh_username, repo_slug);
+            if run_git_cmd(&proj_dir, &["remote", "get-url", "origin"]).await.is_ok() {
+                let _ = run_git_cmd(&proj_dir, &["remote", "set-url", "origin", &auth_remote]).await;
+            } else {
+                let _ = run_git_cmd(&proj_dir, &["remote", "add", "origin", &auth_remote]).await;
+            }
+            let push_main = run_git_cmd(&proj_dir, &["push", "-u", "origin", "main", "--force"]).await;
+            let _ = run_git_cmd(&proj_dir, &["tag", "-fa", &tag_name, "-m", &format!("Mobile Release {}", tag_name)]).await;
+            let push_tag = run_git_cmd(&proj_dir, &["push", "origin", &tag_name, "--force"]).await;
+            let _ = run_git_cmd(&proj_dir, &["remote", "set-url", "origin", &clean_remote]).await;
+            push_main.map_err(|e| format!("GitHub main push failed: {}", e))?;
+            push_tag.map_err(|e| format!("GitHub tag push failed: {}", e))?;
+
+            emit_progress("deploy", 85, "Checking GitHub Actions workflow run...");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let (run_status, polled_url) = crate::publish_desktop::github_poll_latest_workflow_run_at(
+                &client,
+                crate::publish_desktop::GITHUB_API_BASE,
+                &gh_token,
+                &repo_full,
+                crate::publish_mobile::MOBILE_WORKFLOW_FILENAME,
+            )
+            .await
+            .unwrap_or_else(|_| ("queued".to_string(), None));
+
+            let github_url = format!("https://github.com/{}", repo_full);
+            let actions_url = polled_url.unwrap_or_else(|| format!("{}/actions", github_url));
+            warnings.push(format!("GitHub Actions triggered (status: {}). Make sure EXPO_TOKEN is saved in GitHub Repo Settings → Secrets → Actions.", run_status));
+
+            state.github_repo_name = Some(repo_slug);
+            state.github_repo_url = Some(github_url.clone());
+            state.github_username = Some(gh_username);
+            state.deploy_provider = Some("expo_github_ci".to_string());
+            state.last_release_tag = Some(tag_name);
+            state.last_actions_url = Some(actions_url.clone());
+            state.updated_at = Some(chrono::Utc::now().to_rfc3339());
+            save_publish_state(&proj_dir, &state);
+            update_projects_json_metadata(&req.project_id, &state, true);
+            emit_progress("complete", 100, "Mobile GitHub Actions release triggered!");
+
+            return Ok(PublishResult {
+                success: true,
+                github_url: Some(github_url),
+                deploy_url: Some(actions_url.clone()),
+                custom_domain_url: None,
+                neon_project_id: None,
+                vercel_project_name: None,
+                prisma_pushed: false,
+                domain_verified: false,
+                cloudflare_dns_configured: false,
+                dns_records: Vec::new(),
+                env_keys_synced: Vec::new(),
+                warnings,
+                error: None,
+                deploy_provider: Some("expo_github_ci".to_string()),
+                server_ip: None,
+                server_id: None,
+                release_url: None,
+                actions_url: Some(actions_url),
+                local_artifacts: Vec::new(),
+                eas_build_url: None,
+                eas_qr_url: None,
+                eas_update_url: None,
+            });
+        }
+
+        // All direct EAS modes require expo-token
+        let expo_token = get_token("expo-token".to_string())
+            .value
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Expo (EAS) access token is missing. Add it in Settings first.".to_string())?;
+
+        if mode == "expo_eas_ota" {
+            let channel = req
+                .mobile_ota_channel
+                .as_deref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("preview");
+            let msg = req
+                .mobile_ota_message
+                .as_deref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("OTA update via Axiom Forge");
+            emit_progress("deploy", 45, &format!("Publishing EAS OTA update to '{}'...", channel));
+            let (update_url, notes) =
+                crate::publish_mobile::run_eas_cli_update(&proj_dir, &expo_token, channel, msg).await?;
+            warnings.extend(notes);
+            let qr_url = update_url.clone();
+            state.deploy_provider = Some("expo_eas_ota".to_string());
+            state.last_eas_update_url = update_url.clone();
+            state.deploy_url = update_url.clone().or_else(|| state.deploy_url.clone());
+            state.updated_at = Some(chrono::Utc::now().to_rfc3339());
+            save_publish_state(&proj_dir, &state);
+            update_projects_json_metadata(&req.project_id, &state, true);
+            emit_progress("complete", 100, "Expo EAS OTA update published!");
+
+            return Ok(PublishResult {
+                success: true,
+                github_url: state.github_repo_url,
+                deploy_url: update_url.clone(),
+                custom_domain_url: None,
+                neon_project_id: None,
+                vercel_project_name: None,
+                prisma_pushed: false,
+                domain_verified: false,
+                cloudflare_dns_configured: false,
+                dns_records: Vec::new(),
+                env_keys_synced: Vec::new(),
+                warnings,
+                error: None,
+                deploy_provider: Some("expo_eas_ota".to_string()),
+                server_ip: None,
+                server_id: None,
+                release_url: None,
+                actions_url: None,
+                local_artifacts: Vec::new(),
+                eas_build_url: None,
+                eas_qr_url: qr_url,
+                eas_update_url: update_url,
+            });
+        }
+
+        // expo_eas_preview or expo_eas_store
+        let is_store = mode == "expo_eas_store";
+        let profile = if is_store { "production" } else { "preview" };
+        if is_store {
+            if let Ok(wf_note) = crate::publish_mobile::prepare_expo_github_workflow(
+                &proj_dir,
+                "production",
+                &platform,
+                req.mobile_auto_submit,
+            ) {
+                warnings.push(wf_note);
+            }
+        }
+        emit_progress("deploy", 45, &format!("Queueing Expo EAS {} build ({})...", profile, platform));
+        let (build_url, artifact_url, notes) = crate::publish_mobile::run_eas_cli_build(
+            &proj_dir,
+            &expo_token,
+            &platform,
+            profile,
+            is_store && req.mobile_auto_submit,
+        )
+        .await?;
+        warnings.extend(notes);
+        let qr_url = artifact_url.clone().or_else(|| build_url.clone());
+
+        state.deploy_provider = Some(mode.to_string());
+        state.last_eas_build_url = build_url.clone();
+        state.last_release_tag = Some(format!("v{}", version_str));
+        state.deploy_url = build_url.clone().or_else(|| state.deploy_url.clone());
+        state.updated_at = Some(chrono::Utc::now().to_rfc3339());
+        save_publish_state(&proj_dir, &state);
+        update_projects_json_metadata(&req.project_id, &state, true);
+        emit_progress("complete", 100, "Expo EAS cloud build queued!");
+
+        return Ok(PublishResult {
+            success: true,
+            github_url: state.github_repo_url,
+            deploy_url: build_url.clone(),
+            custom_domain_url: None,
+            neon_project_id: None,
+            vercel_project_name: None,
+            prisma_pushed: false,
+            domain_verified: false,
+            cloudflare_dns_configured: false,
+            dns_records: Vec::new(),
+            env_keys_synced: Vec::new(),
+            warnings,
+            error: None,
+            deploy_provider: Some(mode.to_string()),
+            server_ip: None,
+            server_id: None,
+            release_url: artifact_url,
+            actions_url: None,
+            local_artifacts: Vec::new(),
+            eas_build_url: build_url,
+            eas_qr_url: qr_url,
+            eas_update_url: None,
+        });
+    }
+
+    let provider = raw_provider;
+    let provider = if matches!(
+        provider.as_str(),
+        "hetzner" | "digitalocean" | "coolify" | "aws_lightsail" | "vultr" | "fly"
+    ) {
+        provider
+    } else {
+        "vercel".to_string()
+    };
+
     let gh_token = get_token("github-token".to_string())
         .value
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| "GitHub token is missing. Add it in Settings first.".to_string())?;
-    let vercel_token = get_token("vercel-token".to_string())
-        .value
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "Vercel token is missing. Add it in Settings first.".to_string())?;
+    let vercel_token_opt = if provider == "vercel" {
+        Some(
+            get_token("vercel-token".to_string())
+                .value
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "Vercel token is missing. Add it in Settings first.".to_string())?,
+        )
+    } else {
+        None
+    };
+    let hetzner_token_opt = if provider == "hetzner" {
+        Some(
+            get_token("hetzner-token".to_string())
+                .value
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "Hetzner Cloud API token is missing. Add it in Settings first.".to_string())?,
+        )
+    } else {
+        None
+    };
+    let do_token_opt = if provider == "digitalocean" {
+        Some(
+            get_token("digitalocean-token".to_string())
+                .value
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "DigitalOcean API token is missing. Add it in Settings first.".to_string())?,
+        )
+    } else {
+        None
+    };
+    let aws_creds_opt = if provider == "aws_lightsail" {
+        let ak = get_token("aws-access-key-id".to_string())
+            .value
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "AWS Access Key ID is missing. Add it in Settings first.".to_string())?;
+        let sk = get_token("aws-secret-access-key".to_string())
+            .value
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "AWS Secret Access Key is missing. Add it in Settings first.".to_string())?;
+        Some((ak, sk))
+    } else {
+        None
+    };
+    let vultr_token_opt = if provider == "vultr" {
+        Some(
+            get_token("vultr-token".to_string())
+                .value
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "Vultr API token is missing. Add it in Settings first.".to_string())?,
+        )
+    } else {
+        None
+    };
+    let fly_token_opt = if provider == "fly" {
+        Some(
+            get_token("fly-token".to_string())
+                .value
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "Fly.io API token is missing. Add it in Settings first.".to_string())?,
+        )
+    } else {
+        None
+    };
+    let mut state = load_publish_state(&proj_dir).unwrap_or_default();
+    let (coolify_token_opt, coolify_base_opt) = if provider == "coolify" {
+        let tok = get_token("coolify-token".to_string())
+            .value
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Coolify API token is missing. Add it in Settings first.".to_string())?;
+        let base = req
+            .coolify_url
+            .as_deref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| state.coolify_base_url.clone())
+            .or_else(|| get_token("coolify-url".to_string()).value.filter(|s| !s.trim().is_empty()))
+            .ok_or_else(|| "Coolify Instance URL is missing. Enter it in the modal or Settings.".to_string())?;
+        (Some(tok), Some(base))
+    } else {
+        (None, None)
+    };
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
@@ -1202,12 +2061,34 @@ pub async fn publish_project_fullstack(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut state = load_publish_state(&proj_dir).unwrap_or_default();
     let mut warnings: Vec<String> = Vec::new();
     let has_prisma = proj_dir.join("prisma").join("schema.prisma").is_file();
+    let is_vps_provider = matches!(
+        provider.as_str(),
+        "hetzner" | "digitalocean" | "coolify" | "aws_lightsail" | "vultr" | "fly"
+    );
+    let use_local_docker_db = matches!(
+        provider.as_str(),
+        "hetzner" | "digitalocean" | "aws_lightsail" | "vultr"
+    ) && has_prisma
+        && req.db_mode == "local_docker";
 
-    // STEP 1: Prepare project for Vercel & Push to GitHub
-    emit_progress("prepare", 8, "Preparing .gitignore, Prisma scripts, and API routes for Vercel...");
+    let clean_custom_domain = req
+        .custom_domain
+        .as_deref()
+        .map(|d| d.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_lowercase())
+        .filter(|d| !d.is_empty());
+
+    // STEP 1: Prepare project for Vercel / Docker & Push to GitHub
+    emit_progress(
+        "prepare",
+        8,
+        if is_vps_provider {
+            "Preparing Dockerfile, Caddyfile, Compose stack, and API routes..."
+        } else {
+            "Preparing .gitignore, Prisma scripts, and API routes for Vercel..."
+        },
+    );
     let prep_notes = prepare_project_for_vercel_publish(&proj_dir)?;
     for n in prep_notes {
         warnings.push(n);
@@ -1215,6 +2096,19 @@ pub async fn publish_project_fullstack(
     if has_prisma {
         let prisma_notes = ensure_vercel_prisma_readiness(&proj_dir, req.db_mode != "skip");
         for n in prisma_notes {
+            warnings.push(n);
+        }
+    }
+    if is_vps_provider {
+        let docker_notes = crate::publish_vps::prepare_project_for_docker_deploy(
+            &proj_dir,
+            has_prisma,
+            use_local_docker_db,
+            req.include_local_redis,
+            clean_custom_domain.as_deref(),
+            req.attach_wildcard_subdomain,
+        )?;
+        for n in docker_notes {
             warnings.push(n);
         }
     }
@@ -1309,8 +2203,21 @@ pub async fn publish_project_fullstack(
     let mut prisma_pushed = false;
     let is_fresh_db = req.db_mode == "neon" && state.neon_project_id.is_none();
 
+    let mut local_pg_password: Option<String> = None;
     if has_prisma && req.db_mode != "skip" {
-        if req.db_mode == "neon" {
+        if use_local_docker_db {
+            let pw = state
+                .local_postgres_password
+                .clone()
+                .unwrap_or_else(|| generate_nextauth_secret().chars().take(24).collect());
+            state.local_postgres_password = Some(pw.clone());
+            local_pg_password = Some(pw.clone());
+            let internal_url = format!("postgresql://postgres:{}@postgres:5432/appdb", pw);
+            pooled_db_url = Some(internal_url.clone());
+            direct_db_url = Some(internal_url);
+            emit_progress("database", 42, "Configured internal PostgreSQL 16 Docker container...");
+            save_publish_state(&proj_dir, &state);
+        } else if req.db_mode == "neon" {
             let neon_token = get_token("neon-token".to_string())
                 .value
                 .filter(|s| !s.trim().is_empty())
@@ -1374,19 +2281,12 @@ pub async fn publish_project_fullstack(
         }
     }
 
-    // STEP 3: Vercel Project + Environment Variables
-    emit_progress("vercel", 62, "Configuring Vercel project and environment variables...");
+    // STEP 3: Build Shared ENV Map
     let github_repo_full = format!("{}/{}", gh_username, repo_name);
     let vercel_proj_name = state
         .vercel_project_name
         .clone()
         .unwrap_or_else(|| repo_name.clone());
-
-    let clean_custom_domain = req
-        .custom_domain
-        .as_deref()
-        .map(|d| d.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_lowercase())
-        .filter(|d| !d.is_empty());
 
     let nextauth_secret = state
         .nextauth_secret
@@ -1396,19 +2296,27 @@ pub async fn publish_project_fullstack(
 
     let canonical_site_url = if let Some(ref dom) = clean_custom_domain {
         format!("https://{}", dom)
-    } else {
+    } else if provider == "vercel" {
         format!("https://{}.vercel.app", vercel_proj_name)
+    } else {
+        "http://localhost:3000".to_string()
     };
 
     let mut env_vars: HashMap<String, String> = HashMap::new();
     if req.sync_local_env_keys {
         env_vars.extend(extract_safe_local_env_vars(&proj_dir));
     }
+    if let Some(ref pw) = local_pg_password {
+        env_vars.insert("POSTGRES_PASSWORD".to_string(), pw.clone());
+    }
     if let Some(ref db_url) = pooled_db_url {
         env_vars.insert("DATABASE_URL".to_string(), db_url.clone());
     }
     if let Some(ref direct) = direct_db_url {
         env_vars.insert("DIRECT_URL".to_string(), direct.clone());
+    }
+    if req.include_local_redis && is_vps_provider {
+        env_vars.insert("REDIS_URL".to_string(), "redis://redis:6379".to_string());
     }
     env_vars.insert("NEXTAUTH_SECRET".to_string(), nextauth_secret);
     env_vars.insert("NEXTAUTH_URL".to_string(), canonical_site_url);
@@ -1448,6 +2356,344 @@ pub async fn publish_project_fullstack(
 
     let mut env_keys_synced: Vec<String> = env_vars.keys().cloned().collect();
     env_keys_synced.sort();
+
+    // Branch for low-level VPS / Self-hosted providers (Hetzner, DigitalOcean, Coolify)
+    if is_vps_provider {
+        let has_mig = has_prisma && has_prisma_migrations(&proj_dir);
+        let mut dns_records: Vec<DnsRecordInstruction> = Vec::new();
+        let mut cloudflare_dns_configured = false;
+        let mut domain_verified = false;
+        let mut custom_domain_url: Option<String> = None;
+        let server_id: Option<String>;
+        let mut server_ip: Option<String> = None;
+        let deploy_url: String;
+
+        if provider == "hetzner" {
+            let hz_token = hetzner_token_opt.expect("checked above");
+            let hz_loc = req.vps_region.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("fsn1");
+            let hz_type = req.vps_size.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("cx22");
+            let user_data = crate::publish_vps::render_cloud_init_user_data(
+                &auth_remote,
+                &clean_remote,
+                &env_vars,
+                has_prisma,
+                has_mig,
+            );
+            emit_progress("vercel", 68, &format!("Provisioning Hetzner Cloud server ({}, {})...", hz_type, hz_loc));
+            let (id, ip) = crate::publish_vps::hetzner_provision_server_at(
+                &client,
+                crate::publish_vps::HETZNER_API_BASE,
+                &hz_token,
+                &repo_name,
+                hz_type,
+                hz_loc,
+                &user_data,
+                state.hetzner_server_id.as_deref(),
+            )
+            .await?;
+            let reused = state.hetzner_server_id.as_deref() == Some(id.as_str());
+            state.hetzner_server_id = Some(id.clone());
+            state.hetzner_server_ip = Some(ip.clone());
+            server_id = Some(id);
+            server_ip = if ip.is_empty() { None } else { Some(ip.clone()) };
+            deploy_url = if let Some(ref dom) = clean_custom_domain {
+                custom_domain_url = Some(format!("https://{}", dom));
+                format!("https://{}", dom)
+            } else if !ip.is_empty() {
+                format!("http://{}", ip)
+            } else {
+                "https://console.hetzner.cloud".to_string()
+            };
+            if reused {
+                warnings.push("Reused existing Hetzner server. Code pushed to GitHub — run `/opt/axon/redeploy.sh` on the server to pull & rebuild.".to_string());
+            } else {
+                warnings.push("Hetzner server provisioned with Docker + Caddy (auto HTTPS) + UFW (22/80/443). First container build takes ~2–4 minutes.".to_string());
+            }
+        } else if provider == "digitalocean" {
+            let do_token = do_token_opt.expect("checked above");
+            let do_reg = req.vps_region.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("fra1");
+            let do_size = req.vps_size.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("s-1vcpu-1gb");
+            let user_data = crate::publish_vps::render_cloud_init_user_data(
+                &auth_remote,
+                &clean_remote,
+                &env_vars,
+                has_prisma,
+                has_mig,
+            );
+            emit_progress("vercel", 68, &format!("Provisioning DigitalOcean droplet ({}, {})...", do_size, do_reg));
+            let (id, ip) = crate::publish_vps::digitalocean_provision_droplet_at(
+                &client,
+                crate::publish_vps::DIGITALOCEAN_API_BASE,
+                &do_token,
+                &repo_name,
+                do_reg,
+                do_size,
+                &user_data,
+                state.do_droplet_id.as_deref(),
+            )
+            .await?;
+            let reused = state.do_droplet_id.as_deref() == Some(id.as_str());
+            state.do_droplet_id = Some(id.clone());
+            state.do_droplet_ip = Some(ip.clone());
+            server_id = Some(id);
+            server_ip = if ip.is_empty() { None } else { Some(ip.clone()) };
+            deploy_url = if let Some(ref dom) = clean_custom_domain {
+                custom_domain_url = Some(format!("https://{}", dom));
+                format!("https://{}", dom)
+            } else if !ip.is_empty() {
+                format!("http://{}", ip)
+            } else {
+                "https://cloud.digitalocean.com".to_string()
+            };
+            if reused {
+                warnings.push("Reused existing DigitalOcean droplet. Code pushed to GitHub — run `/opt/axon/redeploy.sh` on the server to pull & rebuild.".to_string());
+            } else {
+                warnings.push("DigitalOcean droplet provisioned with Docker + Caddy (auto HTTPS) + UFW (22/80/443). First container build takes ~2–4 minutes.".to_string());
+            }
+        } else if provider == "aws_lightsail" {
+            let (ak, sk) = aws_creds_opt.expect("checked above");
+            let aws_region = req
+                .vps_region
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("eu-central-1");
+            let aws_bundle = req
+                .vps_size
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("micro_3_0");
+            let user_data = crate::publish_vps::render_cloud_init_user_data(
+                &auth_remote,
+                &clean_remote,
+                &env_vars,
+                has_prisma,
+                has_mig,
+            );
+            emit_progress("vercel", 68, &format!("Provisioning AWS Lightsail ({}, {})...", aws_bundle, aws_region));
+            let (name, ip) = crate::publish_cloud::aws_lightsail_provision_instance_at(
+                &client,
+                None,
+                &ak,
+                &sk,
+                aws_region,
+                aws_bundle,
+                &repo_name,
+                &user_data,
+                state.aws_lightsail_instance_name.as_deref(),
+            )
+            .await?;
+            let reused = state.aws_lightsail_instance_name.as_deref() == Some(name.as_str());
+            state.aws_lightsail_instance_name = Some(name.clone());
+            state.aws_lightsail_ip = Some(ip.clone());
+            server_id = Some(name);
+            server_ip = if ip.is_empty() { None } else { Some(ip.clone()) };
+            deploy_url = if let Some(ref dom) = clean_custom_domain {
+                custom_domain_url = Some(format!("https://{}", dom));
+                format!("https://{}", dom)
+            } else if !ip.is_empty() {
+                format!("http://{}", ip)
+            } else {
+                "https://lightsail.aws.amazon.com/".to_string()
+            };
+            if reused {
+                warnings.push("Reused existing AWS Lightsail instance. Run `/opt/axon/redeploy.sh` on the server to pull & rebuild.".to_string());
+            } else {
+                warnings.push("AWS Lightsail instance provisioned via pure-Rust SigV4 with ports 80/443 opened and Docker + Caddy cloud-init.".to_string());
+            }
+        } else if provider == "vultr" {
+            let v_token = vultr_token_opt.expect("checked above");
+            let v_region = req
+                .vps_region
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("fra");
+            let v_plan = req
+                .vps_size
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("vc2-1c-1gb");
+            let user_data = crate::publish_vps::render_cloud_init_user_data(
+                &auth_remote,
+                &clean_remote,
+                &env_vars,
+                has_prisma,
+                has_mig,
+            );
+            emit_progress("vercel", 68, &format!("Provisioning Vultr Cloud VPS ({}, {})...", v_plan, v_region));
+            let (id, ip) = crate::publish_cloud::vultr_provision_instance_at(
+                &client,
+                crate::publish_cloud::VULTR_API_BASE,
+                &v_token,
+                v_region,
+                v_plan,
+                &repo_name,
+                &user_data,
+                state.vultr_instance_id.as_deref(),
+            )
+            .await?;
+            let reused = state.vultr_instance_id.as_deref() == Some(id.as_str());
+            state.vultr_instance_id = Some(id.clone());
+            state.vultr_instance_ip = Some(ip.clone());
+            server_id = Some(id);
+            server_ip = if ip.is_empty() { None } else { Some(ip.clone()) };
+            deploy_url = if let Some(ref dom) = clean_custom_domain {
+                custom_domain_url = Some(format!("https://{}", dom));
+                format!("https://{}", dom)
+            } else if !ip.is_empty() {
+                format!("http://{}", ip)
+            } else {
+                "https://my.vultr.com/".to_string()
+            };
+            if reused {
+                warnings.push("Reused existing Vultr VPS instance. Run `/opt/axon/redeploy.sh` on the server to pull & rebuild.".to_string());
+            } else {
+                warnings.push("Vultr VPS provisioned with Ubuntu 24.04 + Docker + Caddy (auto HTTPS) + UFW (22/80/443).".to_string());
+            }
+        } else if provider == "fly" {
+            let f_token = fly_token_opt.expect("checked above");
+            let f_region = req
+                .vps_region
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("fra");
+            let f_app_name = state
+                .fly_app_name
+                .clone()
+                .unwrap_or_else(|| sanitize_repo_slug(&repo_name));
+            emit_progress("vercel", 64, "Generating fly.toml and ensuring Fly.io app...");
+            let fly_note = crate::publish_cloud::prepare_fly_toml(&proj_dir, &f_app_name, f_region, 3000)?;
+            warnings.push(fly_note);
+            let _ = crate::publish_cloud::fly_machines_ensure_app_at(
+                &client,
+                crate::publish_cloud::FLY_MACHINES_API_BASE,
+                &f_token,
+                &f_app_name,
+                "personal",
+            )
+            .await?;
+            emit_progress("deploy", 76, &format!("Deploying container to Fly.io ({})...", f_app_name));
+            let fly_url = crate::publish_cloud::run_fly_cli_deploy(&proj_dir, &f_token, &f_app_name, &env_vars).await?;
+            state.fly_app_name = Some(f_app_name.clone());
+            server_id = Some(f_app_name.clone());
+            deploy_url = fly_url.clone();
+            if let Some(ref dom) = clean_custom_domain {
+                custom_domain_url = Some(format!("https://{}", dom));
+                dns_records.push(DnsRecordInstruction {
+                    record_type: "CNAME".to_string(),
+                    name: "@".to_string(),
+                    value: format!("{}.fly.dev", f_app_name),
+                    purpose: format!("Point {} to Fly.io app {}", dom, f_app_name),
+                });
+            }
+            warnings.push(format!("Deployed to Fly.io edge container ({}).", fly_url));
+        } else {
+            // Coolify self-hosted PaaS
+            let c_token = coolify_token_opt.expect("checked above");
+            let c_base = coolify_base_opt.expect("checked above");
+            let domain_csv = clean_custom_domain
+                .as_ref()
+                .map(|dom| format!("https://{}", dom));
+            emit_progress("vercel", 70, "Deploying application to Coolify...");
+            let (app_uuid, c_warnings) = crate::publish_vps::coolify_deploy_app_at(
+                &client,
+                &c_base,
+                &c_token,
+                &repo_name,
+                &clean_remote,
+                domain_csv.as_deref(),
+                &env_vars,
+                req.coolify_project_uuid.as_deref(),
+                req.coolify_server_uuid.as_deref(),
+                state.coolify_app_uuid.as_deref(),
+            )
+            .await?;
+            warnings.extend(c_warnings);
+            state.coolify_app_uuid = Some(app_uuid.clone());
+            state.coolify_base_url = Some(c_base.clone());
+            server_id = Some(app_uuid);
+            deploy_url = if let Some(ref dom) = clean_custom_domain {
+                custom_domain_url = Some(format!("https://{}", dom));
+                format!("https://{}", dom)
+            } else {
+                c_base
+            };
+            warnings.push("Coolify deployment triggered via API v1 (Dockerfile build pack).".to_string());
+        }
+
+        // Build DNS A records for Hetzner/DigitalOcean & optionally configure Cloudflare
+        if let (Some(ref dom), Some(ref ip)) = (&clean_custom_domain, &server_ip) {
+            state.custom_domain = Some(dom.clone());
+            let root = dom.strip_prefix("*.").unwrap_or(dom);
+            dns_records.push(DnsRecordInstruction {
+                record_type: "A".to_string(),
+                name: "@".to_string(),
+                value: ip.clone(),
+                purpose: format!("Point {} to VPS ({})", root, provider),
+            });
+            if req.attach_wildcard_subdomain {
+                dns_records.push(DnsRecordInstruction {
+                    record_type: "A".to_string(),
+                    name: "*".to_string(),
+                    value: ip.clone(),
+                    purpose: format!("Wildcard subdomains (*.{}) to VPS", root),
+                });
+            }
+            if req.auto_cloudflare_dns {
+                if let Some(cf_token) = get_token("cloudflare-token".to_string())
+                    .value
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    emit_progress("domain", 95, "Configuring DNS A records via Cloudflare API...");
+                    match cloudflare_configure_dns_at(&client, CLOUDFLARE_API_BASE, &cf_token, dom, &dns_records).await {
+                        Ok(_) => {
+                            cloudflare_dns_configured = true;
+                            domain_verified = true;
+                        }
+                        Err(e) => warnings.push(format!("Cloudflare auto-DNS warning: {}", e)),
+                    }
+                } else {
+                    warnings.push("Cloudflare auto-DNS requested, but cloudflare-token is missing in Settings.".to_string());
+                }
+            }
+            state.domain_verified = domain_verified;
+        }
+
+        state.deploy_provider = Some(provider.clone());
+        state.deploy_url = Some(deploy_url.clone());
+        state.updated_at = Some(chrono::Utc::now().to_rfc3339());
+        save_publish_state(&proj_dir, &state);
+        update_projects_json_metadata(&req.project_id, &state, true);
+        emit_progress("complete", 100, "Full-stack VPS publish complete!");
+
+        return Ok(PublishResult {
+            success: true,
+            github_url: Some(github_url),
+            deploy_url: Some(deploy_url),
+            custom_domain_url,
+            neon_project_id: state.neon_project_id,
+            vercel_project_name: None,
+            prisma_pushed: prisma_pushed || use_local_docker_db,
+            domain_verified,
+            cloudflare_dns_configured,
+            dns_records,
+            env_keys_synced,
+            warnings,
+            error: None,
+            deploy_provider: Some(provider),
+            server_ip,
+            server_id,
+            release_url: None,
+            actions_url: None,
+            local_artifacts: Vec::new(),
+            eas_build_url: None,
+            eas_qr_url: None,
+            eas_update_url: None,
+        });
+    }
+
+    // STEP 3 (Vercel): Upsert Vercel Project + Environment Variables
+    let vercel_token = vercel_token_opt.expect("checked above");
+    emit_progress("vercel", 62, "Configuring Vercel project and environment variables...");
 
     let (vp_id, vp_name) = vercel_upsert_project_and_envs_at(
         &client,
@@ -1641,6 +2887,7 @@ pub async fn publish_project_fullstack(
         }
     }
 
+    state.deploy_provider = Some("vercel".to_string());
     state.updated_at = Some(chrono::Utc::now().to_rfc3339());
     save_publish_state(&proj_dir, &state);
     update_projects_json_metadata(&req.project_id, &state, true);
@@ -1660,6 +2907,15 @@ pub async fn publish_project_fullstack(
         env_keys_synced,
         warnings,
         error: None,
+        deploy_provider: Some("vercel".to_string()),
+        server_ip: None,
+        server_id: state.vercel_project_id,
+        release_url: None,
+        actions_url: None,
+        local_artifacts: Vec::new(),
+        eas_build_url: None,
+        eas_qr_url: None,
+        eas_update_url: None,
     })
 }
 

@@ -21,8 +21,277 @@ import {
   Cloud,
   Sparkles,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Info,
+  Server,
+  Monitor,
+  Package,
+  Smartphone,
+  QrCode
 } from 'lucide-react';
+
+const MOBILE_MODES = [
+  {
+    id: 'expo_eas_preview',
+    name: 'Preview APK + QR',
+    cost: 'Free (30 builds/mo)',
+    summary: 'Expo EAS Internal',
+    info: {
+      bestFor: 'Instant installable Android APK (or iOS Ad-Hoc build) with a scannable QR code for testing on real phones.',
+      pros: [
+        'No Android Studio or Xcode required locally',
+        'Generates a QR code link for testers',
+        'Configures eas.json & runtimeVersion automatically'
+      ],
+      tradeoff: 'Requires an Expo (EAS) access token and ~3–8 min cloud build queue.'
+    }
+  },
+  {
+    id: 'expo_eas_ota',
+    name: 'OTA Instant Update',
+    cost: 'Free (~30s)',
+    summary: 'EAS Update',
+    info: {
+      bestFor: 'Pushing JS/UI bugfixes & copy changes straight to installed Preview or Production apps.',
+      pros: [
+        'Bypasses App Store & Google Play review delays',
+        'Publishes in under 30 seconds',
+        'Targets specific channel (preview / production)'
+      ],
+      tradeoff: 'Only updates JS/assets (native plugin/SDK changes require a new EAS build).'
+    }
+  },
+  {
+    id: 'expo_eas_store',
+    name: 'Store Build (AAB / IPA)',
+    cost: 'EAS Production',
+    summary: 'Play Store & TestFlight',
+    info: {
+      bestFor: 'Generating signed production bundles ready for Google Play Console and Apple TestFlight.',
+      pros: [
+        'Auto-increments build numbers',
+        'Generates Google Play .aab and iOS .ipa',
+        'Optional --auto-submit flag'
+      ],
+      tradeoff: 'Store submission requires Google Play ($25 one-time) or Apple Developer ($99/yr) credentials.'
+    }
+  },
+  {
+    id: 'expo_github_ci',
+    name: 'GitHub Actions CI',
+    cost: 'Free (Public) / Min quota',
+    summary: 'Automated Tag Builds',
+    info: {
+      bestFor: 'Teams automating mobile releases whenever a mobile-vX.Y.Z tag is pushed to GitHub.',
+      pros: [
+        'Zero local eas-cli needed',
+        'Generates .github/workflows/release-mobile-eas.yml',
+        'Reproducible CI release pipeline'
+      ],
+      tradeoff: 'Add EXPO_TOKEN once under GitHub Repo → Settings → Secrets → Actions.'
+    }
+  }
+];
+
+const MOBILE_PLATFORM_OPTIONS = [
+  { id: 'android', label: 'Android', ext: 'APK / AAB' },
+  { id: 'ios', label: 'iOS', ext: 'IPA / Ad-Hoc' },
+  { id: 'all', label: 'Both', ext: 'Android + iOS' }
+];
+
+const MOBILE_EXTRA_INFO = {
+  bundleId:
+    'Unique reverse-DNS identifier for Google Play & Apple App Store (e.g. com.yourbrand.myapp). Cannot be changed after publishing to the stores.',
+  storeCredentials:
+    'Direct store auto-submit requires a Google Play Service Account JSON ($25 one-time Play Console account) or Apple App Store Connect API Key ($99/yr Apple Developer account). Run "npx eas credentials" once if not yet linked.'
+};
+
+const DESKTOP_MODES = [
+  {
+    id: 'desktop_github',
+    name: 'Cloud Cross-Platform CI',
+    cost: 'Free (Public) / Min quota',
+    summary: 'GitHub Actions matrix',
+    info: {
+      bestFor: 'Building installers for Windows (.msi/.exe), macOS (.dmg), and Linux (.AppImage/.deb) from one PC.',
+      pros: [
+        'Zero local cross-compilation toolchains needed',
+        'Automatically creates GitHub Release on tag push',
+        'Optional auto-updater JSON manifest (latest.json / latest.yml)'
+      ],
+      tradeoff: 'Requires a GitHub token and takes ~5–12 minutes in GitHub Actions runners.'
+    }
+  },
+  {
+    id: 'desktop_local',
+    name: 'Local Native Build',
+    cost: '$0 / Offline',
+    summary: 'Compile on this PC',
+    info: {
+      bestFor: 'Instant native packaging for your current OS without cloud CI minutes.',
+      pros: [
+        'Works 100% offline with zero tokens required',
+        'Uses your local Rust / Node toolchain directly',
+        'Optional 1-click upload of built installers to GitHub Releases'
+      ],
+      tradeoff: 'Only builds installers for the OS you are currently running.'
+    }
+  }
+];
+
+const DESKTOP_PLATFORM_OPTIONS = [
+  { id: 'windows', label: 'Windows', ext: '.msi / .exe' },
+  { id: 'macos', label: 'macOS', ext: '.dmg' },
+  { id: 'linux', label: 'Linux', ext: '.AppImage / .deb' }
+];
+
+const DESKTOP_EXTRA_INFO = {
+  autoUpdater:
+    'Configures your app to check GitHub Releases for updates (Tauri v2 creates latest.json with createUpdaterArtifacts; Electron adds publish: github for latest.yml).',
+  codeSigning:
+    'Unsigned installers work immediately but may show Windows SmartScreen / macOS Gatekeeper warnings. To sign automatically in Cloud CI, add repository secrets: WINDOWS_CERTIFICATE, APPLE_CERTIFICATE, and TAURI_SIGNING_PRIVATE_KEY (+ password secrets).'
+};
+
+const DEPLOY_PROVIDERS = [
+  {
+    id: 'vercel',
+    name: 'Vercel',
+    cost: '$0–20/mo',
+    summary: 'Serverless PaaS',
+    info: {
+      bestFor: 'Fastest zero-ops launch for Next.js web apps & marketing sites.',
+      pros: ['Instant global CDN & preview URLs', 'Zero server maintenance', 'Native Blob & Edge middleware'],
+      tradeoff: 'Serverless function timeouts & usage-based billing at higher traffic.'
+    }
+  },
+  {
+    id: 'hetzner',
+    name: 'Hetzner Cloud',
+    cost: '~€3.79/mo',
+    summary: 'Docker + Caddy VPS',
+    info: {
+      bestFor: 'Best price/performance in EU for full-stack apps, AI routes, cron & Postgres.',
+      pros: ['No serverless timeouts or cold starts', 'Free local Postgres 16 & Redis 7 containers', 'Auto HTTPS via Caddy + UFW firewall (22/80/443)'],
+      tradeoff: 'Single dedicated VM — you own OS updates & backups (redeploy via /opt/axon/redeploy.sh).'
+    }
+  },
+  {
+    id: 'digitalocean',
+    name: 'DigitalOcean',
+    cost: '~$4–6/mo',
+    summary: 'Ubuntu Droplet',
+    info: {
+      bestFor: 'Simple global VPS alternative with the same Docker + Caddy stack.',
+      pros: ['Predictable monthly pricing', 'Identical Docker + auto-HTTPS + Postgres setup', 'Global regions (FRA, AMS, NYC, LON)'],
+      tradeoff: 'Slightly higher cost per vCPU/RAM than Hetzner Cloud.'
+    }
+  },
+  {
+    id: 'coolify',
+    name: 'Coolify',
+    cost: '€0 (self-host)',
+    summary: 'Your own PaaS API',
+    info: {
+      bestFor: 'Agencies & builders hosting 5–20+ apps on one existing Hetzner/VPS server.',
+      pros: ['No extra server cost per new app', 'Automatic Git push deploys & ENV management', 'Built-in SSL, logs, and container management'],
+      tradeoff: 'Requires an already running Coolify v4 instance and API token.'
+    }
+  },
+  {
+    id: 'aws_lightsail',
+    name: 'AWS Lightsail',
+    cost: '~$5/mo',
+    summary: 'Pure-Rust SigV4 VPS',
+    info: {
+      bestFor: 'Teams already on AWS who want predictable flat-rate pricing with full root control.',
+      pros: ['Signed locally via pure-Rust AWS SigV4 (no AWS CLI needed)', 'Opens ports 80/443 automatically for Caddy HTTPS', 'Docker + Postgres 16 + Redis 7 cloud-init'],
+      tradeoff: 'Requires IAM Access Key ID & Secret Key with Lightsail permissions.'
+    }
+  },
+  {
+    id: 'vultr',
+    name: 'Vultr Cloud',
+    cost: '~$5/mo',
+    summary: 'Global Cloud VPS',
+    info: {
+      bestFor: 'Fast global Ubuntu 24.04 VPS deployment with 32+ worldwide data centers.',
+      pros: ['Simple REST API v2 provisioning', 'Docker + Caddy auto-HTTPS + UFW firewall', 'Free local Postgres 16 container option'],
+      tradeoff: 'Requires a Vultr API token (whitelist your IP if enforced in Vultr settings).'
+    }
+  },
+  {
+    id: 'fly',
+    name: 'Fly.io',
+    cost: '$0–5/mo',
+    summary: 'Edge Containers',
+    info: {
+      bestFor: 'Auto-sleeping containers close to global users with built-in TLS and zero VM maintenance.',
+      pros: ['Generates fly.toml & provisions app via Machines API', 'Scale-to-zero saves costs for low-traffic apps', 'Built-in HTTPS on *.fly.dev'],
+      tradeoff: 'Requires flyctl CLI installed locally for remote container builds.'
+    }
+  }
+];
+
+const AWS_REGIONS = [
+  { id: 'eu-central-1', label: 'Frankfurt (EU) — eu-central-1' },
+  { id: 'eu-west-1', label: 'Ireland (EU) — eu-west-1' },
+  { id: 'us-east-1', label: 'Virginia (US East) — us-east-1' },
+  { id: 'us-west-2', label: 'Oregon (US West) — us-west-2' }
+];
+const AWS_BUNDLES = [
+  { id: 'nano_3_0', label: 'Nano — 0.5 GB RAM / 2 vCPU (~$3.50/mo)' },
+  { id: 'micro_3_0', label: 'Micro — 1 GB RAM / 2 vCPU (~$5/mo)' },
+  { id: 'small_3_0', label: 'Small — 2 GB RAM / 2 vCPU (~$12/mo)' }
+];
+const VULTR_REGIONS = [
+  { id: 'fra', label: 'Frankfurt (EU) — fra' },
+  { id: 'ams', label: 'Amsterdam (EU) — ams' },
+  { id: 'lhr', label: 'London (EU) — lhr' },
+  { id: 'ewr', label: 'New Jersey (US) — ewr' },
+  { id: 'sjc', label: 'Silicon Valley (US) — sjc' }
+];
+const VULTR_PLANS = [
+  { id: 'vc2-1c-1gb', label: 'Regular — 1 vCPU / 1 GB (~$5/mo)' },
+  { id: 'vc2-1c-2gb', label: 'Regular — 1 vCPU / 2 GB (~$10/mo)' },
+  { id: 'vc2-2c-4gb', label: 'Regular — 2 vCPU / 4 GB (~$20/mo)' }
+];
+const FLY_REGIONS = [
+  { id: 'fra', label: 'Frankfurt (EU) — fra' },
+  { id: 'ams', label: 'Amsterdam (EU) — ams' },
+  { id: 'lhr', label: 'London (EU) — lhr' },
+  { id: 'iad', label: 'Ashburn (US East) — iad' },
+  { id: 'sjc', label: 'San Jose (US West) — sjc' }
+];
+
+const HETZNER_REGIONS = [
+  { id: 'fsn1', label: 'Falkenstein (EU) — fsn1' },
+  { id: 'nbg1', label: 'Nuremberg (EU) — nbg1' },
+  { id: 'hel1', label: 'Helsinki (EU) — hel1' },
+  { id: 'ash', label: 'Ashburn (US East) — ash' }
+];
+const HETZNER_SIZES = [
+  { id: 'cx22', label: 'CX22 — 2 vCPU / 4 GB (~€3.79/mo)' },
+  { id: 'cx32', label: 'CX32 — 4 vCPU / 8 GB (~€6.80/mo)' },
+  { id: 'cpx11', label: 'CPX11 — 2 AMD / 2 GB (~€3.85/mo)' }
+];
+const DO_REGIONS = [
+  { id: 'fra1', label: 'Frankfurt (EU) — fra1' },
+  { id: 'ams3', label: 'Amsterdam (EU) — ams3' },
+  { id: 'lon1', label: 'London (EU) — lon1' },
+  { id: 'nyc3', label: 'New York (US) — nyc3' }
+];
+const DO_SIZES = [
+  { id: 's-1vcpu-1gb', label: 'Basic — 1 vCPU / 1 GB (~$6/mo)' },
+  { id: 's-1vcpu-2gb', label: 'Basic — 1 vCPU / 2 GB (~$12/mo)' },
+  { id: 's-2vcpu-2gb', label: 'Basic — 2 vCPU / 2 GB (~$18/mo)' }
+];
+
+const DB_MODE_INFO = {
+  local_docker: 'Runs PostgreSQL 16 inside a private Docker volume on your VPS (€0 extra, port 5432 closed externally).',
+  neon: 'Serverless PostgreSQL with automatic pooling (DATABASE_URL) & direct migrations (DIRECT_URL).',
+  custom_url: 'Connect any existing managed PostgreSQL instance (RDS, Supabase, Railway, or self-hosted).',
+  skip: 'Skip automatic database provisioning and configure DATABASE_URL manually later.'
+};
 
 const NEON_REGIONS = [
   { id: 'aws-eu-central-1', label: 'Europe (Frankfurt) — aws-eu-central-1' },
@@ -71,6 +340,28 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
   const [preflightError, setPreflightError] = useState(null);
 
   // Form state
+  const [deployProvider, setDeployProvider] = useState('vercel'); // 'vercel' | 'hetzner' | 'digitalocean' | 'coolify'
+  const [openProviderInfo, setOpenProviderInfo] = useState(null);
+  const [openDbInfo, setOpenDbInfo] = useState(null);
+  const [vpsRegion, setVpsRegion] = useState('fsn1');
+  const [vpsSize, setVpsSize] = useState('cx22');
+  const [includeLocalRedis, setIncludeLocalRedis] = useState(false);
+  const [coolifyUrl, setCoolifyUrl] = useState('');
+  const [coolifyProjectUuid, setCoolifyProjectUuid] = useState('');
+  const [coolifyServerUuid, setCoolifyServerUuid] = useState('');
+  // Desktop release state (Tauri v2 / Electron)
+  const [releaseVersion, setReleaseVersion] = useState('0.1.0');
+  const [desktopPlatforms, setDesktopPlatforms] = useState(['windows', 'macos', 'linux']);
+  const [enableAutoUpdater, setEnableAutoUpdater] = useState(true);
+  const [uploadLocalToGithub, setUploadLocalToGithub] = useState(false);
+  const [openDesktopInfo, setOpenDesktopInfo] = useState(null);
+  // Mobile release state (Expo EAS)
+  const [mobilePlatform, setMobilePlatform] = useState('android');
+  const [mobileBundleId, setMobileBundleId] = useState('');
+  const [mobileOtaChannel, setMobileOtaChannel] = useState('preview');
+  const [mobileOtaMessage, setMobileOtaMessage] = useState('UI & feature update');
+  const [mobileAutoSubmit, setMobileAutoSubmit] = useState(false);
+  const [openMobileInfo, setOpenMobileInfo] = useState(null);
   const [repoName, setRepoName] = useState('');
   const [isPrivateRepo, setIsPrivateRepo] = useState(false);
   const [dbMode, setDbMode] = useState('neon'); // 'neon' | 'custom_url' | 'skip'
@@ -130,8 +421,34 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
         if (cancelled) return;
         setPreflight(data);
         setRepoName(data.suggestedRepoName || '');
+        const detectedDesktop = data.projectKind === 'tauri' || data.projectKind === 'electron';
+        const detectedMobile = !detectedDesktop && (data.projectKind === 'expo' || Boolean(data.isExpo));
+        if (detectedDesktop) {
+          setDeployProvider(
+            data.existingState?.deployProvider === 'desktop_local' ? 'desktop_local' : 'desktop_github'
+          );
+          setReleaseVersion(data.desktopVersion || '0.1.0');
+        } else if (detectedMobile) {
+          const saved = data.existingState?.deployProvider;
+          setDeployProvider(
+            saved === 'expo_eas_ota' || saved === 'expo_eas_store' || saved === 'expo_github_ci'
+              ? saved
+              : 'expo_eas_preview'
+          );
+          setReleaseVersion(data.mobileVersion || '0.1.0');
+          setMobileBundleId(data.existingState?.mobileBundleId || data.mobileBundleId || '');
+        } else if (data.existingState?.deployProvider) {
+          setDeployProvider(data.existingState.deployProvider);
+        }
+        if (data.coolifyUrlSaved) {
+          setCoolifyUrl(data.coolifyUrlSaved);
+        } else if (data.existingState?.coolifyBaseUrl) {
+          setCoolifyUrl(data.existingState.coolifyBaseUrl);
+        }
         if (!data.hasPrisma) {
           setDbMode('skip');
+        } else if (data.existingState?.deployProvider === 'hetzner' || data.existingState?.deployProvider === 'digitalocean') {
+          setDbMode('local_docker');
         } else if (data.hasNeonToken) {
           setDbMode('neon');
         } else {
@@ -175,22 +492,80 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
 
   if (!isOpen || !project) return null;
 
-  const missingRequiredTokens = preflight && (!preflight.hasGithubToken || !preflight.hasVercelToken);
-  const needsNeonToken = preflight?.hasPrisma && dbMode === 'neon' && !preflight?.hasNeonToken;
+  const isDesktop = preflight?.projectKind === 'tauri' || preflight?.projectKind === 'electron';
+  const isMobile = !isDesktop && (preflight?.projectKind === 'expo' || Boolean(preflight?.isExpo));
+  const isMobileGithubCi = isMobile && deployProvider === 'expo_github_ci';
+  const isMobileOta = isMobile && deployProvider === 'expo_eas_ota';
+  const isMobileStore = isMobile && deployProvider === 'expo_eas_store';
+  const isDesktopCloud = isDesktop && deployProvider !== 'desktop_local';
+  const isDesktopLocal = isDesktop && deployProvider === 'desktop_local';
+  const isVpsProvider =
+    !isDesktop &&
+    !isMobile &&
+    (deployProvider === 'hetzner' ||
+      deployProvider === 'digitalocean' ||
+      deployProvider === 'coolify' ||
+      deployProvider === 'aws_lightsail' ||
+      deployProvider === 'vultr' ||
+      deployProvider === 'fly');
+  const isVmVps =
+    deployProvider === 'hetzner' ||
+    deployProvider === 'digitalocean' ||
+    deployProvider === 'aws_lightsail' ||
+    deployProvider === 'vultr';
+  const missingProviderToken =
+    !isDesktop &&
+    !isMobile &&
+    preflight &&
+    ((deployProvider === 'vercel' && !preflight.hasVercelToken) ||
+      (deployProvider === 'hetzner' && !preflight.hasHetznerToken) ||
+      (deployProvider === 'digitalocean' && !preflight.hasDigitaloceanToken) ||
+      (deployProvider === 'aws_lightsail' && !preflight.hasAwsCredentials) ||
+      (deployProvider === 'vultr' && !preflight.hasVultrToken) ||
+      (deployProvider === 'fly' && !preflight.hasFlyToken) ||
+      (deployProvider === 'coolify' && (!preflight.hasCoolifyToken || !coolifyUrl.trim())));
+  const desktopNeedsGithub = isDesktop && (isDesktopCloud || uploadLocalToGithub);
+  const missingRequiredTokens = isDesktop
+    ? Boolean(preflight && desktopNeedsGithub && !preflight.hasGithubToken)
+    : isMobile
+    ? Boolean(
+        preflight &&
+          (isMobileGithubCi ? !preflight.hasGithubToken : !preflight.hasExpoToken)
+      )
+    : Boolean(preflight && (!preflight.hasGithubToken || missingProviderToken));
+  const needsNeonToken = !isDesktop && !isMobile && preflight?.hasPrisma && dbMode === 'neon' && !preflight?.hasNeonToken;
   const invalidCustomDb =
+    !isDesktop &&
+    !isMobile &&
     preflight?.hasPrisma &&
     dbMode === 'custom_url' &&
     !customDatabaseUrl.trim().startsWith('postgres://') &&
     !customDatabaseUrl.trim().startsWith('postgresql://');
+  const validDesktopVersion = /^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/.test(releaseVersion.trim().replace(/^v/i, ''));
 
-  const canStart =
-    !loadingPreflight &&
-    !isPublishing &&
-    preflight &&
-    !missingRequiredTokens &&
-    !needsNeonToken &&
-    !invalidCustomDb &&
-    repoName.trim().length > 0;
+  const canStart = isDesktop
+    ? !loadingPreflight &&
+      !isPublishing &&
+      preflight &&
+      !missingRequiredTokens &&
+      validDesktopVersion &&
+      (!desktopNeedsGithub || repoName.trim().length > 0) &&
+      (!isDesktopCloud || desktopPlatforms.length > 0)
+    : isMobile
+    ? !loadingPreflight &&
+      !isPublishing &&
+      preflight &&
+      !missingRequiredTokens &&
+      validDesktopVersion &&
+      mobileBundleId.trim().length > 0 &&
+      (!isMobileGithubCi || repoName.trim().length > 0)
+    : !loadingPreflight &&
+      !isPublishing &&
+      preflight &&
+      !missingRequiredTokens &&
+      !needsNeonToken &&
+      !invalidCustomDb &&
+      repoName.trim().length > 0;
 
   const handleCopy = async (text, key) => {
     try {
@@ -234,7 +609,25 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
         googleClientId: googleClientId.trim() || null,
         googleClientSecret: googleClientSecret.trim() || null,
         githubId: githubClientId.trim() || null,
-        githubSecret: githubClientSecret.trim() || null
+        githubSecret: githubClientSecret.trim() || null,
+        deployProvider,
+        vpsRegion: isVmVps || deployProvider === 'fly' ? vpsRegion : null,
+        vpsSize: isVmVps ? vpsSize : null,
+        includeLocalRedis: Boolean(isVmVps && includeLocalRedis),
+        coolifyUrl: deployProvider === 'coolify' ? coolifyUrl.trim() || null : null,
+        coolifyProjectUuid: deployProvider === 'coolify' ? coolifyProjectUuid.trim() || null : null,
+        coolifyServerUuid: deployProvider === 'coolify' ? coolifyServerUuid.trim() || null : null,
+        desktopMode: isDesktop ? (isDesktopLocal ? 'local_build' : 'github_actions') : null,
+        releaseVersion: isDesktop || isMobile ? releaseVersion.trim().replace(/^v/i, '') : null,
+        desktopPlatforms: isDesktopCloud ? desktopPlatforms : [],
+        enableAutoUpdater: Boolean(isDesktop && enableAutoUpdater),
+        uploadLocalToGithubRelease: Boolean(isDesktopLocal && uploadLocalToGithub),
+        mobileMode: isMobile ? deployProvider : null,
+        mobilePlatform: isMobile ? mobilePlatform : null,
+        mobileBundleId: isMobile ? mobileBundleId.trim() : null,
+        mobileOtaChannel: isMobileOta ? mobileOtaChannel.trim() || 'preview' : null,
+        mobileOtaMessage: isMobileOta ? mobileOtaMessage.trim() || 'OTA update via Axiom Forge' : null,
+        mobileAutoSubmit: Boolean((isMobileStore || isMobileGithubCi) && mobileAutoSubmit)
       });
       setPublishResult(result);
       if (typeof onPublished === 'function') {
@@ -304,9 +697,19 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
               <Rocket className="w-5 h-5 text-indigo-400" />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-white">1-Click Full-Stack Publish</h2>
+              <h2 className="text-lg font-semibold text-white">
+                {isDesktop
+                  ? `Desktop Release (${preflight?.projectKind === 'tauri' ? 'Tauri v2' : 'Electron'})`
+                  : isMobile
+                  ? 'Mobile Release (Expo EAS)'
+                  : '1-Click Full-Stack Publish'}
+              </h2>
               <p className="text-xs text-slate-400">
-                GitHub + PostgreSQL (Neon) + Prisma Push + Vercel + Custom Domain
+                {isDesktop
+                  ? 'Cross-Platform GitHub Actions Release or Local Native Installer Build'
+                  : isMobile
+                  ? 'Preview APK + QR Code, Instant OTA Updates, Store Builds (AAB / IPA) & GitHub CI'
+                  : 'GitHub + PostgreSQL (Neon) + Prisma Push + Vercel + Custom Domain'}
               </p>
             </div>
           </div>
@@ -357,12 +760,41 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    <TokenChip label="GitHub" ok={preflight.hasGithubToken} required />
-                    <TokenChip label="Vercel" ok={preflight.hasVercelToken} required />
-                    {preflight.hasPrisma && (
-                      <TokenChip label="Neon PostgreSQL" ok={preflight.hasNeonToken} />
+                    {isMobile ? (
+                      <>
+                        <TokenChip label="Expo (EAS)" ok={Boolean(preflight.hasExpoToken)} required={!isMobileGithubCi} />
+                        <TokenChip label="GitHub" ok={preflight.hasGithubToken} required={isMobileGithubCi} />
+                      </>
+                    ) : (
+                      <>
+                        <TokenChip label="GitHub" ok={preflight.hasGithubToken} required={!isDesktop || desktopNeedsGithub} />
+                        {!isDesktop && deployProvider === 'vercel' && (
+                          <TokenChip label="Vercel" ok={preflight.hasVercelToken} required />
+                        )}
+                        {!isDesktop && deployProvider === 'hetzner' && (
+                          <TokenChip label="Hetzner Cloud" ok={preflight.hasHetznerToken} required />
+                        )}
+                        {!isDesktop && deployProvider === 'digitalocean' && (
+                          <TokenChip label="DigitalOcean" ok={preflight.hasDigitaloceanToken} required />
+                        )}
+                        {!isDesktop && deployProvider === 'coolify' && (
+                          <TokenChip label="Coolify API" ok={preflight.hasCoolifyToken} required />
+                        )}
+                        {!isDesktop && deployProvider === 'aws_lightsail' && (
+                          <TokenChip label="AWS IAM Keys" ok={Boolean(preflight.hasAwsCredentials)} required />
+                        )}
+                        {!isDesktop && deployProvider === 'vultr' && (
+                          <TokenChip label="Vultr API" ok={Boolean(preflight.hasVultrToken)} required />
+                        )}
+                        {!isDesktop && deployProvider === 'fly' && (
+                          <TokenChip label="Fly.io API" ok={Boolean(preflight.hasFlyToken)} required />
+                        )}
+                        {!isDesktop && preflight.hasPrisma && (
+                          <TokenChip label="Neon PostgreSQL" ok={preflight.hasNeonToken} />
+                        )}
+                        {!isDesktop && <TokenChip label="Cloudflare Auto-DNS" ok={preflight.hasCloudflareToken} />}
+                      </>
                     )}
-                    <TokenChip label="Cloudflare Auto-DNS" ok={preflight.hasCloudflareToken} />
                   </div>
                   {preflight.isExpo && (
                     <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
@@ -484,15 +916,77 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                     <div className="flex items-center gap-2.5 text-emerald-300">
                       <CheckCircle2 className="w-6 h-6 text-emerald-400" />
                       <div>
-                        <h3 className="font-semibold text-white">Published Successfully!</h3>
+                        <h3 className="font-semibold text-white">
+                          {publishResult.deployProvider === 'desktop_github'
+                            ? 'Desktop Cloud Release Triggered!'
+                            : publishResult.deployProvider === 'desktop_local'
+                            ? 'Local Desktop Build Complete!'
+                            : publishResult.deployProvider === 'expo_eas_ota'
+                            ? 'EAS OTA Update Published!'
+                            : publishResult.deployProvider?.startsWith('expo_eas_')
+                            ? 'Expo EAS Build Queued!'
+                            : publishResult.deployProvider === 'expo_github_ci'
+                            ? 'Mobile GitHub Actions Triggered!'
+                            : 'Published Successfully!'}
+                        </h3>
                         <p className="text-xs text-emerald-200/80">
-                          Your full-stack app is live on Vercel{publishResult.neonProjectId ? ' with Neon PostgreSQL' : ''}.
+                          {publishResult.deployProvider === 'desktop_github'
+                            ? 'GitHub Actions is compiling cross-platform installers and publishing your release.'
+                            : publishResult.deployProvider === 'desktop_local'
+                            ? 'Your native installer build finished cleanly.'
+                            : publishResult.deployProvider === 'expo_eas_ota'
+                            ? 'Instant JS/UI update pushed to your Expo update branch.'
+                            : publishResult.deployProvider?.startsWith('expo_eas_')
+                            ? 'Expo EAS cloud runners are building your mobile binary.'
+                            : publishResult.deployProvider === 'expo_github_ci'
+                            ? 'GitHub Actions workflow started — make sure EXPO_TOKEN is configured in repo secrets.'
+                            : `Your full-stack app is live on ${publishResult.deployProvider || 'Vercel'}${publishResult.neonProjectId ? ' with Neon PostgreSQL' : ''}.`}
                         </p>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap gap-2">
-                      {publishResult.deployUrl && (
+                      {publishResult.actionsUrl && (
+                        <button
+                          onClick={() => openExternal(publishResult.actionsUrl)}
+                          className="btn-primary text-xs py-2 px-3 inline-flex items-center gap-1.5"
+                        >
+                          <Rocket className="w-4 h-4" />
+                          View GitHub Actions Build
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {publishResult.easBuildUrl && (
+                        <button
+                          onClick={() => openExternal(publishResult.easBuildUrl)}
+                          className="btn-success text-xs py-2 px-3 inline-flex items-center gap-1.5"
+                        >
+                          <Smartphone className="w-4 h-4" />
+                          Open EAS Build
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {publishResult.easUpdateUrl && (
+                        <button
+                          onClick={() => openExternal(publishResult.easUpdateUrl)}
+                          className="btn-success text-xs py-2 px-3 inline-flex items-center gap-1.5"
+                        >
+                          <Smartphone className="w-4 h-4" />
+                          Open EAS Update
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {publishResult.releaseUrl && (
+                        <button
+                          onClick={() => openExternal(publishResult.releaseUrl)}
+                          className="btn-success text-xs py-2 px-3 inline-flex items-center gap-1.5"
+                        >
+                          <Package className="w-4 h-4" />
+                          Open GitHub Release
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {publishResult.deployUrl && !publishResult.releaseUrl && (
                         <button
                           onClick={() => openExternal(publishResult.deployUrl)}
                           className="btn-success text-xs py-2 px-3 inline-flex items-center gap-1.5"
@@ -526,6 +1020,26 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
 
                     {/* Metadata badges */}
                     <div className="flex flex-wrap gap-2 pt-1 text-xs">
+                      {publishResult.deployProvider && (
+                        <span className="px-2.5 py-1 rounded-md bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 capitalize">
+                          Provider: {publishResult.deployProvider}
+                        </span>
+                      )}
+                      {publishResult.serverIp && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(publishResult.serverIp, 'srv-ip')}
+                          className="px-2.5 py-1 rounded-md bg-slate-900/70 border border-slate-700 text-slate-200 inline-flex items-center gap-1.5 font-mono"
+                          title="Copy server IP"
+                        >
+                          IP: {publishResult.serverIp}
+                          {copiedKey === 'srv-ip' ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3 text-slate-400" />
+                          )}
+                        </button>
+                      )}
                       {publishResult.neonProjectId && (
                         <span className="px-2.5 py-1 rounded-md bg-slate-900/70 border border-slate-700 text-slate-300">
                           Neon DB: <span className="font-mono text-emerald-300">{publishResult.neonProjectId}</span>
@@ -542,6 +1056,59 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                         </span>
                       )}
                     </div>
+
+                    {publishResult.easQrUrl && (
+                      <div className="pt-2 flex flex-col sm:flex-row items-center gap-4 p-3 rounded-xl bg-slate-950/60 border border-slate-700/70">
+                        <img
+                          src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(publishResult.easQrUrl)}`}
+                          alt="Expo EAS QR Code"
+                          className="w-28 h-28 rounded-lg bg-white p-1.5 shrink-0"
+                        />
+                        <div className="space-y-1.5 text-center sm:text-left flex-1 min-w-0">
+                          <p className="text-xs font-semibold text-white inline-flex items-center gap-1.5">
+                            <QrCode className="w-4 h-4 text-emerald-400" />
+                            Scan to Install / Inspect on Phone
+                          </p>
+                          <p className="text-[11px] text-slate-400 break-all font-mono">{publishResult.easQrUrl}</p>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(publishResult.easQrUrl, 'eas-qr')}
+                            className="btn-secondary text-[11px] py-1 px-2.5 inline-flex items-center gap-1"
+                          >
+                            {copiedKey === 'eas-qr' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                            {copiedKey === 'eas-qr' ? 'Copied' : 'Copy Link'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {publishResult.localArtifacts?.length > 0 && (
+                      <div className="pt-1 space-y-1.5">
+                        <p className="text-[11px] font-semibold text-emerald-300">
+                          Built Installer Artifacts ({publishResult.localArtifacts.length}):
+                        </p>
+                        {publishResult.localArtifacts.map((art, i) => (
+                          <div
+                            key={i}
+                            className="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-[11px]"
+                          >
+                            <code className="text-slate-200 truncate flex-1">{art}</code>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(art, `art-${i}`)}
+                              className="p-1 rounded hover:bg-slate-800 text-slate-300 shrink-0"
+                              title="Copy installer path"
+                            >
+                              {copiedKey === `art-${i}` ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     {publishResult.envKeysSynced?.length > 0 && (
                       <div className="pt-1">
@@ -662,8 +1229,624 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
               )}
 
               {/* Configuration Form (visible before publish or for re-publish) */}
-              {preflight && !isPublishing && !publishResult && (
+              {preflight && !isPublishing && !publishResult && isDesktop && (
                 <div className="space-y-5">
+                  {/* Desktop Mode Selector */}
+                  <div className="space-y-2.5">
+                    <label className="text-sm font-medium text-white flex items-center gap-2">
+                      <Monitor className="w-4 h-4 text-indigo-400" />
+                      Release Mode ({preflight.projectKind === 'tauri' ? 'Tauri v2' : 'Electron'})
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {DESKTOP_MODES.map((m) => {
+                        const active = deployProvider === m.id;
+                        const infoOpen = openDesktopInfo === m.id;
+                        return (
+                          <div
+                            key={m.id}
+                            onClick={() => setDeployProvider(m.id)}
+                            className={`relative p-3.5 rounded-xl border transition-all cursor-pointer ${
+                              active
+                                ? 'bg-indigo-500/15 border-indigo-400/70 text-white shadow-sm'
+                                : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="text-sm font-semibold">{m.name}</div>
+                                <div className="text-[11px] text-slate-400 mt-0.5">{m.summary}</div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenDesktopInfo(infoOpen ? null : m.id);
+                                }}
+                                className="p-1 rounded-full text-slate-400 hover:text-indigo-300 hover:bg-slate-800/80 transition-colors"
+                                title={`About ${m.name}`}
+                              >
+                                <Info className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-950/60 border border-slate-700/70 text-[10px] font-mono text-emerald-300">
+                              {m.cost}
+                            </div>
+                            {infoOpen && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="mt-2.5 p-2.5 rounded-lg bg-slate-950/85 border border-indigo-500/30 text-[11px] text-slate-300 space-y-1.5"
+                              >
+                                <p>
+                                  <strong className="text-indigo-300">Best for:</strong> {m.info.bestFor}
+                                </p>
+                                <ul className="list-disc list-inside text-slate-400 space-y-0.5">
+                                  {m.info.pros.map((pro, idx) => (
+                                    <li key={idx}>{pro}</li>
+                                  ))}
+                                </ul>
+                                <p className="text-amber-300/90">
+                                  <strong>Note:</strong> {m.info.tradeoff}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Release Version */}
+                  <div className="p-4 rounded-xl bg-slate-800/40 border border-slate-700/70 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-slate-300">Release Version (SemVer)</label>
+                        <input
+                          type="text"
+                          value={releaseVersion}
+                          onChange={(e) => setReleaseVersion(e.target.value)}
+                          placeholder="0.1.0"
+                          className="input w-full font-mono text-sm"
+                        />
+                        {!validDesktopVersion && (
+                          <p className="text-[11px] text-rose-400">Use format MAJOR.MINOR.PATCH (e.g. 0.1.0)</p>
+                        )}
+                      </div>
+                      {(isDesktopCloud || uploadLocalToGithub) && (
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-medium text-slate-300">GitHub Repository Name</label>
+                          <input
+                            type="text"
+                            value={repoName}
+                            onChange={(e) => setRepoName(e.target.value)}
+                            placeholder="my-desktop-app"
+                            className="input w-full font-mono text-sm"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {(isDesktopCloud || uploadLocalToGithub) && (
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={isPrivateRepo}
+                          onChange={(e) => setIsPrivateRepo(e.target.checked)}
+                          className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                        />
+                        {isPrivateRepo ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Unlock className="w-3.5 h-3.5 text-emerald-400" />}
+                        Private GitHub Repository
+                      </label>
+                    )}
+                  </div>
+
+                  {/* Cloud CI Target OS Checkboxes & Auto-Updater */}
+                  {isDesktopCloud && (
+                    <div className="p-4 rounded-xl bg-slate-800/40 border border-slate-700/70 space-y-3">
+                      <label className="text-sm font-medium text-white block">Target Operating Systems</label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {DESKTOP_PLATFORM_OPTIONS.map((opt) => {
+                          const checked = desktopPlatforms.includes(opt.id);
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                setDesktopPlatforms((prev) =>
+                                  prev.includes(opt.id) ? prev.filter((x) => x !== opt.id) : [...prev, opt.id]
+                                )
+                              }
+                              className={`p-2.5 rounded-lg border text-left transition-all ${
+                                checked
+                                  ? 'bg-indigo-500/20 border-indigo-400/70 text-white'
+                                  : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                              }`}
+                            >
+                              <div className="text-xs font-semibold">{opt.label}</div>
+                              <div className="text-[10px] opacity-75 font-mono">{opt.ext}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {desktopPlatforms.length === 0 && (
+                        <p className="text-[11px] text-rose-400">Select at least one operating system.</p>
+                      )}
+
+                      <div className="pt-2 border-t border-slate-700/60 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={enableAutoUpdater}
+                              onChange={(e) => setEnableAutoUpdater(e.target.checked)}
+                              className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                            />
+                            Enable Auto-Updater endpoint (GitHub Releases)
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setOpenDesktopInfo(openDesktopInfo === 'updater' ? null : 'updater')}
+                            className="p-1 rounded-full text-slate-400 hover:text-indigo-300 hover:bg-slate-800/80"
+                            title="About Auto-Updater"
+                          >
+                            <Info className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {openDesktopInfo === 'updater' && (
+                          <p className="p-2.5 rounded-lg bg-slate-950/80 border border-indigo-500/25 text-[11px] text-slate-300">
+                            {DESKTOP_EXTRA_INFO.autoUpdater}
+                          </p>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                          <span className="inline-flex items-center gap-1.5">
+                            <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                            Code Signing (optional GitHub Secrets)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setOpenDesktopInfo(openDesktopInfo === 'signing' ? null : 'signing')}
+                            className="p-1 rounded-full text-slate-400 hover:text-indigo-300 hover:bg-slate-800/80"
+                            title="About Code Signing"
+                          >
+                            <Info className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {openDesktopInfo === 'signing' && (
+                          <p className="p-2.5 rounded-lg bg-slate-950/80 border border-amber-500/25 text-[11px] text-amber-100/85">
+                            {DESKTOP_EXTRA_INFO.codeSigning}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Local Build Extra Option */}
+                  {isDesktopLocal && (
+                    <div className="p-4 rounded-xl bg-slate-800/40 border border-slate-700/70 space-y-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={uploadLocalToGithub}
+                          onChange={(e) => setUploadLocalToGithub(e.target.checked)}
+                          className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                        />
+                        Upload built installers to a GitHub Release automatically
+                      </label>
+                      <p className="text-[11px] text-slate-400">
+                        Compiles locally for your current OS ({preflight.projectKind === 'tauri' ? 'npm run tauri build' : 'npx electron-builder --publish never'}) and lists all generated installer paths.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Configuration Form (Mobile Expo EAS) */}
+              {preflight && !isPublishing && !publishResult && isMobile && (
+                <div className="space-y-5">
+                  <div className="space-y-2.5">
+                    <label className="text-sm font-medium text-white flex items-center gap-2">
+                      <Smartphone className="w-4 h-4 text-indigo-400" />
+                      Mobile Release Mode (Expo EAS)
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {MOBILE_MODES.map((m) => {
+                        const active = deployProvider === m.id;
+                        const infoOpen = openMobileInfo === m.id;
+                        return (
+                          <div
+                            key={m.id}
+                            onClick={() => setDeployProvider(m.id)}
+                            className={`relative p-3.5 rounded-xl border transition-all cursor-pointer ${
+                              active
+                                ? 'bg-indigo-500/15 border-indigo-400/70 text-white shadow-sm'
+                                : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="text-sm font-semibold">{m.name}</div>
+                                <div className="text-[11px] text-slate-400 mt-0.5">{m.summary}</div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenMobileInfo(infoOpen ? null : m.id);
+                                }}
+                                className="p-1 rounded-full text-slate-400 hover:text-indigo-300 hover:bg-slate-800/80 transition-colors"
+                                title={`About ${m.name}`}
+                              >
+                                <Info className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-950/60 border border-slate-700/70 text-[10px] font-mono text-emerald-300">
+                              {m.cost}
+                            </div>
+                            {infoOpen && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="mt-2.5 p-2.5 rounded-lg bg-slate-950/85 border border-indigo-500/30 text-[11px] text-slate-300 space-y-1.5"
+                              >
+                                <p>
+                                  <strong className="text-indigo-300">Best for:</strong> {m.info.bestFor}
+                                </p>
+                                <ul className="list-disc list-inside text-slate-400 space-y-0.5">
+                                  {m.info.pros.map((pro, idx) => (
+                                    <li key={idx}>{pro}</li>
+                                  ))}
+                                </ul>
+                                <p className="text-amber-300/90">
+                                  <strong>Note:</strong> {m.info.tradeoff}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Version & Bundle ID */}
+                  <div className="p-4 rounded-xl bg-slate-800/40 border border-slate-700/70 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-slate-300">App Version (SemVer)</label>
+                        <input
+                          type="text"
+                          value={releaseVersion}
+                          onChange={(e) => setReleaseVersion(e.target.value)}
+                          placeholder="0.1.0"
+                          className="input w-full font-mono text-sm"
+                        />
+                        {!validDesktopVersion && (
+                          <p className="text-[11px] text-rose-400">Use format MAJOR.MINOR.PATCH (e.g. 0.1.0)</p>
+                        )}
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-medium text-slate-300">Bundle / Package ID</label>
+                          <button
+                            type="button"
+                            onClick={() => setOpenMobileInfo(openMobileInfo === 'bundleId' ? null : 'bundleId')}
+                            className="p-0.5 rounded-full text-slate-400 hover:text-indigo-300"
+                            title="About Bundle ID"
+                          >
+                            <Info className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={mobileBundleId}
+                          onChange={(e) => setMobileBundleId(e.target.value)}
+                          placeholder="com.yourbrand.myapp"
+                          className="input w-full font-mono text-sm"
+                        />
+                      </div>
+                    </div>
+                    {openMobileInfo === 'bundleId' && (
+                      <p className="p-2.5 rounded-lg bg-slate-950/80 border border-indigo-500/25 text-[11px] text-slate-300">
+                        {MOBILE_EXTRA_INFO.bundleId}
+                      </p>
+                    )}
+
+                    {isMobileGithubCi && (
+                      <div className="space-y-2 pt-2 border-t border-slate-700/60">
+                        <label className="text-xs font-medium text-slate-300 block">GitHub Repository Name</label>
+                        <input
+                          type="text"
+                          value={repoName}
+                          onChange={(e) => setRepoName(e.target.value)}
+                          placeholder="my-expo-app"
+                          className="input w-full font-mono text-sm"
+                        />
+                        <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isPrivateRepo}
+                            onChange={(e) => setIsPrivateRepo(e.target.checked)}
+                            className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                          />
+                          {isPrivateRepo ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Unlock className="w-3.5 h-3.5 text-emerald-400" />}
+                          Private GitHub Repository
+                        </label>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Platform selector (non-OTA) or Channel/Message (OTA) */}
+                  {isMobileOta ? (
+                    <div className="p-4 rounded-xl bg-slate-800/40 border border-slate-700/70 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-medium text-slate-300">Update Channel / Branch</label>
+                          <input
+                            type="text"
+                            value={mobileOtaChannel}
+                            onChange={(e) => setMobileOtaChannel(e.target.value)}
+                            placeholder="preview"
+                            className="input w-full font-mono text-sm"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-medium text-slate-300">Release Message</label>
+                          <input
+                            type="text"
+                            value={mobileOtaMessage}
+                            onChange={(e) => setMobileOtaMessage(e.target.value)}
+                            placeholder="UI & feature update"
+                            className="input w-full text-sm"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-xl bg-slate-800/40 border border-slate-700/70 space-y-3">
+                      <label className="text-sm font-medium text-white block">Target Mobile Platform</label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {MOBILE_PLATFORM_OPTIONS.map((opt) => {
+                          const active = mobilePlatform === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setMobilePlatform(opt.id)}
+                              className={`p-2.5 rounded-lg border text-left transition-all ${
+                                active
+                                  ? 'bg-indigo-500/20 border-indigo-400/70 text-white'
+                                  : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                              }`}
+                            >
+                              <div className="text-xs font-semibold">{opt.label}</div>
+                              <div className="text-[10px] opacity-75 font-mono">{opt.ext}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {(isMobileStore || isMobileGithubCi) && (
+                        <div className="pt-2 border-t border-slate-700/60 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={mobileAutoSubmit}
+                                onChange={(e) => setMobileAutoSubmit(e.target.checked)}
+                                className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                              />
+                              Auto-submit to Play Store / TestFlight after build (--auto-submit)
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setOpenMobileInfo(openMobileInfo === 'storeCreds' ? null : 'storeCreds')}
+                              className="p-1 rounded-full text-slate-400 hover:text-indigo-300 hover:bg-slate-800/80"
+                              title="About Store Credentials"
+                            >
+                              <Info className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          {openMobileInfo === 'storeCreds' && (
+                            <p className="p-2.5 rounded-lg bg-slate-950/80 border border-amber-500/25 text-[11px] text-amber-100/85">
+                              {MOBILE_EXTRA_INFO.storeCredentials}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Configuration Form (Web Providers — Vercel / Hetzner / DigitalOcean / Coolify) */}
+              {preflight && !isPublishing && !publishResult && !isDesktop && !isMobile && (
+                <div className="space-y-5">
+                  {/* 0. Deploy Target Selector (with subtle per-option info toggle) */}
+                  <div className="space-y-2.5">
+                    <label className="text-sm font-medium text-white flex items-center gap-2">
+                      <Server className="w-4 h-4 text-indigo-400" />
+                      Deploy Target
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {DEPLOY_PROVIDERS.map((p) => {
+                        const active = deployProvider === p.id;
+                        const infoOpen = openProviderInfo === p.id;
+                        return (
+                          <div
+                            key={p.id}
+                            className={`relative p-3 rounded-xl border transition-all cursor-pointer ${
+                              active
+                                ? 'bg-indigo-500/15 border-indigo-400/70 text-white shadow-sm'
+                                : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                            }`}
+                            onClick={() => {
+                              setDeployProvider(p.id);
+                              if (p.id === 'hetzner') {
+                                setVpsRegion('fsn1');
+                                setVpsSize('cx22');
+                                if (preflight.hasPrisma && dbMode === 'neon' && !preflight.hasNeonToken) setDbMode('local_docker');
+                              } else if (p.id === 'digitalocean') {
+                                setVpsRegion('fra1');
+                                setVpsSize('s-1vcpu-1gb');
+                                if (preflight.hasPrisma && dbMode === 'neon' && !preflight.hasNeonToken) setDbMode('local_docker');
+                              } else if (p.id === 'aws_lightsail') {
+                                setVpsRegion('eu-central-1');
+                                setVpsSize('micro_3_0');
+                                if (preflight.hasPrisma && dbMode === 'neon' && !preflight.hasNeonToken) setDbMode('local_docker');
+                              } else if (p.id === 'vultr') {
+                                setVpsRegion('fra');
+                                setVpsSize('vc2-1c-1gb');
+                                if (preflight.hasPrisma && dbMode === 'neon' && !preflight.hasNeonToken) setDbMode('local_docker');
+                              } else if (p.id === 'fly') {
+                                setVpsRegion('fra');
+                                if (dbMode === 'local_docker') setDbMode(preflight.hasNeonToken ? 'neon' : 'custom_url');
+                              } else if (p.id === 'vercel' && dbMode === 'local_docker') {
+                                setDbMode(preflight.hasNeonToken ? 'neon' : 'custom_url');
+                              }
+                            }}
+                          >
+                            <div className="flex items-start justify-between gap-1">
+                              <span className="text-xs font-semibold leading-tight">{p.name}</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenProviderInfo((cur) => (cur === p.id ? null : p.id));
+                                }}
+                                aria-label={`Info about ${p.name}`}
+                                className={`p-0.5 rounded-full transition ${
+                                  infoOpen
+                                    ? 'text-indigo-300 bg-indigo-500/20'
+                                    : 'text-slate-500 hover:text-slate-200'
+                                }`}
+                              >
+                                <Info className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">{p.summary}</div>
+                            <div className="text-[10px] font-mono text-emerald-300/90 mt-1">{p.cost}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {openProviderInfo && (() => {
+                      const sel = DEPLOY_PROVIDERS.find((x) => x.id === openProviderInfo);
+                      if (!sel) return null;
+                      return (
+                        <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700/80 text-xs space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-white">
+                              {sel.name} <span className="text-slate-400 font-normal">({sel.cost})</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setOpenProviderInfo(null)}
+                              className="text-slate-400 hover:text-white"
+                              aria-label="Close info"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <p className="text-slate-300">{sel.info.bestFor}</p>
+                          <ul className="list-disc list-inside text-[11px] text-emerald-200/85 space-y-0.5">
+                            {sel.info.pros.map((pr) => (
+                              <li key={pr}>{pr}</li>
+                            ))}
+                          </ul>
+                          <p className="text-[11px] text-amber-200/80">Trade-off: {sel.info.tradeoff}</p>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Provider-specific server options */}
+                    {(isVmVps || deployProvider === 'fly') && (
+                      <div className="p-3.5 rounded-xl bg-slate-800/40 border border-slate-700/60 space-y-2.5">
+                        <div className={`grid grid-cols-1 ${isVmVps ? 'sm:grid-cols-2' : ''} gap-2.5`}>
+                          <div>
+                            <label className="text-[11px] text-slate-400 block mb-1">Region</label>
+                            <select
+                              value={vpsRegion}
+                              onChange={(e) => setVpsRegion(e.target.value)}
+                              className="input w-full text-xs"
+                            >
+                              {(deployProvider === 'hetzner'
+                                ? HETZNER_REGIONS
+                                : deployProvider === 'digitalocean'
+                                ? DO_REGIONS
+                                : deployProvider === 'aws_lightsail'
+                                ? AWS_REGIONS
+                                : deployProvider === 'vultr'
+                                ? VULTR_REGIONS
+                                : FLY_REGIONS
+                              ).map((r) => (
+                                <option key={r.id} value={r.id}>{r.label}</option>
+                              ))}
+                            </select>
+                          </div>
+                          {isVmVps && (
+                            <div>
+                              <label className="text-[11px] text-slate-400 block mb-1">Server Size</label>
+                              <select
+                                value={vpsSize}
+                                onChange={(e) => setVpsSize(e.target.value)}
+                                className="input w-full text-xs"
+                              >
+                                {(deployProvider === 'hetzner'
+                                  ? HETZNER_SIZES
+                                  : deployProvider === 'digitalocean'
+                                  ? DO_SIZES
+                                  : deployProvider === 'aws_lightsail'
+                                  ? AWS_BUNDLES
+                                  : VULTR_PLANS
+                                ).map((s) => (
+                                  <option key={s.id} value={s.id}>{s.label}</option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                        {isVmVps && (
+                          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={includeLocalRedis}
+                              onChange={(e) => setIncludeLocalRedis(e.target.checked)}
+                              className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                            />
+                            Include local Redis 7 container (€0 extra, sets <code className="text-indigo-300">REDIS_URL</code> automatically)
+                          </label>
+                        )}
+                      </div>
+                    )}
+
+                    {deployProvider === 'coolify' && (
+                      <div className="p-3.5 rounded-xl bg-slate-800/40 border border-slate-700/60 space-y-2">
+                        <input
+                          type="text"
+                          value={coolifyUrl}
+                          onChange={(e) => setCoolifyUrl(e.target.value)}
+                          placeholder="Coolify URL (e.g. https://coolify.yourdomain.com)"
+                          className="input w-full font-mono text-xs"
+                        />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={coolifyProjectUuid}
+                            onChange={(e) => setCoolifyProjectUuid(e.target.value)}
+                            placeholder="Project UUID (optional — auto-detects first)"
+                            className="input w-full font-mono text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={coolifyServerUuid}
+                            onChange={(e) => setCoolifyServerUuid(e.target.value)}
+                            placeholder="Server UUID (optional — auto-detects first)"
+                            className="input w-full font-mono text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   {/* 1. GitHub Repository */}
                   <div className="space-y-2.5">
                     <label className="text-sm font-medium text-white flex items-center gap-2">
@@ -711,27 +1894,47 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                         )}
                       </div>
 
-                      <div className="grid grid-cols-3 gap-2">
+                      <div className={`grid gap-2 ${isVmVps ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
                         {[
-                          { id: 'neon', title: 'Auto Neon DB', desc: '1-click serverless Postgres' },
-                          { id: 'custom_url', title: 'Custom URL', desc: 'Bring your own Postgres' },
-                          { id: 'skip', title: 'Skip DB', desc: 'Configure manually later' }
+                          ...(isVmVps
+                            ? [{ id: 'local_docker', title: 'Local Postgres', desc: 'Docker DB (€0)' }]
+                            : []),
+                          { id: 'neon', title: 'Auto Neon DB', desc: 'Serverless Postgres' },
+                          { id: 'custom_url', title: 'Custom URL', desc: 'Bring your own DB' },
+                          { id: 'skip', title: 'Skip DB', desc: 'Configure later' }
                         ].map((opt) => (
-                          <button
+                          <div
                             key={opt.id}
-                            type="button"
                             onClick={() => setDbMode(opt.id)}
-                            className={`p-3 rounded-lg border text-left transition-all ${
+                            className={`p-3 rounded-lg border text-left transition-all cursor-pointer ${
                               dbMode === opt.id
                                 ? 'bg-indigo-500/15 border-indigo-400/60 text-white'
                                 : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
                             }`}
                           >
-                            <div className="text-xs font-semibold">{opt.title}</div>
+                            <div className="flex items-start justify-between gap-1">
+                              <span className="text-xs font-semibold">{opt.title}</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenDbInfo((cur) => (cur === opt.id ? null : opt.id));
+                                }}
+                                aria-label={`Info about ${opt.title}`}
+                                className="p-0.5 text-slate-500 hover:text-slate-200"
+                              >
+                                <Info className="w-3 h-3" />
+                              </button>
+                            </div>
                             <div className="text-[11px] opacity-75 mt-0.5">{opt.desc}</div>
-                          </button>
+                          </div>
                         ))}
                       </div>
+                      {openDbInfo && DB_MODE_INFO[openDbInfo] && (
+                        <p className="text-[11px] text-slate-300 bg-slate-900/70 border border-slate-700/80 rounded-lg px-3 py-2">
+                          {DB_MODE_INFO[openDbInfo]}
+                        </p>
+                      )}
 
                       {dbMode === 'neon' && (
                         <div className="space-y-2 pt-1">
@@ -1214,7 +2417,21 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
               ) : (
                 <>
                   <Rocket className="w-4 h-4" />
-                  {preflight?.existingState?.deployUrl ? 'Republish Full-Stack' : 'Publish Full-Stack'}
+                  {isDesktop
+                    ? isDesktopLocal
+                      ? 'Build Native Installer'
+                      : 'Trigger Cloud Release'
+                    : isMobile
+                    ? isMobileOta
+                      ? 'Publish OTA Update'
+                      : isMobileGithubCi
+                      ? 'Trigger Mobile CI'
+                      : isMobileStore
+                      ? 'Start Store Build'
+                      : 'Build Preview APK + QR'
+                    : preflight?.existingState?.deployUrl
+                    ? 'Republish Full-Stack'
+                    : 'Publish Full-Stack'}
                 </>
               )}
             </button>

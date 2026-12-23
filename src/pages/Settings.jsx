@@ -720,6 +720,96 @@ function Settings() {
           <hr className="border-slate-800" />
 
           <TokenInput
+            label="Hetzner Cloud API Token"
+            tokenKey="hetzner-token"
+            helpUrl="https://console.hetzner.cloud/"
+            description="Optional: Read & Write API token for 1-click low-level VPS deployment (Docker + Caddy auto-HTTPS + Postgres, ~€3.79/mo)"
+            onSave={saveToken}
+          />
+
+          <hr className="border-slate-800" />
+
+          <TokenInput
+            label="DigitalOcean API Token"
+            tokenKey="digitalocean-token"
+            helpUrl="https://cloud.digitalocean.com/account/api/tokens"
+            description="Optional: Read & Write token for 1-click Ubuntu Droplet deployment (Docker + Caddy + Postgres)"
+            onSave={saveToken}
+          />
+
+          <hr className="border-slate-800" />
+
+          <TokenInput
+            label="Coolify Instance URL"
+            tokenKey="coolify-url"
+            helpUrl="https://coolify.io/docs"
+            description="Optional: Base URL of your self-hosted Coolify panel (e.g. https://coolify.yourdomain.com)"
+            onSave={saveToken}
+          />
+
+          <hr className="border-slate-800" />
+
+          <TokenInput
+            label="Coolify API Token"
+            tokenKey="coolify-token"
+            helpUrl="https://coolify.io/docs/api-reference/authorization"
+            description="Optional: Bearer token for deploying multiple apps onto your own Coolify server"
+            onSave={saveToken}
+          />
+
+          <hr className="border-slate-800" />
+
+          <TokenInput
+            label="Expo (EAS) Access Token"
+            tokenKey="expo-token"
+            helpUrl="https://expo.dev/settings/access-tokens"
+            description="Optional: Personal Access Token for 1-click Expo EAS Preview APK builds, OTA updates, and Play Store / TestFlight releases"
+            onSave={saveToken}
+          />
+
+          <hr className="border-slate-800" />
+
+          <TokenInput
+            label="AWS Access Key ID"
+            tokenKey="aws-access-key-id"
+            helpUrl="https://console.aws.amazon.com/iam/home#/security_credentials"
+            description="Optional: IAM Access Key ID with Lightsail permissions for 1-click AWS Lightsail deployment (pure-Rust SigV4 signing)"
+            onSave={saveToken}
+          />
+
+          <hr className="border-slate-800" />
+
+          <TokenInput
+            label="AWS Secret Access Key"
+            tokenKey="aws-secret-access-key"
+            helpUrl="https://console.aws.amazon.com/iam/home#/security_credentials"
+            description="Optional: IAM Secret Access Key paired with the AWS Access Key ID above"
+            onSave={saveToken}
+          />
+
+          <hr className="border-slate-800" />
+
+          <TokenInput
+            label="Vultr API Token"
+            tokenKey="vultr-token"
+            helpUrl="https://my.vultr.com/settings/#settingsapi"
+            description="Optional: API key for 1-click Vultr Cloud VPS deployment (Docker + Caddy auto-HTTPS + Postgres)"
+            onSave={saveToken}
+          />
+
+          <hr className="border-slate-800" />
+
+          <TokenInput
+            label="Fly.io API Token"
+            tokenKey="fly-token"
+            helpUrl="https://fly.io/user/personal_access_tokens"
+            description="Optional: Personal Access Token for global Fly.io edge container deployments (flyctl + Machines API)"
+            onSave={saveToken}
+          />
+
+          <hr className="border-slate-800" />
+
+          <TokenInput
             label="Netlify Token"
             tokenKey="netlify-token"
             helpUrl="https://app.netlify.com/user/settings/applications#personal-access-tokens"
