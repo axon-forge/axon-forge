@@ -1015,6 +1015,41 @@ try { bcrypt = require('bcryptjs'); } catch { bcrypt = require('bcrypt'); }
     }
 }
 
+pub fn build_vercel_deployment_payload(
+    vp_name: &str,
+    vp_id: &str,
+    github_repo_full: &str,
+    github_repo_id: Option<u64>,
+) -> Value {
+    if let Some(repo_id) = github_repo_id {
+        json!({
+            "name": vp_name,
+            "project": vp_id,
+            "target": "production",
+            "gitSource": {
+                "type": "github",
+                "repoId": repo_id,
+                "ref": "main"
+            }
+        })
+    } else {
+        let mut parts = github_repo_full.splitn(2, '/');
+        let org = parts.next().unwrap_or("");
+        let repo = parts.next().unwrap_or(github_repo_full);
+        json!({
+            "name": vp_name,
+            "project": vp_id,
+            "target": "production",
+            "gitSource": {
+                "type": "github",
+                "org": org,
+                "repo": repo,
+                "ref": "main"
+            }
+        })
+    }
+}
+
 pub async fn vercel_upsert_project_and_envs_at(
     client: &reqwest::Client,
     vercel_base: &str,
@@ -2160,7 +2195,25 @@ pub async fn publish_project_fullstack(
         .map_err(|e| format!("GitHub repo creation failed: {}", e))?;
 
     let create_repo_status = create_repo_resp.status();
-    if !create_repo_status.is_success() && create_repo_status.as_u16() != 422 {
+    let mut github_repo_id: Option<u64> = None;
+    if create_repo_status.is_success() {
+        let body: Value = create_repo_resp.json().await.unwrap_or_else(|_| json!({}));
+        github_repo_id = body.get("id").and_then(|v| v.as_u64());
+    } else if create_repo_status.as_u16() == 422 {
+        let info_resp = client
+            .get(format!("{}/repos/{}/{}", GITHUB_API_BASE, gh_username, repo_name))
+            .bearer_auth(&gh_token)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await;
+        if let Ok(resp) = info_resp {
+            if resp.status().is_success() {
+                if let Ok(info) = resp.json::<Value>().await {
+                    github_repo_id = info.get("id").and_then(|v| v.as_u64());
+                }
+            }
+        }
+    } else {
         let body = create_repo_resp.text().await.unwrap_or_default();
         return Err(format!(
             "GitHub repo creation error (HTTP {}): {}",
@@ -2721,19 +2774,31 @@ pub async fn publish_project_fullstack(
         .map(|t| format!("?teamId={}", t.trim()))
         .unwrap_or_default();
 
+    if github_repo_id.is_none() {
+        let proj_get_url = format!("{}/v9/projects/{}{}", VERCEL_API_BASE, vp_id, team_qs);
+        if let Ok(r) = client.get(&proj_get_url).bearer_auth(&vercel_token).send().await {
+            if r.status().is_success() {
+                if let Ok(j) = r.json::<Value>().await {
+                    github_repo_id = j
+                        .get("link")
+                        .and_then(|l| l.get("repoId"))
+                        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok())));
+                }
+            }
+        }
+    }
+
+    let deploy_payload = build_vercel_deployment_payload(
+        &vp_name,
+        &vp_id,
+        &github_repo_full,
+        github_repo_id,
+    );
+
     let deploy_resp = client
         .post(format!("{}/v13/deployments{}", VERCEL_API_BASE, team_qs))
         .bearer_auth(&vercel_token)
-        .json(&json!({
-            "name": vp_name,
-            "project": vp_id,
-            "target": "production",
-            "gitSource": {
-                "type": "github",
-                "repo": github_repo_full,
-                "ref": "main"
-            }
-        }))
+        .json(&deploy_payload)
         .send()
         .await
         .map_err(|e| format!("Vercel deployment trigger failed: {}", e))?;
@@ -3302,5 +3367,24 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_build_vercel_deployment_payload_includes_repo_id() {
+        let with_id = build_vercel_deployment_payload("svetnege-rs", "prj_123", "axon-forge/svetnege-rs", Some(123456789));
+        assert_eq!(with_id["name"], "svetnege-rs");
+        assert_eq!(with_id["project"], "prj_123");
+        assert_eq!(with_id["target"], "production");
+        assert_eq!(with_id["gitSource"]["type"], "github");
+        assert_eq!(with_id["gitSource"]["repoId"], 123456789);
+        assert_eq!(with_id["gitSource"]["ref"], "main");
+        assert!(with_id["gitSource"].get("repo").is_none());
+
+        let fallback = build_vercel_deployment_payload("svetnege-rs", "prj_123", "axon-forge/svetnege-rs", None);
+        assert_eq!(fallback["gitSource"]["type"], "github");
+        assert_eq!(fallback["gitSource"]["org"], "axon-forge");
+        assert_eq!(fallback["gitSource"]["repo"], "svetnege-rs");
+        assert_eq!(fallback["gitSource"]["ref"], "main");
+        assert!(fallback["gitSource"].get("repoId").is_none());
     }
 }
