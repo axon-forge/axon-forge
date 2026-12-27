@@ -40,6 +40,7 @@ function TokenInput({
 }) {
   const [value, setValue] = useState('');
   const [showValue, setShowValue] = useState(false);
+  const [isRevealedStored, setIsRevealedStored] = useState(false);
   const [isSet, setIsSet] = useState(false);
   const [isChecking, setIsChecking] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -72,6 +73,8 @@ function TokenInput({
       await onSave(tokenKey, value);
       setIsSet(true);
       setValue('');
+      setShowValue(false);
+      setIsRevealedStored(false);
       setMessage({ type: 'success', text: 'Token saved successfully' });
     } catch (error) {
       setMessage({ type: 'error', text: error.message });
@@ -85,6 +88,8 @@ function TokenInput({
       await window.electronAPI.security.deleteToken(tokenKey);
       setIsSet(false);
       setValue('');
+      setShowValue(false);
+      setIsRevealedStored(false);
       setMessage({ type: 'success', text: 'Token cleared' });
     } catch (e) {
       setMessage({ type: 'error', text: 'Could not clear token' });
@@ -92,23 +97,38 @@ function TokenInput({
   };
 
   const handleReveal = async () => {
-    if (showValue && value) {
-      // Hide it again
-      setValue('');
+    setMessage(null);
+    if (showValue) {
+      if (isRevealedStored) {
+        setValue('');
+        setIsRevealedStored(false);
+      }
       setShowValue(false);
       return;
     }
-    try {
-      const result = await window.electronAPI.security.getToken(tokenKey);
-      if (result) {
-        setValue(result);
-        setShowValue(true);
-      } else {
-        setMessage({ type: 'error', text: 'Could not retrieve token value' });
-      }
-    } catch (e) {
-      setMessage({ type: 'error', text: 'Failed to reveal token' });
+    // If the user has typed/pasted text in the input, simply reveal it without hitting keyring
+    if (value) {
+      setShowValue(true);
+      return;
     }
+    // Input is empty: if a token is stored in keyring, fetch and reveal it
+    if (isSet) {
+      try {
+        const result = await window.electronAPI.security.getToken(tokenKey);
+        if (result) {
+          setValue(result);
+          setShowValue(true);
+          setIsRevealedStored(true);
+        } else {
+          setMessage({ type: 'error', text: 'Could not retrieve stored token value' });
+        }
+      } catch (e) {
+        setMessage({ type: 'error', text: 'Failed to reveal token' });
+      }
+      return;
+    }
+    // Input is empty and nothing is stored yet: toggle plaintext entry mode
+    setShowValue(true);
   };
 
   return (
@@ -157,14 +177,19 @@ function TokenInput({
           <input
             type={showValue ? 'text' : 'password'}
             value={value}
-            onChange={(e) => setValue(e.target.value)}
+            onChange={(e) => {
+              setValue(e.target.value);
+              if (isRevealedStored) setIsRevealedStored(false);
+              if (message) setMessage(null);
+            }}
             placeholder={isSet ? '••••••••••••••••' : `Enter ${label}`}
             className="input pr-10"
           />
           <button
+            type="button"
             onClick={handleReveal}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
-            title={showValue && value ? 'Hide token' : 'Reveal stored token'}
+            title={showValue ? 'Hide token' : (value ? 'Show typed token' : (isSet ? 'Reveal stored token' : 'Show input'))}
           >
             {showValue ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>

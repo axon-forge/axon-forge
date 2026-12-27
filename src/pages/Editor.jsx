@@ -1521,6 +1521,10 @@ export default function EditorPage() {
     if (healingInProgress || tracker.inFlight) {
       return;
     }
+    const rawErrText = String(previewRuntimeError?.message || compileError?.errorMessage || '');
+    if (/Can't reach database server|\bP1001\b|\bP1002\b|ECONNREFUSED|There is not enough space on the disk|os error 112|\bENOSPC\b/i.test(rawErrText)) {
+      return;
+    }
     const activeSig = previewRuntimeError
       ? `${previewRuntimeError.sourceFile || previewRuntimeError.path || '/'}::${previewRuntimeError.message}`
       : (compileError?.filePath

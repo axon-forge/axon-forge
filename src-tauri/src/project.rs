@@ -701,6 +701,8 @@ fn ensure_safe_gitignore(proj_dir: &Path) {
         ".next/",
         "dist/",
         "target/",
+        "pnpm-lock.yaml",
+        ".pnpm-store/",
         ".env",
         ".env.local",
         ".env*.local",

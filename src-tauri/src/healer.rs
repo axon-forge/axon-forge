@@ -4517,8 +4517,15 @@ pub async fn project_install_package(
         }));
     }
 
+    let pnpm_bin_opt = crate::packages::resolve_or_install_pnpm(&enriched_path, Some(&window), "server:log").await;
+    let pnpm_store_dir = crate::packages::get_pnpm_store_dir();
+    if pnpm_bin_opt.is_some() {
+        let _ = std::fs::create_dir_all(&pnpm_store_dir);
+    }
+    let mut use_pnpm = pnpm_bin_opt.is_some();
+
     let _ = window.emit("server:log", serde_json::json!({
-        "text": "> [AI Auto-Healing] Running npm install for package...\n".to_string(),
+        "text": format!("> [AI Auto-Healing] Running {} install for package...\n", if use_pnpm { "pnpm" } else { "npm" }),
         "type": "info"
     }));
 
@@ -4537,27 +4544,54 @@ pub async fn project_install_package(
         let mut cmd = tokio::process::Command::new("cmd");
         #[cfg(target_os = "windows")]
         {
-            cmd.arg("/C").arg("npm").arg("install").arg("--legacy-peer-deps");
-            if prefer_offline {
-                cmd.arg("--prefer-offline");
-            }
-            for p in &pkgs_to_install {
-                cmd.arg(p);
+            if use_pnpm {
+                let pnpm_bin = pnpm_bin_opt.as_deref().unwrap_or("pnpm");
+                let pnpm_args = crate::packages::build_pnpm_install_args(
+                    &pnpm_store_dir,
+                    prefer_offline,
+                    &pkgs_to_install,
+                );
+                cmd.arg("/C").arg(pnpm_bin);
+                for a in pnpm_args {
+                    cmd.arg(a);
+                }
+            } else {
+                cmd.arg("/C").arg("npm").arg("install").arg("--legacy-peer-deps");
+                if prefer_offline {
+                    cmd.arg("--prefer-offline");
+                }
+                for p in &pkgs_to_install {
+                    cmd.arg(p);
+                }
             }
             cmd.current_dir(&proj_dir).env("PATH", &enriched_path);
         }
 
         #[cfg(not(target_os = "windows"))]
-        let mut cmd = tokio::process::Command::new("npm");
-        #[cfg(not(target_os = "windows"))]
-        {
-            cmd.arg("install").arg("--legacy-peer-deps");
+        let mut cmd = if use_pnpm {
+            let pnpm_bin = pnpm_bin_opt.as_deref().unwrap_or("pnpm");
+            let mut c = tokio::process::Command::new(pnpm_bin);
+            for a in crate::packages::build_pnpm_install_args(
+                &pnpm_store_dir,
+                prefer_offline,
+                &pkgs_to_install,
+            ) {
+                c.arg(a);
+            }
+            c
+        } else {
+            let mut c = tokio::process::Command::new("npm");
+            c.arg("install").arg("--legacy-peer-deps");
             if prefer_offline {
-                cmd.arg("--prefer-offline");
+                c.arg("--prefer-offline");
             }
             for p in &pkgs_to_install {
-                cmd.arg(p);
+                c.arg(p);
             }
+            c
+        };
+        #[cfg(not(target_os = "windows"))]
+        {
             cmd.current_dir(&proj_dir).env("PATH", &enriched_path);
         }
 
@@ -4620,7 +4654,16 @@ pub async fn project_install_package(
                     if prefer_offline {
                         prefer_offline = false;
                         let _ = window.emit("server:log", serde_json::json!({
-                            "text": format!("> [AI Auto-Healing] Offline npm cache failed for {}, switching to online installation...\n", root_pkg),
+                            "text": format!("> [AI Auto-Healing] Offline {} cache failed for {}, switching to online installation...\n", if use_pnpm { "pnpm" } else { "npm" }, root_pkg),
+                            "type": "info"
+                        }));
+                        continue;
+                    }
+
+                    if use_pnpm {
+                        use_pnpm = false;
+                        let _ = window.emit("server:log", serde_json::json!({
+                            "text": format!("> [AI Auto-Healing] pnpm add failed for {}, falling back to standard npm install...\n", root_pkg),
                             "type": "info"
                         }));
                         continue;

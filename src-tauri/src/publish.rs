@@ -426,6 +426,8 @@ pub fn prepare_project_for_vercel_publish(proj_dir: &Path) -> Result<Vec<String>
         "dist/",
         ".vercel/",
         ".axon/",
+        "pnpm-lock.yaml",
+        ".pnpm-store/",
         ".env",
         ".env.local",
         ".env.*.local",

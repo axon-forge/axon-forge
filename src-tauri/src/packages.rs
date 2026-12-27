@@ -2499,6 +2499,124 @@ pub async fn ensure_node_toolchain_ready(window: Option<&tauri::Window>, log_eve
     current_path
 }
 
+pub fn get_pnpm_store_dir() -> std::path::PathBuf {
+    get_base_dir().join("pnpm-store")
+}
+
+pub fn build_pnpm_install_args(
+    store_dir: &std::path::Path,
+    prefer_offline: bool,
+    extra_pkgs: &[String],
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if extra_pkgs.is_empty() {
+        args.push("install".to_string());
+    } else {
+        args.push("add".to_string());
+    }
+    args.push("--config.node-linker=hoisted".to_string());
+    args.push("--config.strict-peer-dependencies=false".to_string());
+    args.push("--config.auto-install-peers=true".to_string());
+    args.push(format!("--config.store-dir={}", store_dir.to_string_lossy()));
+    if prefer_offline {
+        args.push("--prefer-offline".to_string());
+    }
+    for pkg in extra_pkgs {
+        args.push(pkg.clone());
+    }
+    args
+}
+
+pub async fn resolve_or_install_pnpm(
+    enriched_path: &str,
+    window: Option<&tauri::Window>,
+    log_event: &str,
+) -> Option<String> {
+    let pnpm_prefix = get_base_dir().join("toolchain").join("pnpm");
+    #[cfg(target_os = "windows")]
+    let local_pnpm_bin = pnpm_prefix
+        .join("node_modules")
+        .join(".bin")
+        .join("pnpm.cmd");
+    #[cfg(not(target_os = "windows"))]
+    let local_pnpm_bin = pnpm_prefix
+        .join("node_modules")
+        .join(".bin")
+        .join("pnpm");
+
+    if local_pnpm_bin.is_file() {
+        return Some(local_pnpm_bin.to_string_lossy().to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut check_cmd = tokio::process::Command::new("where.exe");
+        check_cmd.arg("pnpm").env("PATH", enriched_path).creation_flags(0x08000000);
+        if let Ok(out) = check_cmd.output().await {
+            if out.status.success() {
+                return Some("pnpm".to_string());
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut check_cmd = tokio::process::Command::new("which");
+        check_cmd.arg("pnpm").env("PATH", enriched_path);
+        if let Ok(out) = check_cmd.output().await {
+            if out.status.success() {
+                return Some("pnpm".to_string());
+            }
+        }
+    }
+
+    let _ = std::fs::create_dir_all(&pnpm_prefix);
+    #[cfg(target_os = "windows")]
+    let mut setup_cmd = {
+        let mut c = tokio::process::Command::new("cmd");
+        c.arg("/C")
+            .arg("npm")
+            .arg("install")
+            .arg("--prefix")
+            .arg(&pnpm_prefix)
+            .arg("--no-audit")
+            .arg("--no-fund")
+            .arg("pnpm")
+            .env("PATH", enriched_path)
+            .creation_flags(0x08000000);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut setup_cmd = {
+        let mut c = tokio::process::Command::new("npm");
+        c.arg("install")
+            .arg("--prefix")
+            .arg(&pnpm_prefix)
+            .arg("--no-audit")
+            .arg("--no-fund")
+            .arg("pnpm")
+            .env("PATH", enriched_path);
+        c
+    };
+
+    if let Ok(out) = setup_cmd.output().await {
+        if out.status.success() && local_pnpm_bin.is_file() {
+            let msg = "> [Auto-Setup] Installed shared pnpm hardlink store engine for space-efficient project dependencies.\n";
+            if let Some(w) = window {
+                if !log_event.is_empty() {
+                    let _ = w.emit(log_event, serde_json::json!({
+                        "text": msg,
+                        "type": "info"
+                    }));
+                }
+            }
+            debug_log_to_file(format!("[PnpmToolchain] {}", msg.trim()));
+            return Some(local_pnpm_bin.to_string_lossy().to_string());
+        }
+    }
+
+    None
+}
+
 pub async fn run_npm_install_with_auto_healing(
     proj_dir: &std::path::Path,
     window: &tauri::Window,
@@ -2603,14 +2721,24 @@ pub async fn run_npm_install_with_auto_healing_opt(
         emit_log("> [Offline Sanitizer] Uklonjeni konfliktni linter/test paketi i duplikati iz package.json pre offline instalacije.\n", false);
     }
 
+    let pnpm_bin_opt = resolve_or_install_pnpm(&enriched_path, window, log_event).await;
+    let pnpm_store_dir = get_pnpm_store_dir();
+    if pnpm_bin_opt.is_some() {
+        let _ = std::fs::create_dir_all(&pnpm_store_dir);
+    }
+    let mut use_pnpm = pnpm_bin_opt.is_some();
+
     let mut prefer_offline = true;
     let mut pending_npm_repair: Option<(String, String, String)> = None;
     const MAX_ATTEMPTS: usize = 5;
     for attempt in 1..=MAX_ATTEMPTS {
+        let active_tool = if use_pnpm { "pnpm" } else { "npm" };
         emit_progress(&format!("Installing dependencies (attempt {}/{})...", attempt, MAX_ATTEMPTS), 75.0 + (attempt as f64 - 1.0) * 0.6);
         emit_log(
             &format!(
-                "> Running npm install ({}), attempt {}/{}...\n",
+                "> Running {} install ({}{}), attempt {}/{}...\n",
+                active_tool,
+                if use_pnpm { "hardlinked store, " } else { "" },
                 if prefer_offline { "prefer-offline" } else { "online" },
                 attempt,
                 MAX_ATTEMPTS
@@ -2622,21 +2750,40 @@ pub async fn run_npm_install_with_auto_healing_opt(
         let mut install_cmd = tokio::process::Command::new("cmd");
         #[cfg(target_os = "windows")]
         {
-            install_cmd.arg("/C").arg("npm").arg("install").arg("--legacy-peer-deps");
-            if prefer_offline {
-                install_cmd.arg("--prefer-offline");
+            if use_pnpm {
+                let pnpm_bin = pnpm_bin_opt.as_deref().unwrap_or("pnpm");
+                let pnpm_args = build_pnpm_install_args(&pnpm_store_dir, prefer_offline, &[]);
+                install_cmd.arg("/C").arg(pnpm_bin);
+                for a in pnpm_args {
+                    install_cmd.arg(a);
+                }
+            } else {
+                install_cmd.arg("/C").arg("npm").arg("install").arg("--legacy-peer-deps");
+                if prefer_offline {
+                    install_cmd.arg("--prefer-offline");
+                }
             }
             install_cmd.current_dir(proj_dir);
         }
 
         #[cfg(not(target_os = "windows"))]
-        let mut install_cmd = tokio::process::Command::new("npm");
+        let mut install_cmd = if use_pnpm {
+            let pnpm_bin = pnpm_bin_opt.as_deref().unwrap_or("pnpm");
+            let mut c = tokio::process::Command::new(pnpm_bin);
+            for a in build_pnpm_install_args(&pnpm_store_dir, prefer_offline, &[]) {
+                c.arg(a);
+            }
+            c
+        } else {
+            let mut c = tokio::process::Command::new("npm");
+            c.arg("install").arg("--legacy-peer-deps");
+            if prefer_offline {
+                c.arg("--prefer-offline");
+            }
+            c
+        };
         #[cfg(not(target_os = "windows"))]
         {
-            install_cmd.arg("install").arg("--legacy-peer-deps");
-            if prefer_offline {
-                install_cmd.arg("--prefer-offline");
-            }
             install_cmd.current_dir(proj_dir);
         }
 
@@ -2719,19 +2866,20 @@ pub async fn run_npm_install_with_auto_healing_opt(
                         "",
                     );
                 }
-                emit_log("> npm install completed successfully.\n", false);
+                emit_log(&format!("> {} install completed successfully.\n", active_tool), false);
                 lock_installed_dependencies(&pkg_path);
                 return NpmInstallOutcome::Installed;
             }
             Ok(exit_status) => {
-                emit_log(&format!("> npm install failed with exit status: {}\n", exit_status), true);
+                emit_log(&format!("> {} install failed with exit status: {}\n", active_tool, exit_status), true);
             }
             Err(e) => {
-                emit_log(&format!("> Error waiting for npm install: {}\n", e), true);
+                emit_log(&format!("> Error waiting for {} install: {}\n", active_tool, e), true);
             }
         }
 
         let lock_path = proj_dir.join("package-lock.json");
+        let pnpm_lock_path = proj_dir.join("pnpm-lock.yaml");
         let is_network_err = is_npm_network_error(&err_log);
         let cur_sig_info = crate::katastar::normalize_error_signature("npm", &err_log, Some("package.json"));
 
@@ -2787,10 +2935,22 @@ pub async fn run_npm_install_with_auto_healing_opt(
             crate::katastar::finalize_katastar_outcome(&prev_eid, false, &prev_source, "npm_install", None, None, "");
         }
 
+        if use_pnpm && !is_network_err && !prefer_offline && analyze_npm_install_failure(&err_log).is_none() {
+            if pnpm_lock_path.exists() {
+                let _ = std::fs::remove_file(&pnpm_lock_path);
+            }
+            use_pnpm = false;
+            emit_log("> [Self-Healing] Switching to standard npm install fallback...\n", false);
+            continue;
+        }
+
         if let Some(action) = analyze_npm_install_failure(&err_log) {
-            let had_lock = lock_path.exists();
-            if had_lock {
+            let had_lock = lock_path.exists() || pnpm_lock_path.exists();
+            if lock_path.exists() {
                 let _ = std::fs::remove_file(&lock_path);
+            }
+            if pnpm_lock_path.exists() {
+                let _ = std::fs::remove_file(&pnpm_lock_path);
             }
             match action {
                 NpmFailureAction::SetWildcard(pkg_name) => {
@@ -2862,7 +3022,7 @@ pub async fn run_npm_install_with_auto_healing_opt(
                     }
                 }
             }
-        } else if lock_path.exists() {
+        } else if lock_path.exists() || pnpm_lock_path.exists() {
             let eid = crate::katastar::register_repair_attempt(
                 "npm",
                 &err_log,
@@ -2874,8 +3034,9 @@ pub async fn run_npm_install_with_auto_healing_opt(
                 "",
             );
             pending_npm_repair = Some((eid, cur_sig_info.error_signature, "deterministic".to_string()));
-            emit_log("> [Self-Healing] No specific package error parsed. Deleting package-lock.json and retrying...\n", false);
+            emit_log("> [Self-Healing] No specific package error parsed. Deleting stale lockfiles and retrying...\n", false);
             let _ = std::fs::remove_file(lock_path);
+            let _ = std::fs::remove_file(pnpm_lock_path);
         } else {
             emit_log("> [Self-Healing] No actionable package fix found and no package-lock.json to clean. Aborting redundant retries.\n", true);
             break;
@@ -2998,6 +3159,29 @@ mod prisma_schema_pkg_tests {
         assert!(!deps.contains_key("lucide-react"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn build_pnpm_args_install_and_add_hoisted_hardlink_store() {
+        let store = std::path::Path::new(r"C:\Users\Test\AppData\Local\axon-forge\pnpm-store");
+
+        let install_offline = super::build_pnpm_install_args(store, true, &[]);
+        assert_eq!(install_offline[0], "install");
+        assert!(install_offline.contains(&"--config.node-linker=hoisted".to_string()));
+        assert!(install_offline.contains(&"--config.strict-peer-dependencies=false".to_string()));
+        assert!(install_offline.contains(&"--config.auto-install-peers=true".to_string()));
+        assert!(install_offline.contains(&format!("--config.store-dir={}", store.to_string_lossy())));
+        assert!(install_offline.contains(&"--prefer-offline".to_string()));
+
+        let install_online = super::build_pnpm_install_args(store, false, &[]);
+        assert_eq!(install_online[0], "install");
+        assert!(!install_online.contains(&"--prefer-offline".to_string()));
+
+        let extra = vec!["zod".to_string(), "clsx".to_string()];
+        let add_args = super::build_pnpm_install_args(store, true, &extra);
+        assert_eq!(add_args[0], "add");
+        assert!(add_args.contains(&"--prefer-offline".to_string()));
+        assert!(add_args.ends_with(&extra));
     }
 }
 
