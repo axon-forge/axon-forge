@@ -798,7 +798,7 @@ pub async fn run_deeptech_python_verify_and_heal(
                     }
                 }
                 report.pytest_ok = Some(false);
-                report.warnings.push("Python pytest failed; inspect `.axiom/deeptech_verify_report.json`.".to_string());
+                report.warnings.push("Python pytest failed; inspect `.axon/deeptech_verify_report.json`.".to_string());
                 return report;
             }
             Err(e) => {
@@ -813,7 +813,7 @@ pub async fn run_deeptech_python_verify_and_heal(
 }
 
 /// Top-level Phase 5 suite: Spec Parity -> Rust cargo check/test -> Python py_compile/AST/pytest.
-/// Persists structured summary to `.axiom/deeptech_verify_report.json`.
+/// Persists structured summary to `.axon/deeptech_verify_report.json`.
 pub async fn run_deeptech_verification_suite(
     proj_dir: &Path,
     opts: &DeepTechScaffoldOptions,
@@ -835,7 +835,7 @@ pub async fn run_deeptech_verification_suite(
         all_warnings,
     };
 
-    let report_path = proj_dir.join(".axiom").join("deeptech_verify_report.json");
+    let report_path = proj_dir.join(".axon").join("deeptech_verify_report.json");
     if let Some(parent) = report_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

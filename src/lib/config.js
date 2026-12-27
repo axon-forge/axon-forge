@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Global Configuration
+ * Axon Forge - Global Configuration
  * 
  * This file centralizes all global constants and configuration values.
  */
@@ -12,7 +12,7 @@ export const APP_CONFIG = {
   
   // App Metadata
   VERSION: '1.0.0',
-  APP_NAME: 'Axiom Forge',
+  APP_NAME: 'Axon Forge',
   
   // Protocol Schema
   PROTOCOL: 'axiom'

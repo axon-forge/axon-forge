@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Project Configuration
+ * Axon Forge - Project Configuration
  * UI for entering ENV variables with help tooltips for API credentials
  */
 

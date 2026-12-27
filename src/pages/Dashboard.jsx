@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Dashboard
+ * Axon Forge - Dashboard
  * Main dashboard with project registry
  */
 
@@ -356,18 +356,35 @@ function Dashboard() {
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [deletingIds, setDeletingIds] = useState(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+  const PROJECTS_PER_PAGE = 20;
+  const [currentPage, setCurrentPage] = useState(1);
 
   useEffect(() => {
     loadProjects();
   }, [loadProjects]);
 
-  // Filter and search projects
-  const filteredProjects = projects.filter(project => {
-    const matchesSearch = project.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         project.description?.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesFilter = filterStatus === 'all' || project.status === filterStatus;
-    return matchesSearch && matchesFilter;
-  });
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterStatus]);
+
+  // Filter, search, and sort projects newest-first
+  const filteredProjects = projects
+    .filter(project => {
+      const matchesSearch = project.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                           project.description?.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchesFilter = filterStatus === 'all' || project.status === filterStatus;
+      return matchesSearch && matchesFilter;
+    })
+    .sort((a, b) => {
+      const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
+      const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
+      return tb - ta;
+    });
+
+  const totalPages = Math.max(1, Math.ceil(filteredProjects.length / PROJECTS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStartIdx = (safePage - 1) * PROJECTS_PER_PAGE;
+  const paginatedProjects = filteredProjects.slice(pageStartIdx, pageStartIdx + PROJECTS_PER_PAGE);
 
   const toggleSelect = (id) => {
     setSelectedIds(prev => {
@@ -552,19 +569,65 @@ function Dashboard() {
           <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
         </div>
       ) : filteredProjects.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredProjects.map((project) => (
-            <ProjectCard 
-              key={project.id} 
-              project={project} 
-              onDelete={handleDelete}
-              onRefresh={loadProjects}
-              isDeleting={deletingIds.has(project.id)}
-              isSelected={selectedIds.has(project.id)}
-              onToggleSelect={toggleSelect}
-              hasSelection={selectedIds.size > 0}
-            />
-          ))}
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {paginatedProjects.map((project) => (
+              <ProjectCard 
+                key={project.id} 
+                project={project} 
+                onDelete={handleDelete}
+                onRefresh={loadProjects}
+                isDeleting={deletingIds.has(project.id)}
+                isSelected={selectedIds.has(project.id)}
+                onToggleSelect={toggleSelect}
+                hasSelection={selectedIds.size > 0}
+              />
+            ))}
+          </div>
+
+          {totalPages > 1 && (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-slate-800/80 text-xs text-slate-400">
+              <span>
+                Showing <span className="text-slate-200 font-medium">{pageStartIdx + 1}</span>–
+                <span className="text-slate-200 font-medium">
+                  {Math.min(pageStartIdx + PROJECTS_PER_PAGE, filteredProjects.length)}
+                </span>{' '}
+                of <span className="text-slate-200 font-medium">{filteredProjects.length}</span> projects
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  Previous
+                </button>
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                  <button
+                    key={pageNum}
+                    type="button"
+                    onClick={() => setCurrentPage(pageNum)}
+                    className={`w-8 h-8 rounded-lg text-xs font-medium border transition-colors ${
+                      pageNum === safePage
+                        ? 'bg-indigo-600 border-indigo-500 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : projects.length === 0 ? (
         <EmptyState />

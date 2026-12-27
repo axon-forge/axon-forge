@@ -293,13 +293,13 @@ pub fn sanitize_repo_slug(raw: &str) -> String {
 }
 
 fn load_publish_state(proj_dir: &Path) -> Option<PublishStateFile> {
-    let p = proj_dir.join(".axiom").join("publish-state.json");
+    let p = proj_dir.join(".axon").join("publish-state.json");
     let raw = fs::read_to_string(p).ok()?;
     serde_json::from_str::<PublishStateFile>(&raw).ok()
 }
 
 fn save_publish_state(proj_dir: &Path, state: &PublishStateFile) {
-    let dir = proj_dir.join(".axiom");
+    let dir = proj_dir.join(".axon");
     let _ = fs::create_dir_all(&dir);
     let p = dir.join("publish-state.json");
     if let Ok(pretty) = serde_json::to_string_pretty(state) {
@@ -408,7 +408,7 @@ pub fn extract_safe_local_env_vars(proj_dir: &Path) -> HashMap<String, String> {
 }
 
 /// Ensures the generated project is safe and ready to push to GitHub and build on Vercel:
-/// 1. Writes/augments `.gitignore` so `node_modules`, `.next`, `.env*`, and `.axiom` are never pushed.
+/// 1. Writes/augments `.gitignore` so `node_modules`, `.next`, `.env*`, and `.axon` are never pushed.
 /// 2. Ensures `package.json` runs `prisma generate` on `postinstall` and before `next build` when Prisma exists,
 ///    and strips broken LLM `peerDependencies`.
 /// 3. Ensures App Router `src/app/api/**/route.ts` files declare `export const dynamic = 'force-dynamic';`
@@ -425,7 +425,7 @@ pub fn prepare_project_for_vercel_publish(proj_dir: &Path) -> Result<Vec<String>
         "out/",
         "dist/",
         ".vercel/",
-        ".axiom/",
+        ".axon/",
         ".env",
         ".env.local",
         ".env.*.local",
@@ -448,7 +448,7 @@ pub fn prepare_project_for_vercel_publish(proj_dir: &Path) -> Result<Vec<String>
             updated.push('\n');
         }
         if updated.is_empty() {
-            updated.push_str("# Axiom Forge Publish Safety .gitignore\n");
+            updated.push_str("# Axon Forge Publish Safety .gitignore\n");
         }
         for entry in &missing_gi {
             updated.push_str(entry);
@@ -1389,7 +1389,7 @@ pub async fn publish_project_fullstack(
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
-            .user_agent("Axiom-Forge-Desktop/1.0")
+            .user_agent("Axon-Forge-Desktop/1.0")
             .build()
             .map_err(|e| e.to_string())?;
 
@@ -1443,7 +1443,7 @@ pub async fn publish_project_fullstack(
                     .header("Accept", "application/vnd.github+json")
                     .json(&json!({
                         "name": repo_name,
-                        "description": format!("Desktop release via Axiom Forge ({})", req.project_id),
+                        "description": format!("Desktop release via Axon Forge ({})", req.project_id),
                         "private": req.is_private_repo,
                         "auto_init": false
                     }))
@@ -1459,7 +1459,7 @@ pub async fn publish_project_fullstack(
                     &repo_full,
                     &tag_name,
                     &format!("{} {}", repo_name, tag_name),
-                    "Automated local desktop release built with Axiom Forge.",
+                    "Automated local desktop release built with Axon Forge.",
                     &artifact_paths,
                 )
                 .await?;
@@ -1547,7 +1547,7 @@ pub async fn publish_project_fullstack(
             .header("Accept", "application/vnd.github+json")
             .json(&json!({
                 "name": repo_name,
-                "description": format!("Desktop app released via Axiom Forge ({})", req.project_id),
+                "description": format!("Desktop app released via Axon Forge ({})", req.project_id),
                 "private": req.is_private_repo,
                 "auto_init": false
             }))
@@ -1570,11 +1570,11 @@ pub async fn publish_project_fullstack(
             run_git_cmd(&proj_dir, &["init"]).await?;
             let _ = run_git_cmd(&proj_dir, &["branch", "-M", "main"]).await;
         }
-        let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axiom-forge@localhost"]).await;
-        let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axiom Forge"]).await;
+        let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axon-forge@localhost"]).await;
+        let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axon Forge"]).await;
         let _ = run_git_cmd(&proj_dir, &["rm", "--cached", "--ignore-unmatch", ".env", ".env.local"]).await;
         run_git_cmd(&proj_dir, &["add", "-A"]).await?;
-        let commit_msg = format!("Axiom Forge — Desktop Release {}", tag_name);
+        let commit_msg = format!("Axon Forge — Desktop Release {}", tag_name);
         let _ = run_git_cmd(&proj_dir, &["commit", "-m", &commit_msg]).await;
 
         let clean_remote = format!("https://github.com/{}/{}.git", gh_username, repo_name);
@@ -1714,7 +1714,7 @@ pub async fn publish_project_fullstack(
                 .ok_or_else(|| "GitHub token is missing. Add it in Settings first.".to_string())?;
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(60))
-                .user_agent("Axiom-Forge-Desktop/1.0")
+                .user_agent("Axon-Forge-Desktop/1.0")
                 .build()
                 .map_err(|e| e.to_string())?;
 
@@ -1746,7 +1746,7 @@ pub async fn publish_project_fullstack(
                 .header("Accept", "application/vnd.github+json")
                 .json(&json!({
                     "name": repo_slug,
-                    "description": format!("Expo mobile app released via Axiom Forge ({})", req.project_id),
+                    "description": format!("Expo mobile app released via Axon Forge ({})", req.project_id),
                     "private": req.is_private_repo,
                     "auto_init": false
                 }))
@@ -1768,11 +1768,11 @@ pub async fn publish_project_fullstack(
                 run_git_cmd(&proj_dir, &["init"]).await?;
                 let _ = run_git_cmd(&proj_dir, &["branch", "-M", "main"]).await;
             }
-            let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axiom-forge@localhost"]).await;
-            let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axiom Forge"]).await;
+            let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axon-forge@localhost"]).await;
+            let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axon Forge"]).await;
             let _ = run_git_cmd(&proj_dir, &["rm", "--cached", "--ignore-unmatch", ".env", ".env.local"]).await;
             run_git_cmd(&proj_dir, &["add", "-A"]).await?;
-            let _ = run_git_cmd(&proj_dir, &["commit", "-m", &format!("Axiom Forge — Mobile Release {}", tag_name)]).await;
+            let _ = run_git_cmd(&proj_dir, &["commit", "-m", &format!("Axon Forge — Mobile Release {}", tag_name)]).await;
 
             let clean_remote = format!("https://github.com/{}/{}.git", gh_username, repo_slug);
             let auth_remote = format!("https://{}:{}@github.com/{}/{}.git", gh_username, gh_token, gh_username, repo_slug);
@@ -1859,7 +1859,7 @@ pub async fn publish_project_fullstack(
                 .as_deref()
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
-                .unwrap_or("OTA update via Axiom Forge");
+                .unwrap_or("OTA update via Axon Forge");
             emit_progress("deploy", 45, &format!("Publishing EAS OTA update to '{}'...", channel));
             let (update_url, notes) =
                 crate::publish_mobile::run_eas_cli_update(&proj_dir, &expo_token, channel, msg).await?;
@@ -2057,7 +2057,7 @@ pub async fn publish_project_fullstack(
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
-        .user_agent("Axiom-Forge-Desktop/1.0")
+        .user_agent("Axon-Forge-Desktop/1.0")
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -2149,7 +2149,7 @@ pub async fn publish_project_fullstack(
         .header("Accept", "application/vnd.github+json")
         .json(&json!({
             "name": repo_name,
-            "description": format!("Published via Axiom Forge ({})", req.project_id),
+            "description": format!("Published via Axon Forge ({})", req.project_id),
             "private": req.is_private_repo,
             "auto_init": false
         }))
@@ -2172,12 +2172,12 @@ pub async fn publish_project_fullstack(
         run_git_cmd(&proj_dir, &["init"]).await?;
         let _ = run_git_cmd(&proj_dir, &["branch", "-M", "main"]).await;
     }
-    let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axiom-forge@localhost"]).await;
-    let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axiom Forge"]).await;
+    let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axon-forge@localhost"]).await;
+    let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axon Forge"]).await;
     // Untrack any accidentally committed env files so secrets never leak to GitHub
     let _ = run_git_cmd(&proj_dir, &["rm", "--cached", "--ignore-unmatch", ".env", ".env.local"]).await;
     run_git_cmd(&proj_dir, &["add", "-A"]).await?;
-    let _ = run_git_cmd(&proj_dir, &["commit", "-m", "Axiom Forge — Full-Stack Publish"]).await;
+    let _ = run_git_cmd(&proj_dir, &["commit", "-m", "Axon Forge — Full-Stack Publish"]).await;
 
     let clean_remote = format!("https://github.com/{}/{}.git", gh_username, repo_name);
     let auth_remote = format!("https://{}:{}@github.com/{}/{}.git", gh_username, gh_token, gh_username, repo_name);

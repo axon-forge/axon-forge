@@ -76,7 +76,7 @@ pub fn set_app_mode(
     
     // Save to disk
     let local_data = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    let base_dir = local_data.join("axiom-forge");
+    let base_dir = local_data.join("axon-forge");
     let _ = fs::create_dir_all(&base_dir);
     save_mode_state_to_file(&base_dir, &lock)?;
 
@@ -93,7 +93,7 @@ pub fn save_agency_config(
 
     // Save to disk
     let local_data = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    let base_dir = local_data.join("axiom-forge");
+    let base_dir = local_data.join("axon-forge");
     let _ = fs::create_dir_all(&base_dir);
     save_mode_state_to_file(&base_dir, &lock)?;
 

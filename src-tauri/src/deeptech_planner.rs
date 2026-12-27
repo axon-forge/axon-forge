@@ -2,7 +2,7 @@
 //!
 //! Splits monolithic DeepTech/ML/Systems specifications into compact Safe-zone LLM calls
 //! (`<= 2,500` prompt tokens each) and persists machine-checkable formulas, constants,
-//! tensor dimensions, and invariant stress tests to `.axiom/algorithmic_contracts.json`.
+//! tensor dimensions, and invariant stress tests to `.axon/algorithmic_contracts.json`.
 
 use crate::orchestrator::{
     build_structural_spec_digest, call_ollama_scoped_step, emit_manifest_planner_metric,
@@ -76,7 +76,7 @@ pub struct AlgorithmicContracts {
 }
 
 pub fn algorithmic_contracts_path(proj_dir: &Path) -> std::path::PathBuf {
-    proj_dir.join(".axiom").join("algorithmic_contracts.json")
+    proj_dir.join(".axon").join("algorithmic_contracts.json")
 }
 
 pub fn save_algorithmic_contracts(proj_dir: &Path, contracts: &AlgorithmicContracts) {

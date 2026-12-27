@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - AI Editor
+ * Axon Forge - AI Editor
  * Full-screen Monaco Editor + AI Chat Panel
  * Route: /projects/:projectId/editor
  */
@@ -646,7 +646,7 @@ export default function EditorPage() {
   // Resizable Dev Server Logs Terminal
   const [terminalHeight, setTerminalHeight] = useState(() => {
     try {
-      const saved = localStorage.getItem('axiom_terminal_height');
+      const saved = localStorage.getItem('axon_terminal_height');
       return saved ? Math.max(120, Math.min(800, parseInt(saved, 10))) : 260;
     } catch {
       return 260;
@@ -672,7 +672,7 @@ export default function EditorPage() {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
       try {
-        localStorage.setItem('axiom_terminal_height', String(terminalHeight));
+        localStorage.setItem('axon_terminal_height', String(terminalHeight));
       } catch {}
     };
 
@@ -1708,7 +1708,7 @@ export default function EditorPage() {
                      text: (target.innerText || target.value || '').trim().substring(0, 80),
                      className: rawCls.split('axiom-inspect-highlight').join('').trim().substring(0, 180)
                    };
-                   console.log('AXIOM_INSPECT::' + JSON.stringify(payload));
+                   console.log('AXON_INSPECT::' + JSON.stringify(payload));
                  }
                }, true);
                
@@ -1727,7 +1727,7 @@ export default function EditorPage() {
            const data = JSON.parse(msg.data);
            if (data.method === 'Runtime.consoleAPICalled') {
               const args = data.params.args;
-              if (args && args.length > 0 && args[0].value && typeof args[0].value === 'string' && args[0].value.startsWith('AXIOM_INSPECT::')) {
+              if (args && args.length > 0 && args[0].value && typeof args[0].value === 'string' && args[0].value.startsWith('AXON_INSPECT::')) {
                  const jsonStr = args[0].value.substring(15);
                  try {
                    const payload = JSON.parse(jsonStr);
@@ -1744,7 +1744,7 @@ export default function EditorPage() {
                      }, 100);
                    }
                  } catch (e) {
-                   console.warn("Failed to parse AXIOM_INSPECT payload:", e);
+                   console.warn("Failed to parse AXON_INSPECT payload:", e);
                  }
               }
            }

@@ -63,12 +63,10 @@ function registerGlobalListener(eventName, callback) {
   };
 }
 
-function parseAxiomUrl(urlStr) {
+function parseAxonUrl(urlStr) {
   let rest = null;
   if (urlStr.startsWith('axon://')) {
     rest = urlStr.substring('axon://'.length);
-  } else if (urlStr.startsWith('axiom://')) {
-    rest = urlStr.substring('axiom://'.length);
   } else {
     return null;
   }
@@ -113,7 +111,7 @@ function parseAxiomUrl(urlStr) {
 }
 
 /**
- * Axiom Forge - IPC Bridge
+ * Axon Forge - IPC Bridge
  * Translates old Electron IPC calls (window.electronAPI) to new Tauri commands.
  * This allows us to keep the React components mostly unchanged during migration.
  */
@@ -155,69 +153,69 @@ window.electronAPI = {
       return await invoke('get_local_tools_profile');
     },
     getSelectedModel: async () => {
-      const local = localStorage.getItem('axiom-forge-model');
+      const local = localStorage.getItem('axon-forge-model');
       if (local) return local;
       try {
-        const settings = await invoke('get_axiom_settings');
+        const settings = await invoke('get_axon_settings');
         if (settings && settings.selectedModel) {
-          localStorage.setItem('axiom-forge-model', settings.selectedModel);
+          localStorage.setItem('axon-forge-model', settings.selectedModel);
           return settings.selectedModel;
         }
       } catch (e) {
-        console.warn('[IPC Bridge] Could not read selectedModel from axiom-settings.json:', e);
+        console.warn('[IPC Bridge] Could not read selectedModel from axon-settings.json:', e);
       }
       return null;
     },
     setSelectedModel: async (modelId) => {
-      localStorage.setItem('axiom-forge-model', modelId);
+      localStorage.setItem('axon-forge-model', modelId);
       try {
-        const settings = (await invoke('get_axiom_settings')) || {};
+        const settings = (await invoke('get_axon_settings')) || {};
         settings.selectedModel = modelId;
-        await invoke('save_axiom_settings', { settings });
+        await invoke('save_axon_settings', { settings });
       } catch (e) {
-        console.warn('[IPC Bridge] Could not persist selectedModel to axiom-settings.json:', e);
+        console.warn('[IPC Bridge] Could not persist selectedModel to axon-settings.json:', e);
       }
       console.log("Model selected:", modelId);
     },
     getBuilderModel: async () => {
-      const local = localStorage.getItem('axiom-forge-builder-model');
+      const local = localStorage.getItem('axon-forge-builder-model');
       if (local) return local;
       try {
-        const settings = await invoke('get_axiom_settings');
+        const settings = await invoke('get_axon_settings');
         if (settings && settings.builderModel) {
-          localStorage.setItem('axiom-forge-builder-model', settings.builderModel);
+          localStorage.setItem('axon-forge-builder-model', settings.builderModel);
           return settings.builderModel;
         }
       } catch (e) {}
       return null;
     },
     setBuilderModel: async (modelId) => {
-      localStorage.setItem('axiom-forge-builder-model', modelId);
+      localStorage.setItem('axon-forge-builder-model', modelId);
       try {
-        const settings = (await invoke('get_axiom_settings')) || {};
+        const settings = (await invoke('get_axon_settings')) || {};
         settings.builderModel = modelId;
-        await invoke('save_axiom_settings', { settings });
+        await invoke('save_axon_settings', { settings });
       } catch (e) {}
       console.log("Builder model selected:", modelId);
     },
     getEditorModel: async () => {
-      const local = localStorage.getItem('axiom-forge-editor-model');
+      const local = localStorage.getItem('axon-forge-editor-model');
       if (local) return local;
       try {
-        const settings = await invoke('get_axiom_settings');
+        const settings = await invoke('get_axon_settings');
         if (settings && settings.editorModel) {
-          localStorage.setItem('axiom-forge-editor-model', settings.editorModel);
+          localStorage.setItem('axon-forge-editor-model', settings.editorModel);
           return settings.editorModel;
         }
       } catch (e) {}
       return null;
     },
     setEditorModel: async (modelId) => {
-      localStorage.setItem('axiom-forge-editor-model', modelId);
+      localStorage.setItem('axon-forge-editor-model', modelId);
       try {
-        const settings = (await invoke('get_axiom_settings')) || {};
+        const settings = (await invoke('get_axon_settings')) || {};
         settings.editorModel = modelId;
-        await invoke('save_axiom_settings', { settings });
+        await invoke('save_axon_settings', { settings });
       } catch (e) {}
       try {
         window.dispatchEvent(new CustomEvent('axiom:editor-model-changed', { detail: { modelId } }));
@@ -360,7 +358,7 @@ window.electronAPI = {
       return await invoke('editor_write_file', { projectId, filePath, content });
     },
     aiEdit: async (filePath, content, prompt, projectId, visualContext) => {
-      const modelId = localStorage.getItem('axiom-forge-editor-model') || localStorage.getItem('axiom-forge-model') || 'qwen2.5-coder:7b';
+      const modelId = localStorage.getItem('axon-forge-editor-model') || localStorage.getItem('axon-forge-model') || 'qwen2.5-coder:7b';
       try {
         return await invoke('editor_ai_edit', {
           filePath,
@@ -375,7 +373,7 @@ window.electronAPI = {
       }
     },
     aiProjectEdit: async (prompt, projectId) => {
-      const modelId = localStorage.getItem('axiom-forge-editor-model') || localStorage.getItem('axiom-forge-model') || 'qwen2.5-coder:7b';
+      const modelId = localStorage.getItem('axon-forge-editor-model') || localStorage.getItem('axon-forge-model') || 'qwen2.5-coder:7b';
       try {
         return await invoke('editor_ai_project_edit', {
           projectId,
@@ -404,8 +402,8 @@ window.electronAPI = {
   task: {
     getStatus: async () => null,
     startGeneration: async (manifestId, projectId, token, host = null) => {
-      const builderModelId = localStorage.getItem('axiom-forge-builder-model') || localStorage.getItem('axiom-forge-model') || 'qwen2.5-coder:7b';
-      const editorModelId = localStorage.getItem('axiom-forge-editor-model') || localStorage.getItem('axiom-forge-model') || 'qwen2.5-coder:7b';
+      const builderModelId = localStorage.getItem('axon-forge-builder-model') || localStorage.getItem('axon-forge-model') || 'qwen2.5-coder:7b';
+      const editorModelId = localStorage.getItem('axon-forge-editor-model') || localStorage.getItem('axon-forge-model') || 'qwen2.5-coder:7b';
       
       invoke('debug_log_to_file', { message: `[IPC Bridge] startGeneration called. manifestId: ${manifestId}, projectId: ${projectId}, token length: ${token ? token.length : 0}, model: ${builderModelId}, host: ${host}` });
 
@@ -682,7 +680,7 @@ window.electronAPI = {
               invoke('debug_log_to_file', { message: `[IPC Bridge] onBuild ignored already-processed startup URL.` });
               return;
             }
-            const parsed = parseAxiomUrl(pendingUrl);
+            const parsed = parseAxonUrl(pendingUrl);
             if (parsed && parsed.manifestId && (pendingUrl.includes('/build') || pendingUrl.includes('/generate') || pendingUrl.includes('?id='))) {
               if (!window.processedDeepLinks) window.processedDeepLinks = new Set();
               window.processedDeepLinks.add(pendingUrl);
@@ -713,7 +711,7 @@ window.electronAPI = {
             if (window.processedDeepLinks && window.processedDeepLinks.has(pendingUrl)) {
               return;
             }
-            const parsed = parseAxiomUrl(pendingUrl);
+            const parsed = parseAxonUrl(pendingUrl);
             if (parsed && parsed.projectId && pendingUrl.includes('/config')) {
               if (!window.processedDeepLinks) window.processedDeepLinks = new Set();
               window.processedDeepLinks.add(pendingUrl);
@@ -737,7 +735,7 @@ window.electronAPI = {
             if (window.processedDeepLinks && window.processedDeepLinks.has(pendingUrl)) {
               return;
             }
-            const parsed = parseAxiomUrl(pendingUrl);
+            const parsed = parseAxonUrl(pendingUrl);
             if (parsed && parsed.projectId && pendingUrl.includes('/deploy')) {
               if (!window.processedDeepLinks) window.processedDeepLinks = new Set();
               window.processedDeepLinks.add(pendingUrl);
@@ -797,10 +795,10 @@ window.electronAPI = {
       }
     },
     getSettings: async () => {
-      return await invoke('get_axiom_settings');
+      return await invoke('get_axon_settings');
     },
     saveSettings: async (settings) => {
-      return await invoke('save_axiom_settings', { settings });
+      return await invoke('save_axon_settings', { settings });
     }
   },
   agency: {
@@ -917,7 +915,7 @@ window.electronAPI = {
     },
     getConfig: async () => {
       try {
-        const res = await invoke('get_axiom_settings');
+        const res = await invoke('get_axon_settings');
         const settings = res?.settings || res || {};
         return settings.aiOptimizerConfig || {};
       } catch (e) {
@@ -927,7 +925,7 @@ window.electronAPI = {
     },
     saveConfig: async (config) => {
       try {
-        const res = await invoke('get_axiom_settings');
+        const res = await invoke('get_axon_settings');
         const settings = res?.settings || res || {};
         const merged = {
           ...settings,
@@ -936,7 +934,7 @@ window.electronAPI = {
             ...(config || {}),
           },
         };
-        await invoke('save_axiom_settings', { settings: merged });
+        await invoke('save_axon_settings', { settings: merged });
         return { success: true, config: merged.aiOptimizerConfig };
       } catch (e) {
         console.error('Failed to save AI optimizer config:', e);
@@ -989,8 +987,8 @@ window.electronAPI = {
   diagnostics: {
     runGeneralTests: async (projectId, modelId = null, recentLogs = [], includeAiAnalysis = true) => {
       const effectiveModel = modelId
-        || localStorage.getItem('axiom-forge-editor-model')
-        || localStorage.getItem('axiom-forge-model')
+        || localStorage.getItem('axon-forge-editor-model')
+        || localStorage.getItem('axon-forge-model')
         || 'qwen2.5-coder:7b';
       return await invoke('project_run_general_diagnostics', {
         projectId,
@@ -1001,8 +999,8 @@ window.electronAPI = {
     },
     applyRecovery: async (projectId, modelId = null, targetFiles = null, recentLogs = []) => {
       const effectiveModel = modelId
-        || localStorage.getItem('axiom-forge-editor-model')
-        || localStorage.getItem('axiom-forge-model')
+        || localStorage.getItem('axon-forge-editor-model')
+        || localStorage.getItem('axon-forge-model')
         || 'qwen2.5-coder:7b';
       return await invoke('project_apply_diagnostic_recovery', {
         projectId,
@@ -1015,7 +1013,7 @@ window.electronAPI = {
   copilot: {
     getCapability: async (modelId) => {
       try {
-        const resolved = modelId || localStorage.getItem('axiom-forge-editor-model') || localStorage.getItem('axiom-forge-model') || '';
+        const resolved = modelId || localStorage.getItem('axon-forge-editor-model') || localStorage.getItem('axon-forge-model') || '';
         if (!resolved) {
           return {
             eligible: false,
@@ -1043,7 +1041,7 @@ window.electronAPI = {
       }
     },
     sendMessage: async ({ projectId, modelId, mode = 'ask', prompt, activeFile = null, numCtxOverride = null }) => {
-      const resolved = modelId || localStorage.getItem('axiom-forge-editor-model') || localStorage.getItem('axiom-forge-model') || '';
+      const resolved = modelId || localStorage.getItem('axon-forge-editor-model') || localStorage.getItem('axon-forge-model') || '';
       return await invoke('copilot_send_message', {
         projectId,
         modelId: resolved,

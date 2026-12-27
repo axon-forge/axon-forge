@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - App Context
+ * Axon Forge - App Context
  * Global state management using React Context
  */
 

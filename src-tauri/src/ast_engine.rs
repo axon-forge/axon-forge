@@ -1285,7 +1285,7 @@ fn collect_source_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>
         if p.is_dir() {
             if !matches!(
                 name,
-                "node_modules" | ".next" | ".expo" | ".expo-verify" | ".expo-e2e-dist" | ".git" | ".axiom" | "dist" | "build" | "prisma" | "public" | "coverage"
+                "node_modules" | ".next" | ".expo" | ".expo-verify" | ".expo-e2e-dist" | ".git" | ".axon" | "dist" | "build" | "prisma" | "public" | "coverage"
             ) {
                 collect_source_files(&p, out);
             }
@@ -2493,7 +2493,7 @@ pub fn reconcile_model_and_type_contracts_in_project(proj_dir: &std::path::Path)
     edited
 }
 
-/// Kratak, LLM-prijateljski sažetak oblika tipova (za prompt kontekst i `axiom-contracts.json`).
+/// Kratak, LLM-prijateljski sažetak oblika tipova (za prompt kontekst i `axon-contracts.json`).
 pub fn format_type_shapes_for_prompt(shapes: &[TypeShape], max_props: usize) -> String {
     let mut lines = Vec::new();
     for s in shapes.iter().filter(|s| s.exported && !s.properties.is_empty()) {
@@ -2603,7 +2603,7 @@ pub fn promote_typed_js_files_to_ts_in_project(proj_dir: &std::path::Path) -> us
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 if !matches!(
                     name,
-                    "node_modules" | ".next" | ".git" | ".axiom" | "prisma" | "public" | "dist" | "build"
+                    "node_modules" | ".next" | ".git" | ".axon" | "prisma" | "public" | "dist" | "build"
                 ) {
                     stack.push(path);
                 }
@@ -3349,7 +3349,7 @@ pub fn ensure_component_destructured_prop_defaults_in_project(proj_dir: &std::pa
             if path.is_dir() {
                 if matches!(
                     name_str.as_ref(),
-                    "node_modules" | ".next" | ".git" | "dist" | "build" | ".axiom" | "target"
+                    "node_modules" | ".next" | ".git" | "dist" | "build" | ".axon" | "target"
                 ) {
                     continue;
                 }
@@ -3536,7 +3536,7 @@ pub fn deduplicate_local_domain_interfaces_against_types_in_project(proj_dir: &s
             if path.is_dir() {
                 if matches!(
                     name_str.as_ref(),
-                    "node_modules" | ".next" | ".git" | "dist" | "build" | "out" | "target" | ".axiom"
+                    "node_modules" | ".next" | ".git" | "dist" | "build" | "out" | "target" | ".axon"
                 ) {
                     continue;
                 }

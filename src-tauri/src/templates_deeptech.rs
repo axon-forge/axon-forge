@@ -34,7 +34,7 @@ pub fn shared_deeptech_target_dir() -> PathBuf {
     let base = crate::project::get_base_dir();
     base.parent()
         .map(|p| p.join("deeptech-target-cache"))
-        .unwrap_or_else(|| std::env::temp_dir().join("axiom-forge-deeptech-target-cache"))
+        .unwrap_or_else(|| std::env::temp_dir().join("axon-forge-deeptech-target-cache"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 // ==================== EXTERNAL VARIANT CACHE (.axvc = Gzip JSON) ====================
-// Stored outside client project repositories under %LOCALAPPDATA%/axiom-forge/variant-cache/<project_id>.axvc
+// Stored outside client project repositories under %LOCALAPPDATA%/axon-forge/variant-cache/<project_id>.axvc
 // Keeps client projects clean while caching unlimited generated Copy Tones + Color Palettes (~4-8 KB compressed).
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -744,7 +744,7 @@ pub fn save_project_archive(archive: &ProjectVariantArchive) -> Result<u64, Stri
     }
     fs::rename(&tmp_path, &path).map_err(|e| format!("Rename variant cache failed: {}", e))?;
 
-    let max_mb = crate::project::get_axiom_settings()
+    let max_mb = crate::project::get_axon_settings()
         .get("variantCacheMaxMb")
         .and_then(|v| v.as_u64())
         .unwrap_or(50)
@@ -819,7 +819,7 @@ fn load_project_meta(project_id: &str) -> (PathBuf, String, String, String) {
         }
     }
 
-    let cp_path = proj_dir.join(".axiom").join("generation_state.json");
+    let cp_path = proj_dir.join(".axon").join("generation_state.json");
     if let Ok(s) = fs::read_to_string(&cp_path) {
         if let Ok(v) = serde_json::from_str::<Value>(&s) {
             if let Some(n) = v.get("name").and_then(|x| x.as_str()) {
@@ -835,7 +835,7 @@ fn load_project_meta(project_id: &str) -> (PathBuf, String, String, String) {
         }
     }
 
-    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = proj_dir.join(".axon").join("live_builder_guide.json");
     if category.is_empty() {
         if let Ok(s) = fs::read_to_string(&lbg_path) {
             if let Ok(v) = serde_json::from_str::<Value>(&s) {
@@ -1089,7 +1089,7 @@ fn collect_source_files_sorted(root: &Path, sub: &Path, out: &mut Vec<PathBuf>) 
         if p.is_dir() {
             if matches!(
                 name.as_str(),
-                "node_modules" | ".next" | "dist" | "target" | ".git" | ".axiom" | "src-tauri"
+                "node_modules" | ".next" | "dist" | "target" | ".git" | ".axon" | "src-tauri"
             ) {
                 continue;
             }
@@ -1490,7 +1490,7 @@ async fn generate_copy_tone_via_ollama(
         .map_err(|e| e.to_string())?;
 
     let _ = crate::ollama::ollama_start_server().await;
-    let settings = crate::project::get_axiom_settings();
+    let settings = crate::project::get_axon_settings();
     let requested_model = settings
         .get("modelId")
         .and_then(|v| v.as_str())
@@ -2152,7 +2152,7 @@ pub async fn variant_custom_copy_qa_turn(
         .map_err(|e| e.to_string())?;
     let _ = crate::ollama::ollama_start_server().await;
 
-    let settings = crate::project::get_axiom_settings();
+    let settings = crate::project::get_axon_settings();
     let requested_model = settings
         .get("modelId")
         .and_then(|v| v.as_str())
@@ -2166,7 +2166,7 @@ pub async fn variant_custom_copy_qa_turn(
         .unwrap_or_default();
 
     let sys = format!(
-        "You are a Senior UX Conversion & Brand Copy Strategist inside Axiom Forge.\n\
+        "You are a Senior UX Conversion & Brand Copy Strategist inside Axon Forge.\n\
          Product: '{}' (Category: {}). Context: {}\n\
          Sample UI headlines/CTAs: {}\n\n\
          Your job: hold a concise, high-signal discovery Q&A (1-3 focused questions per turn) to help the creator design a bespoke copywriting voice grounded in proven conversion and UX clarity practices.\n\
@@ -2424,7 +2424,7 @@ pub async fn prewarm_one_idle_tone_for_project(project_id: &str) -> Result<Optio
 #[tauri::command]
 pub fn variant_get_cache_stats() -> Result<VariantCacheStats, String> {
     let dir = get_variant_cache_dir();
-    let max_mb = crate::project::get_axiom_settings()
+    let max_mb = crate::project::get_axon_settings()
         .get("variantCacheMaxMb")
         .and_then(|v| v.as_u64())
         .unwrap_or(50)
@@ -2857,11 +2857,11 @@ mod tests {
             "iot"
         );
 
-        // .axiom/service_intent.json domainKey MUST override offline heuristics cleanly
+        // .axon/service_intent.json domainKey MUST override offline heuristics cleanly
         let tmp = std::env::temp_dir().join(format!("axiom_dom_intent_{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(tmp.join(".axiom")).unwrap();
+        fs::create_dir_all(tmp.join(".axon")).unwrap();
         fs::write(
-            tmp.join(".axiom/service_intent.json"),
+            tmp.join(".axon/service_intent.json"),
             r#"{"includePricing":true,"includeBlog":false,"domainKey":"ecommerce","domainRationale":"Hospitality bookings platform","decidedBy":"test"}"#,
         ).unwrap();
         assert_eq!(

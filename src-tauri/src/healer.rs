@@ -2883,7 +2883,7 @@ pub async fn project_heal_compile_error(
         normalize_rel_path_str(&file_path)
     };
 
-    let settings = get_axiom_settings();
+    let settings = get_axon_settings();
     let requested_model = settings.get("modelId")
         .and_then(|m| m.as_str())
         .unwrap_or("qwen2.5-coder:7b")
@@ -3361,7 +3361,7 @@ pub async fn project_heal_compile_error(
     }
 
     let mut feature_scope_block = String::new();
-    let features_path = proj_dir.join("axiom-features.json");
+    let features_path = proj_dir.join("axon-features.json");
     if features_path.exists() {
         if let Ok(features_content) = std::fs::read_to_string(&features_path) {
             if let Ok(features_json) = serde_json::from_str::<serde_json::Value>(&features_content) {
@@ -3523,7 +3523,7 @@ pub async fn project_heal_compile_error(
 
         if project_context.len() < max_aux_total_chars {
             let mut dep_list: Vec<String> = Vec::new();
-            if let Ok(map_content) = std::fs::read_to_string(proj_dir.join("axiom-map.json")) {
+            if let Ok(map_content) = std::fs::read_to_string(proj_dir.join("axon-map.json")) {
                 if let Ok(map_json) = serde_json::from_str::<serde_json::Value>(&map_content) {
                     if let Some(files_obj) = map_json.get("files").and_then(|f| f.as_object()) {
                         for (p, info) in files_obj {
@@ -3537,7 +3537,7 @@ pub async fn project_heal_compile_error(
                     }
                 }
             }
-            let metadata_path = proj_dir.join(".axiom").join("metadata.json");
+            let metadata_path = proj_dir.join(".axon").join("metadata.json");
             if dep_list.is_empty() && metadata_path.exists() {
                 if let Ok(meta_content) = std::fs::read_to_string(&metadata_path) {
                     if let Ok(meta_json) = serde_json::from_str::<serde_json::Value>(&meta_content) {
@@ -4795,7 +4795,7 @@ pub fn generate_project_metadata(proj_dir: &std::path::Path, project_id: &str, f
                 let p = entry.path();
                 if p.is_dir() {
                     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    if !matches!(name, "node_modules" | ".next" | ".git" | ".axiom" | "dist" | "build" | "target") {
+                    if !matches!(name, "node_modules" | ".next" | ".git" | ".axon" | "dist" | "build" | "target") {
                         scan_meta_dir(&p, proj_dir, out);
                     }
                 } else if p.is_file() {
@@ -4914,7 +4914,7 @@ pub fn generate_project_metadata(proj_dir: &std::path::Path, project_id: &str, f
         "dependencies": dependencies
     });
 
-    let axiom_dir = proj_dir.join(".axiom");
+    let axiom_dir = proj_dir.join(".axon");
     let _ = fs::create_dir_all(&axiom_dir);
     if let Ok(meta_content) = serde_json::to_string_pretty(&metadata) {
         let _ = fs::write(axiom_dir.join("metadata.json"), meta_content);

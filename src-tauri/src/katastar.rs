@@ -1425,7 +1425,7 @@ pub fn compute_diagnostic_diff(baseline: &[String], post: &[String]) -> Diagnost
 }
 
 pub fn load_project_heal_ledger(proj_dir: &std::path::Path) -> ProjectHealLedger {
-    let ledger_path = proj_dir.join(".axiom").join("heal-ledger.json");
+    let ledger_path = proj_dir.join(".axon").join("heal-ledger.json");
     if ledger_path.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&ledger_path) {
             if let Ok(parsed) = serde_json::from_str::<ProjectHealLedger>(&raw) {
@@ -1437,7 +1437,7 @@ pub fn load_project_heal_ledger(proj_dir: &std::path::Path) -> ProjectHealLedger
 }
 
 pub fn save_project_heal_ledger(proj_dir: &std::path::Path, ledger: &ProjectHealLedger) {
-    let axiom_dir = proj_dir.join(".axiom");
+    let axiom_dir = proj_dir.join(".axon");
     let _ = std::fs::create_dir_all(&axiom_dir);
     let ledger_path = axiom_dir.join("heal-ledger.json");
     if let Ok(pretty) = serde_json::to_string_pretty(ledger) {
@@ -1515,7 +1515,7 @@ pub fn record_project_heal_round(
     save_project_heal_ledger(proj_dir, &ledger);
 }
 
-/// Builds the Chain-of-Information block from `.axiom/heal-ledger.json` for round 2+.
+/// Builds the Chain-of-Information block from `.axon/heal-ledger.json` for round 2+.
 /// Strictly sends ONLY currently unresolved diagnostics (omitting already-resolved diagnostics
 /// so small models do not re-edit or undo verified fixes).
 pub fn format_chain_of_information_prompt(
@@ -1733,7 +1733,7 @@ fn count_workspace_code_files(proj_dir: &std::path::Path) -> usize {
             let p = entry.path();
             if p.is_dir() {
                 let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if !matches!(n, "node_modules" | ".next" | ".git" | ".axiom") {
+                if !matches!(n, "node_modules" | ".next" | ".git" | ".axon") {
                     stack.push(p);
                 }
             } else if p.is_file() {
@@ -1838,7 +1838,7 @@ pub fn compute_model_progress_telemetry_at(
             .unwrap_or_else(|| projects_dir.join(&pid));
 
         let gen_state: Value = {
-            let p = proj_dir.join(".axiom/generation_state.json");
+            let p = proj_dir.join(".axon/generation_state.json");
             if p.is_file() {
                 std::fs::read_to_string(&p)
                     .ok()
@@ -1849,7 +1849,7 @@ pub fn compute_model_progress_telemetry_at(
             }
         };
 
-        let heal_ledger_path = proj_dir.join(".axiom/heal-ledger.json");
+        let heal_ledger_path = proj_dir.join(".axon/heal-ledger.json");
         let has_heal_ledger = heal_ledger_path.is_file();
         let heal_ledger: ProjectHealLedger = {
             if has_heal_ledger {
@@ -1863,7 +1863,7 @@ pub fn compute_model_progress_telemetry_at(
         };
 
         let features_val: Value = {
-            let p = proj_dir.join("axiom-features.json");
+            let p = proj_dir.join("axon-features.json");
             if p.is_file() {
                 std::fs::read_to_string(&p)
                     .ok()
@@ -2289,7 +2289,7 @@ pub fn get_model_progress_telemetry(model_filter: Option<String>) -> Result<Valu
         &get_projects_file(),
         &get_projects_dir(),
         &get_katastar_path(),
-        &get_base_dir().join("axiom-settings.json"),
+        &get_base_dir().join("axon-settings.json"),
         model_filter.as_deref(),
     )
 }
@@ -2350,7 +2350,7 @@ pub fn export_mini_llm_training_dataset_at(
         if let Ok(entries) = std::fs::read_dir(projects_dir) {
             for ent in entries.flatten() {
                 let p = ent.path();
-                let ledger_path = p.join(".axiom/heal-ledger.json");
+                let ledger_path = p.join(".axon/heal-ledger.json");
                 if ledger_path.is_file() {
                     if let Ok(raw) = std::fs::read_to_string(&ledger_path) {
                         if let Ok(ledger) = serde_json::from_str::<ProjectHealLedger>(&raw) {

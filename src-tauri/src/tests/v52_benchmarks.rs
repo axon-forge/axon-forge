@@ -6,7 +6,7 @@ use crate::*;
             "axiom_v52_app_route_{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
-        std::fs::create_dir_all(temp_dir.join(".axiom")).unwrap();
+        std::fs::create_dir_all(temp_dir.join(".axon")).unwrap();
 
         // 1. App Router pages named models/, types/, hooks/, webhooks/, auth/ must be PagesOrUi (layer 7)
         for p in [
@@ -74,7 +74,7 @@ use crate::*;
 
         // 3. `format_axiom_contracts_prompt` omits exports/members on `page-route` entries
         std::fs::write(
-            temp_dir.join(".axiom").join("axiom-contracts.json"),
+            temp_dir.join(".axon").join("axon-contracts.json"),
             serde_json::to_string_pretty(&serde_json::json!({
                 "version": "1.0",
                 "projectId": "v52-test",
@@ -621,7 +621,7 @@ export const config = { matcher: ['/dashboard/:path*', '/((?!api|_next/static|_n
         std::fs::write(&projects_file, serde_json::to_string_pretty(&projects_json).unwrap()).unwrap();
 
         std::fs::write(
-            projects_dir.join("p52/.axiom/heal-ledger.json"),
+            projects_dir.join("p52/.axon/heal-ledger.json"),
             r#"{"files":{"src/app/layout.tsx":{"resolved":["Restored missing {children} in RootLayout"],"unresolved":[],"attempts":[{"round":1,"tier":"tier1","strategy":"sanitize_root_layout","outcome":"verified","summary":"Added {children}"}]}}}"#,
         ).unwrap();
 
@@ -806,7 +806,7 @@ export const config = {
             "axiom_v53_lbg_status_{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
-        std::fs::create_dir_all(temp_lbg.join(".axiom")).unwrap();
+        std::fs::create_dir_all(temp_lbg.join(".axon")).unwrap();
         let lbg_init = serde_json::json!({
             "generationPipeline": [
                 { "phaseId": "dependencies", "files": ["package.json"], "status": "pending" },
@@ -814,7 +814,7 @@ export const config = {
             ]
         });
         std::fs::write(
-            temp_lbg.join(".axiom/live_builder_guide.json"),
+            temp_lbg.join(".axon/live_builder_guide.json"),
             serde_json::to_string_pretty(&lbg_init).unwrap(),
         )
         .unwrap();
@@ -824,12 +824,12 @@ export const config = {
             &["package.json".to_string(), "src/app/api/register/route.ts".to_string()],
             false,
         );
-        let mid: Value = serde_json::from_str(&std::fs::read_to_string(temp_lbg.join(".axiom/live_builder_guide.json")).unwrap()).unwrap();
+        let mid: Value = serde_json::from_str(&std::fs::read_to_string(temp_lbg.join(".axon/live_builder_guide.json")).unwrap()).unwrap();
         assert_eq!(mid["generationPipeline"][0]["status"], "completed");
         assert_eq!(mid["generationPipeline"][1]["status"], "in_progress");
 
         sync_live_builder_guide_pipeline_status(&temp_lbg, &[], true);
-        let fin: Value = serde_json::from_str(&std::fs::read_to_string(temp_lbg.join(".axiom/live_builder_guide.json")).unwrap()).unwrap();
+        let fin: Value = serde_json::from_str(&std::fs::read_to_string(temp_lbg.join(".axon/live_builder_guide.json")).unwrap()).unwrap();
         assert_eq!(fin["generationPipeline"][0]["status"], "completed");
         assert_eq!(fin["generationPipeline"][1]["status"], "completed");
         let _ = std::fs::remove_dir_all(&temp_lbg);
@@ -931,7 +931,7 @@ export const config = {
         }
         std::fs::create_dir_all(projects_dir.join("p53/.axiom")).unwrap();
         std::fs::write(
-            projects_dir.join("p53/.axiom/generation_state.json"),
+            projects_dir.join("p53/.axon/generation_state.json"),
             r#"{"appVersion":"0.1.53","phase":"generating","status":"generating","warnings":[]}"#,
         )
         .unwrap();

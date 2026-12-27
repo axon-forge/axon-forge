@@ -324,7 +324,7 @@ pub fn resolve_compliance_config(
 }
 
 pub fn save_compliance_config(proj_dir: &Path, cfg: &ComplianceConfig) {
-    let dir = proj_dir.join(".axiom");
+    let dir = proj_dir.join(".axon");
     let _ = fs::create_dir_all(&dir);
     let p = dir.join("compliance.json");
     if let Ok(pretty) = serde_json::to_string_pretty(cfg) {
@@ -333,7 +333,7 @@ pub fn save_compliance_config(proj_dir: &Path, cfg: &ComplianceConfig) {
 }
 
 pub fn load_compliance_config(proj_dir: &Path) -> Option<ComplianceConfig> {
-    let p = proj_dir.join(".axiom").join("compliance.json");
+    let p = proj_dir.join(".axon").join("compliance.json");
     let raw = fs::read_to_string(p).ok()?;
     serde_json::from_str::<ComplianceConfig>(&raw).ok()
 }

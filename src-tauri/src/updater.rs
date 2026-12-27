@@ -168,7 +168,7 @@ async fn fetch_latest_desktop_update_inner(
 ) -> Value {
     let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_millis(2500))
-        .user_agent(format!("Axiom-Forge-Desktop/{}", installed))
+        .user_agent(format!("Axon-Forge-Desktop/{}", installed))
         .build()
     else {
         return json!({
@@ -180,17 +180,17 @@ async fn fetch_latest_desktop_update_inner(
         });
     };
 
-    // 1. Prefer the originating web host's cached /api/axiom/latest-version endpoint when provided
+    // 1. Prefer the originating web host's cached /api/axon/latest-version endpoint when provided
     if let Some(host_raw) = api_host {
         let host = host_raw.trim().trim_end_matches('/');
         if host.starts_with("http://") || host.starts_with("https://") {
             let endpoint = format!(
-                "{}/api/axiom/latest-version?installed={}",
+                "{}/api/axon/latest-version?installed={}",
                 host, installed
             );
             if let Ok(res) = client
                 .get(&endpoint)
-                .header("X-Axiom-Version", installed)
+                .header("X-Axon-Version", installed)
                 .send()
                 .await
             {
@@ -278,7 +278,7 @@ async fn fetch_latest_desktop_update_inner(
     if let Ok(no_redir_client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_millis(2000))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(format!("Axiom-Forge-Desktop/{}", installed))
+        .user_agent(format!("Axon-Forge-Desktop/{}", installed))
         .build()
     {
         if let Ok(res) = no_redir_client.head(RELEASES_PAGE_URL).send().await {
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn test_preferred_browser_priority_chrome_firefox_brave_edge() {
-        let base = std::env::temp_dir().join(format!("axiom_upd_br_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("axon_upd_br_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
 

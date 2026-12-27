@@ -744,7 +744,7 @@ pub fn ensure_directory_barrel_files(proj_dir: &std::path::Path) {
                 let p = entry.path();
                 if p.is_dir() {
                     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    if name != "node_modules" && name != ".next" && name != ".git" && name != ".axiom" && name != "prisma" {
+                    if name != "node_modules" && name != ".next" && name != ".git" && name != ".axon" && name != "prisma" {
                         scan_demanded_barrels(&p, src_root, proj_dir, re, demanded);
                     }
                 } else if p.is_file() {
@@ -4356,7 +4356,7 @@ pub fn strip_tailwind_apply_class(css: &str, missing_class: &str) -> String {
             format!("@apply {};", kept.join(" "))
         } else {
             any_emptied = true;
-            "__AXIOM_EMPTY_APPLY__".to_string()
+            "__AXON_EMPTY_APPLY__".to_string()
         }
     });
 
@@ -4366,8 +4366,8 @@ pub fn strip_tailwind_apply_class(css: &str, missing_class: &str) -> String {
 
     let mut out = String::with_capacity(replaced.len());
     for line in replaced.split_inclusive('\n') {
-        if line.contains("__AXIOM_EMPTY_APPLY__") {
-            let cleaned = line.replace("__AXIOM_EMPTY_APPLY__", "");
+        if line.contains("__AXON_EMPTY_APPLY__") {
+            let cleaned = line.replace("__AXON_EMPTY_APPLY__", "");
             if cleaned.trim().is_empty() {
                 continue;
             }
@@ -4545,7 +4545,7 @@ pub fn reconcile_tailwind_css_with_config(proj_dir: &std::path::Path) {
             if p.is_dir() {
                 if matches!(
                     ns.as_ref(),
-                    "node_modules" | ".next" | ".git" | "dist" | "build" | "out" | "target" | ".axiom"
+                    "node_modules" | ".next" | ".git" | "dist" | "build" | "out" | "target" | ".axon"
                 ) {
                     continue;
                 }
@@ -6207,7 +6207,7 @@ pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
                 let p = entry.path();
                 if p.is_dir() {
                     let n = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
-                    if n != "node_modules" && n != ".next" && n != ".git" && n != ".axiom" && n != "prisma" {
+                    if n != "node_modules" && n != ".next" && n != ".git" && n != ".axon" && n != "prisma" {
                         stack.push(p);
                     }
                 } else if p.is_file() {
@@ -6624,7 +6624,7 @@ pub fn ensure_ui_primitives_reconciled(proj_dir: &std::path::Path) {
                         "DataTable" => "export const DataTable = ({ columns = [], data = [], onRowClick, className = '', children, ...props }: any) => <div className={`w-full overflow-x-auto rounded-xl border border-slate-200 bg-white ${className}`} {...props}>{children || <table className=\"w-full text-sm\"><thead className=\"bg-slate-50\"><tr>{columns.map((c: any, idx: number) => <th key={idx} className=\"px-4 py-2 text-left text-xs font-semibold text-slate-600\">{c?.header ?? c?.label ?? c?.accessorKey ?? ''}</th>)}</tr></thead><tbody className=\"divide-y divide-slate-200\">{(Array.isArray(data) ? data : []).map((row: any, rIdx: number) => <tr key={row?.id ?? rIdx} onClick={() => onRowClick?.({ original: row })} className={onRowClick ? 'cursor-pointer hover:bg-slate-50' : ''}>{columns.map((c: any, cIdx: number) => <td key={cIdx} className=\"px-4 py-2 text-slate-700\">{String(row?.[c?.accessorKey] ?? '')}</td>)}</tr>)}</tbody></table>}</div>;\n".to_string(),
                         "EmptyState" => "export const EmptyState = ({ title = 'No Data', description = '', action, children, className = '', ...props }: any) => <div className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 p-8 text-center ${className}`} {...props}><h3 className=\"text-base font-semibold text-slate-900\">{title}</h3>{description ? <p className=\"mt-1 text-sm text-slate-500\">{description}</p> : null}{action || children}</div>;\n".to_string(),
                         "Navbar" => "export const Navbar = ({ children, className = '', ...props }: any) => <header className={`w-full border-b border-slate-200 bg-white px-4 py-3 ${className}`} {...props}><nav className=\"mx-auto flex max-w-7xl items-center justify-between\"><span className=\"font-semibold text-slate-900\">Workspace</span>{children}</nav></header>;\n".to_string(),
-                        "Footer" => "export const Footer = ({ children, className = '', ...props }: any) => <footer className={`mt-auto w-full border-t border-slate-200 bg-white px-4 py-4 text-xs text-slate-500 ${className}`} {...props}><div className=\"mx-auto max-w-7xl flex items-center justify-between\">{children || <span>© Axiom Forge</span>}</div></footer>;\n".to_string(),
+                        "Footer" => "export const Footer = ({ children, className = '', ...props }: any) => <footer className={`mt-auto w-full border-t border-slate-200 bg-white px-4 py-4 text-xs text-slate-500 ${className}`} {...props}><div className=\"mx-auto max-w-7xl flex items-center justify-between\">{children || <span>© Axon Forge</span>}</div></footer>;\n".to_string(),
                         "Container" => "export const Container = ({ children, className = '', ...props }: any) => <div className={`mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 ${className}`} {...props}>{children}</div>;\n".to_string(),
                         "Flex" => "export const Flex = ({ children, className = '', ...props }: any) => <div className={`flex items-center gap-4 ${className}`} {...props}>{children}</div>;\n".to_string(),
                         "Heading" => "export const Heading = ({ children, className = '', ...props }: any) => <h2 className={`text-xl font-bold text-slate-900 ${className}`} {...props}>{children}</h2>;\n".to_string(),
@@ -6860,7 +6860,7 @@ pub fn ensure_use_toast_canonical_exports(proj_dir: &std::path::Path) {
     }
 }
 
-/// Emits or upgrades NextAuth TypeScript module augmentations (`axiom-env.d.ts`)
+/// Emits or upgrades NextAuth TypeScript module augmentations (`axon-env.d.ts`)
 /// so `session.userId`, `session.user.id`, `session.user.role`, `User`, `JWT`,
 /// and `SignInResponse.user` compile without `TS2551` / `TS2339`.
 pub fn ensure_nextauth_type_declarations(proj_dir: &std::path::Path) {
@@ -6872,7 +6872,7 @@ pub fn ensure_nextauth_type_declarations(proj_dir: &std::path::Path) {
         return;
     }
 
-    let dts_path = proj_dir.join("axiom-env.d.ts");
+    let dts_path = proj_dir.join("axon-env.d.ts");
     let existing = std::fs::read_to_string(&dts_path).unwrap_or_default();
     if existing.contains("userId?: string;") && existing.contains("declare module 'next-auth/jwt'") {
         return;
@@ -6946,7 +6946,7 @@ pub fn ensure_window_ambient_declarations(proj_dir: &std::path::Path) {
             let p = entry.path();
             if p.is_dir() {
                 let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if !matches!(n, "node_modules" | ".next" | ".git" | ".axiom" | "dist" | "build") {
+                if !matches!(n, "node_modules" | ".next" | ".git" | ".axon" | "dist" | "build") {
                     stack.push(p);
                 }
             } else if p.is_file() {
@@ -10056,7 +10056,7 @@ pub fn synchronize_global_types_and_dedup_api(proj_dir: &std::path::Path) {
                 let p = entry.path();
                 if p.is_dir() {
                     let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                    if !matches!(n, "node_modules" | ".next" | ".git" | ".axiom" | "prisma") {
+                    if !matches!(n, "node_modules" | ".next" | ".git" | ".axon" | "prisma") {
                         walk_dirs.push(p);
                     }
                     continue;
@@ -10836,7 +10836,7 @@ pub fn reconcile_expo_types_and_unions_in_project(proj_dir: &std::path::Path) {
             let p = entry.path();
             if p.is_dir() {
                 let n = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
-                if !matches!(n, "node_modules" | ".expo" | ".expo-verify" | ".git" | ".axiom" | "dist" | "build") {
+                if !matches!(n, "node_modules" | ".expo" | ".expo-verify" | ".git" | ".axon" | "dist" | "build") {
                     collect_ts_files(&p, acc);
                 }
             } else if p.is_file() {
@@ -13072,7 +13072,7 @@ export default function Home() {
       <div className="max-w-3xl text-center space-y-6">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-sm font-medium">
           <span className="w-2 h-2 rounded-full bg-indigo-400 animate-pulse"></span>
-          Axiom Forge Dev Preview
+          Axon Forge Dev Preview
         </div>
         <h1 className="text-5xl font-extrabold tracking-tight bg-gradient-to-r from-indigo-400 via-purple-400 to-pink-400 bg-clip-text text-transparent pb-2">
           Project Generated Successfully
@@ -17818,7 +17818,7 @@ pub fn reconcile_hook_error_returns_in_project(proj_dir: &std::path::Path) {
                 let p = entry.path();
                 let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 if p.is_dir() {
-                    if !matches!(name, "node_modules" | ".next" | ".git" | ".axiom" | "prisma") {
+                    if !matches!(name, "node_modules" | ".next" | ".git" | ".axon" | "prisma") {
                         stack.push(p);
                     }
                 } else if p.is_file() {
@@ -18620,7 +18620,7 @@ pub fn sanitize_empty_array_landing_overwrite(content: &str, file_path: &str) ->
 }
 
 pub fn read_service_page_intent(proj_dir: &std::path::Path) -> Option<ServicePageIntent> {
-    let raw = std::fs::read_to_string(proj_dir.join(".axiom/service_intent.json")).ok()?;
+    let raw = std::fs::read_to_string(proj_dir.join(".axon/service_intent.json")).ok()?;
     serde_json::from_str::<ServicePageIntent>(&raw).ok()
 }
 
@@ -18932,7 +18932,7 @@ fn detect_project_meta_and_profile(proj_dir: &std::path::Path) -> ProjectService
     let mut is_desktop = proj_dir.join("src/renderer").is_dir() || proj_dir.join("electron-builder.json").is_file();
     let mut is_mobile = proj_dir.join("app/(tabs)").is_dir() || proj_dir.join("app.json").is_file();
 
-    if let Ok(raw) = std::fs::read_to_string(proj_dir.join(".axiom/generation_state.json")) {
+    if let Ok(raw) = std::fs::read_to_string(proj_dir.join(".axon/generation_state.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             proj_name = val.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
             proj_desc = val.get("projectDescription").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -18945,7 +18945,7 @@ fn detect_project_meta_and_profile(proj_dir: &std::path::Path) -> ProjectService
             }
         }
     }
-    if let Ok(raw) = std::fs::read_to_string(proj_dir.join(".axiom/brand-logo.json")) {
+    if let Ok(raw) = std::fs::read_to_string(proj_dir.join(".axon/brand-logo.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             if let Some(bn) = val
                 .get("brief")
@@ -18958,7 +18958,7 @@ fn detect_project_meta_and_profile(proj_dir: &std::path::Path) -> ProjectService
             }
         }
     }
-    if let Ok(raw) = std::fs::read_to_string(proj_dir.join(".axiom/live_builder_guide.json")) {
+    if let Ok(raw) = std::fs::read_to_string(proj_dir.join(".axon/live_builder_guide.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             if let Some(cat) = val.get("projectSpecification").and_then(|s| s.get("category")).and_then(|c| c.as_str()) {
                 category = cat.trim().to_string();
@@ -19971,7 +19971,7 @@ fn build_account_page_tsx(meta: &ProjectServiceMeta) -> String {
         .map(|m| humanize_slug_label(m))
         .unwrap_or_else(|| "Workspaces".to_string());
     if !meta.include_pricing {
-        let role_storage_key = format!("axiom_active_role_{}", esc_js_single(&meta.slug));
+        let role_storage_key = format!("axon_active_role_{}", esc_js_single(&meta.slug));
         let has_multi_roles = meta.roles.len() >= 2;
         let default_role = esc_js_single(meta.roles.first().map(|s| s.as_str()).unwrap_or("MEMBER"));
         let roles_array_js: Vec<String> = meta
@@ -20041,15 +20041,15 @@ export default function AccountPage() {{
       const next = (ev as CustomEvent)?.detail?.role;
       if (typeof next === 'string' && next) setActiveRole(next);
     }};
-    window.addEventListener('axiom-role-change', onRole as EventListener);
-    return () => window.removeEventListener('axiom-role-change', onRole as EventListener);
+    window.addEventListener('axon-role-change', onRole as EventListener);
+    return () => window.removeEventListener('axon-role-change', onRole as EventListener);
   }}, []);
 
   const handleRoleSelect = (nextRole: string) => {{
     setActiveRole(nextRole);
     try {{
       window.localStorage.setItem(ROLE_STORAGE_KEY, nextRole);
-      window.dispatchEvent(new CustomEvent('axiom-role-change', {{ detail: {{ role: nextRole }} }}));
+      window.dispatchEvent(new CustomEvent('axon-role-change', {{ detail: {{ role: nextRole }} }}));
     }} catch {{}}
   }};
 
@@ -20636,7 +20636,7 @@ fn build_industry_navbar_tsx(
         "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
     };
     let mobile_bg = if p.is_dark { "bg-slate-950 border-slate-800" } else { "bg-white border-slate-200" };
-    let role_storage_key = format!("axiom_active_role_{}", esc_js_single(&meta.slug));
+    let role_storage_key = format!("axon_active_role_{}", esc_js_single(&meta.slug));
     let default_role_js = esc_js_single(meta.roles.first().map(|s| s.as_str()).unwrap_or("MEMBER"));
     let (nav_extra_imports, nav_state_hook, account_badge_expr) = if meta.include_pricing {
         (
@@ -20648,7 +20648,7 @@ fn build_industry_navbar_tsx(
         (
             "import { useEffect } from 'react';\n",
             format!(
-                "  const [activeRole, setActiveRole] = useState<string>('{}');\n  useEffect(() => {{\n    try {{\n      const stored = window.localStorage.getItem('{}');\n      if (stored) setActiveRole(stored);\n    }} catch {{}}\n    const onRole = (ev: Event) => {{\n      const next = (ev as CustomEvent)?.detail?.role;\n      if (typeof next === 'string' && next) setActiveRole(next);\n    }};\n    window.addEventListener('axiom-role-change', onRole as EventListener);\n    return () => window.removeEventListener('axiom-role-change', onRole as EventListener);\n  }}, []);\n",
+                "  const [activeRole, setActiveRole] = useState<string>('{}');\n  useEffect(() => {{\n    try {{\n      const stored = window.localStorage.getItem('{}');\n      if (stored) setActiveRole(stored);\n    }} catch {{}}\n    const onRole = (ev: Event) => {{\n      const next = (ev as CustomEvent)?.detail?.role;\n      if (typeof next === 'string' && next) setActiveRole(next);\n    }};\n    window.addEventListener('axon-role-change', onRole as EventListener);\n    return () => window.removeEventListener('axon-role-change', onRole as EventListener);\n  }}, []);\n",
                 default_role_js, role_storage_key
             ),
             "Account ({activeRole})".to_string(),
@@ -20950,7 +20950,7 @@ fn build_industry_workspace_layout_tsx(
     };
 
     let has_multi_roles = !meta.include_pricing && meta.roles.len() >= 2;
-    let role_storage_key = format!("axiom_active_role_{}", esc_js_single(&meta.slug));
+    let role_storage_key = format!("axon_active_role_{}", esc_js_single(&meta.slug));
     let roles_array_js: Vec<String> = meta
         .roles
         .iter()
@@ -20993,7 +20993,7 @@ fn build_industry_workspace_layout_tsx(
         "  const { tier } = useUserTier();\n".to_string()
     } else if has_multi_roles {
         format!(
-            "  const [activeRole, setActiveRole] = useState<string>('{def_role}');\n  useEffect(() => {{\n    try {{\n      const stored = window.localStorage.getItem(ROLE_STORAGE_KEY);\n      if (stored && WORKSPACE_ROLES.includes(stored)) setActiveRole(stored);\n    }} catch {{}}\n    const onRole = (ev: Event) => {{\n      const next = (ev as CustomEvent)?.detail?.role;\n      if (typeof next === 'string' && next) setActiveRole(next);\n    }};\n    window.addEventListener('axiom-role-change', onRole as EventListener);\n    return () => window.removeEventListener('axiom-role-change', onRole as EventListener);\n  }}, []);\n  const handleRoleChange = (nextRole: string) => {{\n    setActiveRole(nextRole);\n    try {{\n      window.localStorage.setItem(ROLE_STORAGE_KEY, nextRole);\n      window.dispatchEvent(new CustomEvent('axiom-role-change', {{ detail: {{ role: nextRole }} }}));\n    }} catch {{}}\n  }};\n",
+            "  const [activeRole, setActiveRole] = useState<string>('{def_role}');\n  useEffect(() => {{\n    try {{\n      const stored = window.localStorage.getItem(ROLE_STORAGE_KEY);\n      if (stored && WORKSPACE_ROLES.includes(stored)) setActiveRole(stored);\n    }} catch {{}}\n    const onRole = (ev: Event) => {{\n      const next = (ev as CustomEvent)?.detail?.role;\n      if (typeof next === 'string' && next) setActiveRole(next);\n    }};\n    window.addEventListener('axon-role-change', onRole as EventListener);\n    return () => window.removeEventListener('axon-role-change', onRole as EventListener);\n  }}, []);\n  const handleRoleChange = (nextRole: string) => {{\n    setActiveRole(nextRole);\n    try {{\n      window.localStorage.setItem(ROLE_STORAGE_KEY, nextRole);\n      window.dispatchEvent(new CustomEvent('axon-role-change', {{ detail: {{ role: nextRole }} }}));\n    }} catch {{}}\n  }};\n",
             def_role = default_role
         )
     } else {
@@ -23916,7 +23916,7 @@ import React from 'react';
 
 export const metadata = {
   title: 'Axiom Application',
-  description: 'Generated by Axiom Forge',
+  description: 'Generated by Axon Forge',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -26824,7 +26824,7 @@ enum Status {
             r#"{"name":"pulseledger-saas","description":"B2B SaaS platform with Stripe subscription pricing plans"}"#,
         )
         .unwrap();
-        // Without persisted .axiom/service_intent.json or existing pricing/blog routes,
+        // Without persisted .axon/service_intent.json or existing pricing/blog routes,
         // hardcoded keyword matching must NOT silently turn pricing/blog on.
         let meta_without_intent = detect_project_meta_and_profile(&dir);
         assert!(
@@ -26832,9 +26832,9 @@ enum Status {
             "Without LLM service_intent.json or existing route, keywords alone must not force pricing/blog"
         );
 
-        std::fs::create_dir_all(dir.join(".axiom")).unwrap();
+        std::fs::create_dir_all(dir.join(".axon")).unwrap();
         std::fs::write(
-            dir.join(".axiom/service_intent.json"),
+            dir.join(".axon/service_intent.json"),
             r#"{"includePricing":true,"pricingRationale":"Multi-tenant commercial SaaS","includeBlog":false,"blogRationale":"Operational tool","decidedBy":"llm"}"#,
         )
         .unwrap();
@@ -27948,9 +27948,9 @@ export default function AccountPage({ userRole }: AccountPageProps) {
     fn resolve_industry_profile_uses_llm_domain_key_for_about_and_service_pages() {
         let dir = std::env::temp_dir().join(format!("axiom_san_dom_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(".axiom")).unwrap();
+        std::fs::create_dir_all(dir.join(".axon")).unwrap();
         std::fs::write(
-            dir.join(".axiom/generation_state.json"),
+            dir.join(".axon/generation_state.json"),
             serde_json::json!({
                 "name": "StayPulse Hospitality OS",
                 "projectDescription": "Multi-property hotel operations featuring live occupancy telemetry",
@@ -27960,7 +27960,7 @@ export default function AccountPage({ userRole }: AccountPageProps) {
         )
         .unwrap();
         std::fs::write(
-            dir.join(".axiom/service_intent.json"),
+            dir.join(".axon/service_intent.json"),
             serde_json::json!({
                 "includePricing": true,
                 "includeBlog": false,
@@ -28032,10 +28032,10 @@ import React, { useState, useEffect } from 'react';
 import type { TelemetryReading, Role } from '@/types';
 
 export default function DashboardPage() {
-  const [activeRole, setActiveRole] = useState<Role>(localStorage.getItem('axiom_active_role_cryolab') as Role || Role.ADMIN);
+  const [activeRole, setActiveRole] = useState<Role>(localStorage.getItem('axon_active_role_cryolab') as Role || Role.ADMIN);
   useEffect(() => {
     window.addEventListener('message', (event) => {
-      if (event.data === 'axiom-role-change') setActiveRole(Role.USER);
+      if (event.data === 'axon-role-change') setActiveRole(Role.USER);
     });
     return () => {
       window.removeEventListener('message', handleRoleChangeEvent);
@@ -28127,9 +28127,9 @@ export default function Home() {
         let dir = std::env::temp_dir().join(format!("axiom_home_up_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src/app/pricing")).unwrap();
-        std::fs::create_dir_all(dir.join(".axiom")).unwrap();
+        std::fs::create_dir_all(dir.join(".axon")).unwrap();
         std::fs::write(
-            dir.join(".axiom/service_intent.json"),
+            dir.join(".axon/service_intent.json"),
             r#"{"includePricing":true,"pricingRationale":"SaaS","includeBlog":false,"blogRationale":"Ops","domainKey":"ecommerce","decidedBy":"qwen2.5-coder:7b"}"#,
         )
         .unwrap();

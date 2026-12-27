@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 // Strictly OFF by default. Zero user code, zero project names, zero copy text,
 // and zero PII ever leave the machine. Users remain 100% independent offline.
 
-const TELEMETRY_ENDPOINT: &str = "https://axon-forge.com/api/axiom/telemetry";
+const TELEMETRY_ENDPOINT: &str = "https://axon-forge.com/api/axon/telemetry";
 const COOLDOWN_SECONDS: i64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,7 +45,7 @@ pub struct TelemetrySendResult {
 }
 
 fn ensure_anon_client_id() -> String {
-    let mut settings = crate::project::get_axiom_settings();
+    let mut settings = crate::project::get_axon_settings();
     if let Some(existing) = settings
         .get("communityTelemetryClientId")
         .and_then(|v| v.as_str())
@@ -64,7 +64,7 @@ fn ensure_anon_client_id() -> String {
             serde_json::json!(raw_id),
         );
     }
-    let _ = crate::project::save_axiom_settings(settings);
+    let _ = crate::project::save_axon_settings(settings);
     hash_anon_id(&raw_id)
 }
 
@@ -79,7 +79,7 @@ pub fn hash_anon_id(raw: &str) -> String {
 }
 
 pub fn read_telemetry_config() -> CommunityTelemetryConfig {
-    let settings = crate::project::get_axiom_settings();
+    let settings = crate::project::get_axon_settings();
     let enabled = settings
         .get("communityTelemetryOptIn")
         .and_then(|v| v.as_bool())
@@ -98,7 +98,7 @@ pub fn read_telemetry_config() -> CommunityTelemetryConfig {
 }
 
 pub fn save_telemetry_opt_in(enabled: bool) -> Result<CommunityTelemetryConfig, String> {
-    let mut settings = crate::project::get_axiom_settings();
+    let mut settings = crate::project::get_axon_settings();
     if !settings.is_object() {
         settings = serde_json::json!({});
     }
@@ -108,7 +108,7 @@ pub fn save_telemetry_opt_in(enabled: bool) -> Result<CommunityTelemetryConfig, 
             serde_json::json!(enabled),
         );
     }
-    crate::project::save_axiom_settings(settings)?;
+    crate::project::save_axon_settings(settings)?;
     Ok(read_telemetry_config())
 }
 
@@ -129,7 +129,7 @@ pub fn build_structural_payload() -> StructuralTelemetryPayload {
     let vram_gb = specs.gpu.as_ref().map(|g| g.vram_gb).unwrap_or(0.0);
     let hardware_tier = classify_hardware_tier(specs.ram_gb, vram_gb).to_string();
 
-    let settings = crate::project::get_axiom_settings();
+    let settings = crate::project::get_axon_settings();
     let active_model = settings
         .get("modelId")
         .and_then(|v| v.as_str())
@@ -249,13 +249,13 @@ pub async fn telemetry_send_snapshot_now() -> Result<TelemetrySendResult, String
         Ok(resp) => {
             let status = resp.status().as_u16();
             if resp.status().is_success() {
-                let mut settings = crate::project::get_axiom_settings();
+                let mut settings = crate::project::get_axon_settings();
                 if let Some(obj) = settings.as_object_mut() {
                     obj.insert(
                         "communityTelemetryLastSentAt".to_string(),
                         serde_json::json!(chrono::Utc::now().to_rfc3339()),
                     );
-                    let _ = crate::project::save_axiom_settings(settings);
+                    let _ = crate::project::save_axon_settings(settings);
                 }
                 Ok(TelemetrySendResult {
                     sent: true,

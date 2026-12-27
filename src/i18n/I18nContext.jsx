@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - I18n Context & Provider
+ * Axon Forge - I18n Context & Provider
  * Multi-language support (English, Serbian, Spanish, Portuguese, Italian, German)
  */
 
@@ -59,7 +59,7 @@ const formatTranslation = (localeCode, key, params = {}) => {
 export function translateStatic(key, params = {}) {
   let saved = 'en';
   try {
-    const raw = localStorage.getItem('axiom_forge_locale');
+    const raw = localStorage.getItem('axon_forge_locale');
     if (raw && translations[raw]) saved = raw;
   } catch (e) {}
   return formatTranslation(saved, key, params);
@@ -68,7 +68,7 @@ export function translateStatic(key, params = {}) {
 export function I18nProvider({ children }) {
   const [locale, setLocaleState] = useState(() => {
     try {
-      const saved = localStorage.getItem('axiom_forge_locale');
+      const saved = localStorage.getItem('axon_forge_locale');
       if (saved && translations[saved]) return saved;
     } catch (e) {
       // Fallback
@@ -80,7 +80,7 @@ export function I18nProvider({ children }) {
     if (translations[newLocale]) {
       setLocaleState(newLocale);
       try {
-        localStorage.setItem('axiom_forge_locale', newLocale);
+        localStorage.setItem('axon_forge_locale', newLocale);
       } catch (e) {}
     }
   }, []);

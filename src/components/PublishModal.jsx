@@ -626,7 +626,7 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
         mobilePlatform: isMobile ? mobilePlatform : null,
         mobileBundleId: isMobile ? mobileBundleId.trim() : null,
         mobileOtaChannel: isMobileOta ? mobileOtaChannel.trim() || 'preview' : null,
-        mobileOtaMessage: isMobileOta ? mobileOtaMessage.trim() || 'OTA update via Axiom Forge' : null,
+        mobileOtaMessage: isMobileOta ? mobileOtaMessage.trim() || 'OTA update via Axon Forge' : null,
         mobileAutoSubmit: Boolean((isMobileStore || isMobileGithubCi) && mobileAutoSubmit)
       });
       setPublishResult(result);

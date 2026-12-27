@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Isolated Floating AI Copilot Widget
+ * Axon Forge - Isolated Floating AI Copilot Widget
  *
  * Appears ONLY when a large Editor model (>= 22B / power+) with native Ollama
  * tool-calling support is active. Completely isolated from the small-model

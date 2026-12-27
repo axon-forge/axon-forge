@@ -334,7 +334,7 @@ pub fn collect_project_source_files(proj_dir: &Path) -> Vec<String> {
             if path.is_dir() {
                 if matches!(
                     name.as_ref(),
-                    "node_modules" | ".next" | ".expo" | ".expo-verify" | ".git" | "dist" | "build" | "out" | "target" | ".axiom" | ".turbo" | ".vercel"
+                    "node_modules" | ".next" | ".expo" | ".expo-verify" | ".git" | "dist" | "build" | "out" | "target" | ".axon" | ".turbo" | ".vercel"
                 ) {
                     continue;
                 }
@@ -1330,7 +1330,7 @@ pub async fn server_start(
         }
     }
     
-    let settings = get_axiom_settings();
+    let settings = get_axon_settings();
     let model_id = settings.get("modelId")
         .and_then(|m| m.as_str())
         .unwrap_or("qwen2.5-coder:7b")

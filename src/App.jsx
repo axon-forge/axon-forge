@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Main App Component
+ * Axon Forge - Main App Component
  * 
  * Handles routing and global state management
  */

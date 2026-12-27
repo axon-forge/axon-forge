@@ -1,9 +1,9 @@
 /**
- * Axiom Forge - Meta Generator
+ * Axon Forge - Meta Generator
  *
  * Post-generation step that:
  * 1. Injects data-axiom-* attributes into HTML/template files
- * 2. Generates axiom-features.json — a feature map for the AI editor
+ * 2. Generates axon-features.json — a feature map for the AI editor
  *
  * SAFE: This module is called AFTER all files are saved.
  * If it fails for any reason, generation is NOT affected.
@@ -102,7 +102,7 @@ function deriveComponentName(relativeFilePath) {
 // ==================== FEATURE MAP BUILDER ====================
 
 /**
- * Analyzes generated files and builds axiom-features.json
+ * Analyzes generated files and builds axon-features.json
  *
  * Uses heuristics (no LLM call — instant, no API cost):
  * - Groups files by directory → one "feature" per directory cluster
@@ -176,7 +176,7 @@ async function buildFeatureMap(projectPath, files, manifest) {
     totalFiles: files.length,
     features,
     // Editor hint: how to use this file
-    _usage: 'This file is used by the Axiom Forge AI editor. Edit "editableDescription" to change what a feature does. The AI editor will use this context when making modifications.'
+    _usage: 'This file is used by the Axon Forge AI editor. Edit "editableDescription" to change what a feature does. The AI editor will use this context when making modifications.'
   };
 
   return featureMap;
@@ -296,13 +296,13 @@ export async function enrichProject(projectPath, files, manifest) {
     }
   }
 
-  // 2. Build and save axiom-features.json
+  // 2. Build and save axon-features.json
   let featureMapPath = null;
   try {
     const featureMap = await buildFeatureMap(projectPath, files, manifest);
-    featureMapPath = path.join(projectPath, 'axiom-features.json');
+    featureMapPath = path.join(projectPath, 'axon-features.json');
     await fs.writeFile(featureMapPath, JSON.stringify(featureMap, null, 2), 'utf-8');
-    console.log(`[AxiomMeta] Feature map saved: axiom-features.json (${featureMap.features.length} features)`);
+    console.log(`[AxiomMeta] Feature map saved: axon-features.json (${featureMap.features.length} features)`);
   } catch (err) {
     errors.push(`feature-map: ${err.message}`);
   }

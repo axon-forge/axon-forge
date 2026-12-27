@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Installation Wizard
+ * Axon Forge - Installation Wizard
  * Step-by-step onboarding for first-time users
  */
 

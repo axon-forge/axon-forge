@@ -137,7 +137,7 @@ pub fn build_error_scoped_npm_directives(error_text: &str) -> String {
     out
 }
 
-pub const AXIOM_POLICY_REGISTRY: &[PolicyRule] = &[
+pub const AXON_POLICY_REGISTRY: &[PolicyRule] = &[
     PolicyRule {
         id: "manifest.required-auth-routes",
         domain: "Navigation & Auth",
@@ -301,7 +301,7 @@ pub const AXIOM_POLICY_REGISTRY: &[PolicyRule] = &[
         severity: "info",
         agent_stage: AgentStage::AutoHealVerifier,
         applies_to_roles: &["heal", "all"],
-        prompt_directive: "Auto-heal tracks per-file error counts in `.axiom/heal-ledger.json`, rolls back neutral/regressive patches, injects targeted structural diagnostics on retry, and excludes generic filler hints or bogus `@types/prisma` entries from Katastar.",
+        prompt_directive: "Auto-heal tracks per-file error counts in `.axon/heal-ledger.json`, rolls back neutral/regressive patches, injects targeted structural diagnostics on retry, and excludes generic filler hints or bogus `@types/prisma` entries from Katastar.",
         validator_summary: "Detects unchanged rollback loops (`diagnose_heal_stagnation`) and sanitizes Katastar entries & npm package resolutions.",
         sanitizer_fn_name: "reviewer::diagnose_heal_stagnation",
         heal_directive: "Change the actual failing expression/signature rather than repeating an unchanged cosmetic edit.",
@@ -310,7 +310,7 @@ pub const AXIOM_POLICY_REGISTRY: &[PolicyRule] = &[
 ];
 
 pub fn all_policies() -> &'static [PolicyRule] {
-    AXIOM_POLICY_REGISTRY
+    AXON_POLICY_REGISTRY
 }
 
 fn infer_file_roles(file_path: &str, has_auth: bool, has_stripe: bool) -> Vec<&'static str> {
@@ -389,7 +389,7 @@ pub fn prompt_directives_for_file(file_path: &str, has_auth: bool, has_stripe: b
         return String::new();
     }
     let mut lines: Vec<String> = Vec::new();
-    for rule in AXIOM_POLICY_REGISTRY {
+    for rule in AXON_POLICY_REGISTRY {
         if rule.agent_stage == AgentStage::AutoHealVerifier && !roles.contains(&"all") {
             continue;
         }
@@ -449,7 +449,7 @@ pub fn pipeline_agents() -> Vec<PipelineAgentNode> {
     stages
         .into_iter()
         .map(|(stage, order, mod_path, desc)| {
-            let rule_ids = AXIOM_POLICY_REGISTRY
+            let rule_ids = AXON_POLICY_REGISTRY
                 .iter()
                 .filter(|r| r.agent_stage == stage)
                 .map(|r| r.id)
@@ -476,7 +476,7 @@ pub fn build_policy_registry_snapshot_at(katastar_path: &Path) -> Value {
     }
 
     let mut per_rule: BTreeMap<&'static str, RuleMetrics> = BTreeMap::new();
-    for rule in AXIOM_POLICY_REGISTRY {
+    for rule in AXON_POLICY_REGISTRY {
         per_rule.insert(rule.id, RuleMetrics::default());
     }
 
@@ -502,7 +502,7 @@ pub fn build_policy_registry_snapshot_at(katastar_path: &Path) -> Value {
             let fail_cnt = entry.get("fail_count").and_then(|v| v.as_u64()).unwrap_or(0);
             let success_cnt = entry.get("success_count").and_then(|v| v.as_u64()).unwrap_or(0);
 
-            for rule in AXIOM_POLICY_REGISTRY {
+            for rule in AXON_POLICY_REGISTRY {
                 let is_match = (!explicit_rule_id.is_empty() && explicit_rule_id == rule.id)
                     || rule
                         .katastar_signatures
@@ -522,7 +522,7 @@ pub fn build_policy_registry_snapshot_at(katastar_path: &Path) -> Value {
         }
     }
 
-    let rules_json: Vec<Value> = AXIOM_POLICY_REGISTRY
+    let rules_json: Vec<Value> = AXON_POLICY_REGISTRY
         .iter()
         .map(|rule| {
             let m = per_rule.get(rule.id);
@@ -585,7 +585,7 @@ pub fn build_policy_registry_snapshot_at(katastar_path: &Path) -> Value {
         .collect();
 
     json!({
-        "totalRules": AXIOM_POLICY_REGISTRY.len(),
+        "totalRules": AXON_POLICY_REGISTRY.len(),
         "totalAgents": agents.len(),
         "agents": agents_json,
         "rules": rules_json,

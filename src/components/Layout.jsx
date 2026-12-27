@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Layout Component
+ * Axon Forge - Layout Component
  * Main application layout with sidebar and header
  */
 

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 // ==================== APP-WIDE AXON FORGE COMPANION ====================
-// Collaborator & Architect Assistant that knows Axiom Forge's exact capabilities,
+// Collaborator & Architect Assistant that knows Axon Forge's exact capabilities,
 // limitations, workflows, and current host hardware / open-app telemetry.
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -121,7 +121,7 @@ pub fn parse_companion_context(current_route: Option<&str>, app_context: Option<
 
     if ctx.safe_zones == 0 && ctx.borderline_zones == 0 && ctx.hallucination_zones == 0 && !ctx.project_id.is_empty() {
         let sum_path = crate::project::get_project_path(&ctx.project_id)
-            .join(".axiom")
+            .join(".axon")
             .join("llm_zone_summary.json");
         if let Ok(raw) = std::fs::read_to_string(sum_path) {
             if let Ok(z) = serde_json::from_str::<Value>(&raw) {
@@ -340,7 +340,7 @@ fn build_companion_system_prompt(status: &CompanionStatus, ctx: &ParsedCompanion
          KNOWN SYSTEM CAPABILITIES & LIMITATIONS (stay strictly accurate):\n\
          - Supported stacks: Next.js Web, Electron Desktop, Rust/Tauri v2 Desktop, Expo Mobile, and DeepTech hybrid Rust/Python projects.\n\
          - Local LLM inference runs via Ollama (`127.0.0.1:11434`). Smaller models (7B) work via Safe-Zone 3-step scoped planning + Katastar + deterministic TS/Prisma/Rust sanitizers. Larger models (32B/70B/235B/671B on >=12GB VRAM / >=32GB–512GB RAM) unlock deeper reasoning, Copilot agent mode (>=22B), and Interactive Custom Copy Q&A (>=12GB VRAM or >=32GB RAM).\n\
-         - External Variant Cache stores copy tones, WCAG palettes, typography presets, and layout density outside client repos as `.axvc` files (`%LOCALAPPDATA%/axiom-forge/variant-cache`).\n\
+         - External Variant Cache stores copy tones, WCAG palettes, typography presets, and layout density outside client repos as `.axvc` files (`%LOCALAPPDATA%/axon-forge/variant-cache`).\n\
          - System Resource Guard monitors RAM/CPU/VRAM/GPU temperature and open apps, and keeps idle pre-warming OFF unless explicitly opted in.\n\
          - Current limitations to be honest about: static offline builds cannot magically test external APIs without user API keys; huge single-shot prompts overload small 7B models; running heavy browsers/Docker alongside large 32B/70B models risks RAM swapping.\n\n\
          LIVE WORKSPACE CONTEXT:\n\
@@ -374,7 +374,7 @@ pub fn companion_get_status(
     app_context: Option<Value>,
 ) -> CompanionStatus {
     let ctx = parse_companion_context(current_route.as_deref(), app_context.as_ref());
-    let settings = crate::project::get_axiom_settings();
+    let settings = crate::project::get_axon_settings();
     let specs = crate::hardware::get_cached_hardware_specs();
     let vram_gb = specs.gpu.as_ref().map(|g| g.vram_gb).unwrap_or(0.0);
     let ram_gb = specs.ram_gb;
@@ -415,14 +415,14 @@ pub fn companion_switch_model(model_id: String) -> Result<String, String> {
     if clean.is_empty() {
         return Err("Model ID cannot be empty.".to_string());
     }
-    let mut settings = crate::project::get_axiom_settings();
+    let mut settings = crate::project::get_axon_settings();
     if !settings.is_object() {
         settings = serde_json::json!({});
     }
     if let Some(obj) = settings.as_object_mut() {
         obj.insert("modelId".to_string(), serde_json::json!(clean));
     }
-    crate::project::save_axiom_settings(settings)?;
+    crate::project::save_axon_settings(settings)?;
     Ok(clean.to_string())
 }
 

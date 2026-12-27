@@ -42,14 +42,14 @@ pub fn is_safe_embed_url(raw: &str) -> bool {
     })
 }
 
-/// Extracts, validates, and persists `.axiom/digital_twin.json` from `manifest.digitalTwinEmbed`
+/// Extracts, validates, and persists `.axon/digital_twin.json` from `manifest.digitalTwinEmbed`
 /// (or `manifest.softwareSpecs.digitalTwinEmbed`) strictly for Web targets when `enabled === true`.
 pub fn resolve_and_save_digital_twin(
     proj_dir: &Path,
     manifest: &Value,
     resolved_platform: &str,
 ) -> Option<DigitalTwinEmbedSpec> {
-    let dt_path = proj_dir.join(".axiom/digital_twin.json");
+    let dt_path = proj_dir.join(".axon/digital_twin.json");
     if !resolved_platform.eq_ignore_ascii_case("web") {
         if dt_path.is_file() {
             let _ = std::fs::remove_file(&dt_path);
@@ -85,7 +85,7 @@ pub fn resolve_and_save_digital_twin(
         return None;
     }
 
-    let _ = std::fs::create_dir_all(proj_dir.join(".axiom"));
+    let _ = std::fs::create_dir_all(proj_dir.join(".axon"));
     if let Ok(json) = serde_json::to_string_pretty(&spec) {
         let _ = std::fs::write(&dt_path, json);
     }
@@ -93,7 +93,7 @@ pub fn resolve_and_save_digital_twin(
 }
 
 pub fn load_digital_twin_config(proj_dir: &Path) -> Option<DigitalTwinEmbedSpec> {
-    let raw = std::fs::read_to_string(proj_dir.join(".axiom/digital_twin.json")).ok()?;
+    let raw = std::fs::read_to_string(proj_dir.join(".axon/digital_twin.json")).ok()?;
     let spec = serde_json::from_str::<DigitalTwinEmbedSpec>(&raw).ok()?;
     if spec.enabled && is_safe_embed_url(&spec.embed_url) {
         Some(spec)

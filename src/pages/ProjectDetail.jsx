@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Project Detail
+ * Axon Forge - Project Detail
  * Detailed view of a project with file explorer and actions
  */
 

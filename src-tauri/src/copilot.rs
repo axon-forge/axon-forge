@@ -582,7 +582,7 @@ pub fn build_copilot_tools(mode: &str) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "get_project_overview",
-                "description": "Return a concise overview of package.json, prisma/schema.prisma (if present), and axiom-features.json index (if present).",
+                "description": "Return a concise overview of package.json, prisma/schema.prisma (if present), and axon-features.json index (if present).",
                 "parameters": { "type": "object", "properties": {} }
             }
         }),
@@ -986,12 +986,12 @@ pub async fn execute_copilot_tool(
                     truncate_lines(&schema, 120)
                 ));
             }
-            if let Ok(Some(features)) = read_effective_file(proj_dir, staged, "axiom-features.json") {
+            if let Ok(Some(features)) = read_effective_file(proj_dir, staged, "axon-features.json") {
                 let clipped: String = features.chars().take(3000).collect();
-                parts.push(format!("=== axiom-features.json (excerpt) ===\n{}", clipped));
+                parts.push(format!("=== axon-features.json (excerpt) ===\n{}", clipped));
             }
             if parts.is_empty() {
-                ("No package.json, prisma/schema.prisma, or axiom-features.json found.".to_string(), false)
+                ("No package.json, prisma/schema.prisma, or axon-features.json found.".to_string(), false)
             } else {
                 (parts.join("\n\n"), false)
             }
@@ -1289,7 +1289,7 @@ fn build_copilot_system_prompt(mode: &str, active_file: Option<&str>) -> String 
         .unwrap_or_default();
 
     format!(
-        "You are Axiom Forge AI Copilot, an independent senior software engineer working directly on this codebase.\n\
+        "You are Axon Forge AI Copilot, an independent senior software engineer working directly on this codebase.\n\
          {}\n\
          Working rules:\n\
          - Always inspect actual files with your tools before making claims about bugs, types, APIs, or architecture.\n\

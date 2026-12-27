@@ -151,8 +151,8 @@ export default function BrandLogoModal({ isOpen, onClose, project, onApplied }) 
     setApplyResult(null);
     try {
       const selectedModel =
-        localStorage.getItem('axiom-forge-model') ||
-        localStorage.getItem('axiom-forge-builder-model') ||
+        localStorage.getItem('axon-forge-model') ||
+        localStorage.getItem('axon-forge-builder-model') ||
         null;
       const res = await window.electronAPI.brandLogo.generate({
         projectId: project.id,

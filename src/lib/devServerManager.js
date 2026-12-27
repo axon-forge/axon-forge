@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Dev Server Manager
+ * Axon Forge - Dev Server Manager
  * 
  * Manages the local development server (spawn, kill, stream logs)
  * Supports different platforms: Web, Mobile, Desktop.

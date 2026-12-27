@@ -32,7 +32,7 @@ use crate::*;
         assert_eq!(ref_sig.error_signature, "runtime:ReferenceError:identifier-not-defined");
 
         // 4. Sensitive path, ANSI, and credential scrubbing
-        let dirty = "\x1b[31mError\x1b[0m in C:\\Users\\Alice\\AppData\\Local\\axiom-forge\\projects\\123e4567-e89b-12d3-a456-426614174000\\src\\app.ts with postgresql://admin:supersecret@db.internal:5432/prod and sk_live_1234567890abcdef Bearer eyJhbGciOiJIUzI1NiJ9.payload";
+        let dirty = "\x1b[31mError\x1b[0m in C:\\Users\\Alice\\AppData\\Local\\axon-forge\\projects\\123e4567-e89b-12d3-a456-426614174000\\src\\app.ts with postgresql://admin:supersecret@db.internal:5432/prod and sk_live_1234567890abcdef Bearer eyJhbGciOiJIUzI1NiJ9.payload";
         let scrubbed = crate::katastar::scrub_sensitive_text(dirty);
         assert!(!scrubbed.contains("Alice"));
         assert!(!scrubbed.contains("supersecret"));
@@ -189,7 +189,7 @@ use crate::*;
             "axiom_v48_feat_{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
-        std::fs::create_dir_all(temp_dir.join(".axiom")).unwrap();
+        std::fs::create_dir_all(temp_dir.join(".axon")).unwrap();
 
         let files = vec![
             serde_json::json!({ "path": "src/app/api/events/route.ts" }),
@@ -199,7 +199,7 @@ use crate::*;
             serde_json::json!({ "path": "src/config/env.ts" }),
         ];
         crate::editor_ai::generate_axiom_features_json(&temp_dir, "demo", &files);
-        let feat_val: Value = serde_json::from_str(&std::fs::read_to_string(temp_dir.join("axiom-features.json")).unwrap()).unwrap();
+        let feat_val: Value = serde_json::from_str(&std::fs::read_to_string(temp_dir.join("axon-features.json")).unwrap()).unwrap();
         let feat_names: Vec<String> = feat_val["features"]
             .as_array()
             .unwrap()
@@ -215,7 +215,7 @@ use crate::*;
 
         // Contract prompt prioritizes direct dependencies (rank 0)
         std::fs::write(
-            temp_dir.join(".axiom/axiom-contracts.json"),
+            temp_dir.join(".axon/axon-contracts.json"),
             serde_json::to_string_pretty(&serde_json::json!({
                 "version": "1.0",
                 "files": [

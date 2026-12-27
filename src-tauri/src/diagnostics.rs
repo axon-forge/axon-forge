@@ -490,7 +490,7 @@ fn build_recovery_plan(
                 missing_imports.len(),
                 ast_issues.len()
             ),
-            prompt_hint: "Reconcile shared types in hooks, strip comment-only JSX expressions, and refresh axiom-contracts.json.".to_string(),
+            prompt_hint: "Reconcile shared types in hooks, strip comment-only JSX expressions, and refresh axon-contracts.json.".to_string(),
         });
     }
 
@@ -714,7 +714,7 @@ async fn run_general_diagnostics_core(
         }
     }
 
-    // Check 4: Import resolution, axiom-map refresh, & API endpoint parity
+    // Check 4: Import resolution, axon-map refresh, & API endpoint parity
     let _ = crate::orchestrator::generate_axiom_map(proj_dir);
     let mut missing_imports: Vec<String> = Vec::new();
     let src_dir = proj_dir.join("src");
@@ -956,7 +956,7 @@ pub async fn project_apply_diagnostic_recovery(
     let eff_model = model_id.unwrap_or_else(|| "qwen2.5-coder:7b".to_string());
     let logs = recent_logs.unwrap_or_default();
 
-    // 1. Always run deterministic hygiene + axiom-map/contract refresh first
+    // 1. Always run deterministic hygiene + axon-map/contract refresh first
     crate::self_healing::run_hygiene_pass_on_project(&proj_dir);
     let _ = crate::orchestrator::generate_axiom_map(&proj_dir);
 

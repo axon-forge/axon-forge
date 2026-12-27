@@ -1330,7 +1330,7 @@ pub fn run_hygiene_pass_on_project(proj_dir: &std::path::Path) {
                 let p = entry.path();
                 if p.is_dir() {
                     let n = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
-                    if !matches!(n, "node_modules" | ".expo" | ".expo-verify" | ".git" | ".axiom" | "dist" | "build") {
+                    if !matches!(n, "node_modules" | ".expo" | ".expo-verify" | ".git" | ".axon" | "dist" | "build") {
                         walk_expo_hygiene(&p, proj_dir);
                     }
                 } else if p.is_file() {
@@ -1378,7 +1378,7 @@ pub fn run_hygiene_pass_on_project(proj_dir: &std::path::Path) {
                 let p = entry.path();
                 if p.is_dir() {
                     let n = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
-                    if n != "node_modules" && n != ".next" && n != ".git" && n != ".axiom" && n != "prisma" {
+                    if n != "node_modules" && n != ".next" && n != ".git" && n != ".axon" && n != "prisma" {
                         walk_hygiene(&p, proj_dir);
                     }
                 } else if p.is_file() {
@@ -2640,7 +2640,7 @@ fn find_unique_local_module_for_symbol(
             let p = entry.path();
             if p.is_dir() {
                 let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if !matches!(n, "node_modules" | ".next" | ".expo" | ".expo-verify" | ".expo-e2e-dist" | ".git" | ".axiom" | "prisma" | "api") {
+                if !matches!(n, "node_modules" | ".next" | ".expo" | ".expo-verify" | ".expo-e2e-dist" | ".git" | ".axon" | "prisma" | "api") {
                     stack.push(p);
                 }
             } else if p.is_file() && p != abs_file {
@@ -3844,7 +3844,7 @@ pub fn auto_import_missing_symbols_in_project(proj_dir: &std::path::Path) -> usi
             let p = entry.path();
             if p.is_dir() {
                 let n = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
-                if !matches!(n, "node_modules" | ".next" | ".expo" | ".expo-verify" | ".expo-e2e-dist" | ".git" | ".axiom" | "prisma") {
+                if !matches!(n, "node_modules" | ".next" | ".expo" | ".expo-verify" | ".expo-e2e-dist" | ".git" | ".axon" | "prisma") {
                     walk_tsx(&p, proj_dir, updated);
                 }
             } else if p.is_file() {
@@ -4196,7 +4196,7 @@ pub fn reconcile_misimported_prisma_enums_in_project(proj_dir: &std::path::Path)
             let p = entry.path();
             if p.is_dir() {
                 let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if !matches!(n, "node_modules" | ".next" | ".git" | ".axiom" | "api") {
+                if !matches!(n, "node_modules" | ".next" | ".git" | ".axon" | "api") {
                     walk_client_ts(&p, out);
                 }
             } else if p.is_file() {
@@ -4624,8 +4624,8 @@ fn emit_self_heal_progress(
             "message": msg,
             "progress": progress
         }));
-    } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
-        println!("__AXIOM_PROGRESS__:{}", serde_json::json!({
+    } else if std::env::var("AXON_E2E_HEADLESS").is_ok() {
+        println!("__AXON_PROGRESS__:{}", serde_json::json!({
             "phase": phase,
             "status": "generating",
             "message": msg,
@@ -4682,7 +4682,7 @@ fn collect_imported_symbols_expected_from_file(proj_dir: &std::path::Path, targe
             let p = entry.path();
             if p.is_dir() {
                 let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if !matches!(n, "node_modules" | ".next" | ".git" | ".axiom" | "prisma") {
+                if !matches!(n, "node_modules" | ".next" | ".git" | ".axon" | "prisma") {
                     stack.push(p);
                 }
             } else if p.is_file() {
@@ -4899,7 +4899,7 @@ async fn regenerate_broken_file_from_scratch(
 
 fn load_deterministic_files_set(proj_dir: &std::path::Path) -> std::collections::HashSet<String> {
     let mut set = std::collections::HashSet::new();
-    let path = proj_dir.join(".axiom").join("deterministic_files.json");
+    let path = proj_dir.join(".axon").join("deterministic_files.json");
     if let Ok(raw) = std::fs::read_to_string(path) {
         if let Ok(arr) = serde_json::from_str::<Vec<String>>(&raw) {
             for item in arr {
@@ -5034,7 +5034,7 @@ pub async fn perform_self_healing_loop(
         "Next.js App Router + Tailwind".to_string()
     };
     let mut lbg_file_specs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = proj_dir.join(".axon").join("live_builder_guide.json");
     if lbg_path.exists() {
         if let Ok(lbg_content) = std::fs::read_to_string(&lbg_path) {
             if let Ok(lbg_json) = serde_json::from_str::<Value>(&lbg_content) {
@@ -5946,7 +5946,7 @@ pub async fn perform_self_healing_loop(
     // tokens are stripped cleanly without consuming `next build` repair attempts.
     let local_tw_cli = proj_dir.join("node_modules/tailwindcss/lib/cli.js");
     if local_tw_cli.is_file() {
-        let tmp_tw_out = proj_dir.join(".axiom").join("_tw_dryrun.css");
+        let tmp_tw_out = proj_dir.join(".axon").join("_tw_dryrun.css");
         for css_rel in ["src/app/globals.css", "app/globals.css", "src/styles/globals.css", "styles/globals.css"] {
             let css_abs = proj_dir.join(css_rel);
             if !css_abs.is_file() {
@@ -6701,7 +6701,7 @@ pub fn ensure_postgres_database_exists_multi_tier(port: u16, db_name: &str) {
     }
 
     // Tier 2: AppData local psql.exe
-    let app_data = dirs::data_local_dir().map(|d| d.join("axiom-forge").join("postgres"));
+    let app_data = dirs::data_local_dir().map(|d| d.join("axon-forge").join("postgres"));
     if let Some(app_data_path) = app_data {
         let psql_exe = app_data_path.join("pgsql").join("bin").join("psql.exe");
         if psql_exe.exists() {
@@ -6782,7 +6782,7 @@ pub async fn setup_local_postgres(_proj_dir: &std::path::Path, db_name: &str) ->
          NEXTAUTH_SECRET=\"axiom-dev-secret-change-in-production\"\n",
         db_name
     );
-    let lbg_path = _proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = _proj_dir.join(".axon").join("live_builder_guide.json");
     if let Ok(lbg_raw) = std::fs::read_to_string(&lbg_path) {
         if let Ok(lbg_val) = serde_json::from_str::<serde_json::Value>(&lbg_raw) {
             if let Some(env_vars) = lbg_val
@@ -6846,7 +6846,7 @@ pub async fn setup_local_postgres(_proj_dir: &std::path::Path, db_name: &str) ->
 
     let app_data = dirs::data_local_dir()
         .ok_or_else(|| "Could not determine local app data directory".to_string())?
-        .join("axiom-forge")
+        .join("axon-forge")
         .join("postgres");
     
     let pg_dir = app_data.join("pgsql");
@@ -7077,7 +7077,7 @@ fn sanitize_pg_db_name(raw: &str) -> String {
 }
 
 /// Inspects a project's `.env` / `.env.local` and `prisma/schema.prisma` to determine whether it
-/// targets Axiom Forge's local PostgreSQL instance (port 54321).
+/// targets Axon Forge's local PostgreSQL instance (port 54321).
 /// Returns:
 /// - `Some((db_name, true))` when `.env`/`.env.local` explicitly configures `localhost:54321` or `127.0.0.1:54321`
 /// - `Some((db_name, false))` when `schema.prisma` uses `provider = "postgresql"` and no external `DATABASE_URL` is configured
@@ -7155,7 +7155,7 @@ pub fn extract_local_postgres_db_name_from_env(proj_dir: &std::path::Path) -> Op
     None
 }
 
-/// Ensures Axiom Forge's local embedded PostgreSQL server (port 54321) is running and the project's
+/// Ensures Axon Forge's local embedded PostgreSQL server (port 54321) is running and the project's
 /// database exists before `prisma db push` and `npm run dev`. Safe no-op for SQLite or cloud DBs.
 pub async fn ensure_local_postgres_running_for_project(
     proj_dir: &std::path::Path,
@@ -7166,7 +7166,7 @@ pub async fn ensure_local_postgres_running_for_project(
 
     // Fast path: embedded PostgreSQL binaries & data cluster already exist locally
     if let Some(local_data) = dirs::data_local_dir() {
-        let pg_root = local_data.join("axiom-forge").join("postgres");
+        let pg_root = local_data.join("axon-forge").join("postgres");
         let pg_bin = pg_root.join("pgsql").join("bin");
         let pg_data_dir = pg_root.join("data");
         if pg_bin.join("pg_ctl.exe").is_file() && pg_data_dir.join("PG_VERSION").is_file() {
@@ -7515,8 +7515,8 @@ pub async fn run_generation_auto_test_suite_opt(
             "message": "> [Auto-Test Suite] Starting automated route, import, and Prisma schema verification...",
             "progress": 74.0
         }));
-    } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
-        println!("__AXIOM_PROGRESS__:{}", serde_json::json!({
+    } else if std::env::var("AXON_E2E_HEADLESS").is_ok() {
+        println!("__AXON_PROGRESS__:{}", serde_json::json!({
             "phase": "auto-testing",
             "status": "generating",
             "message": "Auto-Test Suite: verifying routes, imports, and Prisma schema...",
@@ -7569,8 +7569,8 @@ pub async fn run_generation_auto_test_suite_opt(
                 "message": summary_msg,
                 "progress": 98.0
             }));
-        } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
-            println!("__AXIOM_PROGRESS__:{}", serde_json::json!({
+        } else if std::env::var("AXON_E2E_HEADLESS").is_ok() {
+            println!("__AXON_PROGRESS__:{}", serde_json::json!({
                 "phase": "auto-testing",
                 "status": "generating",
                 "message": summary_msg,
@@ -7885,8 +7885,8 @@ pub async fn run_generation_auto_test_suite_opt(
             "message": summary_msg,
             "progress": 98.0
         }));
-    } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
-        println!("__AXIOM_PROGRESS__:{}", serde_json::json!({
+    } else if std::env::var("AXON_E2E_HEADLESS").is_ok() {
+        println!("__AXON_PROGRESS__:{}", serde_json::json!({
             "phase": "auto-testing",
             "status": "generating",
             "message": summary_msg,

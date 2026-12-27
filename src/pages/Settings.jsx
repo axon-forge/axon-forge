@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Settings
+ * Axon Forge - Settings
  * Application settings and token management
  */
 

@@ -72,7 +72,7 @@ fn set_idle_status(state: &str, last_action: Option<String>) {
 }
 
 pub fn get_idle_worker_config() -> IdleWorkerConfig {
-    let settings = crate::project::get_axiom_settings();
+    let settings = crate::project::get_axon_settings();
     IdleWorkerConfig {
         enabled: settings
             .get("idleVariantCronEnabled")
@@ -95,7 +95,7 @@ pub fn get_idle_worker_config() -> IdleWorkerConfig {
 }
 
 pub fn save_idle_worker_config(cfg: &IdleWorkerConfig) -> Result<(), String> {
-    let mut settings = crate::project::get_axiom_settings();
+    let mut settings = crate::project::get_axon_settings();
     if !settings.is_object() {
         settings = serde_json::json!({});
     }
@@ -108,7 +108,7 @@ pub fn save_idle_worker_config(cfg: &IdleWorkerConfig) -> Result<(), String> {
         );
         obj.insert("quietNotifications".to_string(), serde_json::json!(cfg.quiet_notifications));
     }
-    crate::project::save_axiom_settings(settings)?;
+    crate::project::save_axon_settings(settings)?;
     if !cfg.enabled {
         set_idle_status("disabled", None);
     } else {
@@ -162,7 +162,7 @@ pub fn is_ignored_os_or_runtime_process(raw_name: &str) -> bool {
             | "widgets"
             | "webview2"
             | "msedgewebview2"
-            | "axiom-forge-rust"
+            | "axon-forge-rust"
             | "axon-forge"
             | "ollama"
             | "ollama app"

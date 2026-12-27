@@ -178,8 +178,8 @@ async fn close_floating_window(window: tauri::Window) -> Result<(), String> {
     Ok(())
 }
 
-fn handle_axiom_url<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url_str: &str) {
-    debug_log_to_file(format!("handle_axiom_url intercepted deep link URL: {}", url_str));
+fn handle_axon_url<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url_str: &str) {
+    debug_log_to_file(format!("handle_axon_url intercepted deep link URL: {}", url_str));
 
     // Also save in global state for JIT pulling on cold starts
     if let Some(state) = app.try_state::<PendingDeepLink>() {
@@ -189,10 +189,7 @@ fn handle_axiom_url<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url_str: &str)
         }
     }
 
-    if let Some(rest) = url_str
-        .strip_prefix("axon://")
-        .or_else(|| url_str.strip_prefix("axiom://"))
-    {
+    if let Some(rest) = url_str.strip_prefix("axon://") {
         let mut parts = rest.splitn(2, '?');
         let action = parts.next().unwrap_or("").trim_end_matches('/');
         let query = parts.next().unwrap_or("");
@@ -251,7 +248,7 @@ fn handle_axiom_url<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url_str: &str)
             }
         }
     } else {
-        debug_log_to_file(format!("Warning: Deep link URL lacks axiom:// prefix: {}", url_str));
+        debug_log_to_file(format!("Warning: Deep link URL lacks axon:// prefix: {}", url_str));
     }
 }
 
@@ -266,8 +263,8 @@ pub fn run() {
             for arg in argv {
                 let cleaned = arg.trim_matches('"').trim_matches('\'').to_string();
                 debug_log_to_file(format!("Single instance checking arg: {}", cleaned));
-                if cleaned.starts_with("axon://") || cleaned.starts_with("axiom://") {
-                    handle_axiom_url(app, &cleaned);
+                if cleaned.starts_with("axon://") {
+                    handle_axon_url(app, &cleaned);
                 }
             }
         }))
@@ -281,7 +278,7 @@ pub fn run() {
                 let app_handle = app.handle().clone();
                 app.deep_link().on_open_url(move |event| {
                     for url in event.urls() {
-                        handle_axiom_url(&app_handle, url.as_str());
+                        handle_axon_url(&app_handle, url.as_str());
                     }
                 });
                 
@@ -289,14 +286,10 @@ pub fn run() {
                 let mut found_cli_url = false;
                 for arg in std::env::args() {
                     let arg_lower = arg.to_lowercase();
-                    if arg_lower.starts_with("axon://")
-                        || arg_lower.contains("axon://")
-                        || arg_lower.starts_with("axiom://")
-                        || arg_lower.contains("axiom://")
-                    {
+                    if arg_lower.starts_with("axon://") || arg_lower.contains("axon://") {
                         let cleaned_url = arg.trim_matches('"').trim_matches('\'').to_string();
                         debug_log_to_file(format!("Cold start CLI argument match found: {}", cleaned_url));
-                        handle_axiom_url(app.handle(), &cleaned_url);
+                        handle_axon_url(app.handle(), &cleaned_url);
                         found_cli_url = true;
                     }
                 }
@@ -306,7 +299,7 @@ pub fn run() {
                     if let Ok(Some(urls)) = app.deep_link().get_current() {
                         for url in urls {
                             debug_log_to_file(format!("Cold start plugin-registered match found: {}", url.as_str()));
-                            handle_axiom_url(app.handle(), url.as_str());
+                            handle_axon_url(app.handle(), url.as_str());
                         }
                     }
                 }
@@ -332,7 +325,7 @@ pub fn run() {
                                         "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Private-Network: true\r\nConnection: close\r\n\r\n".to_string()
                                     } else {
                                         let body = format!(
-                                            r#"{{"app":"axiom-forge","version":"{}","status":"ready"}}"#,
+                                            r#"{{"app":"axon-forge","version":"{}","status":"ready"}}"#,
                                             env!("CARGO_PKG_VERSION")
                                         );
                                         format!(
@@ -358,8 +351,8 @@ pub fn run() {
             greet, 
             get_hardware_profile,
             get_local_tools_profile,
-            get_axiom_settings,
-            save_axiom_settings,
+            get_axon_settings,
+            save_axon_settings,
             store_token,
             get_token,
             delete_token,

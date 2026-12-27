@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub fn get_base_dir() -> PathBuf {
-    // Use standard OS data directory instead of hardcoded ~/.axiom-forge
+    // Use standard OS data directory instead of hardcoded ~/.axon-forge
     let local_data = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    local_data.join("axiom-forge")
+    local_data.join("axon-forge")
 }
 
 pub fn get_projects_file() -> PathBuf {
@@ -16,8 +16,8 @@ pub fn get_projects_file() -> PathBuf {
 }
 
 #[tauri::command]
-pub fn get_axiom_settings() -> Value {
-    let file_path = get_base_dir().join("axiom-settings.json");
+pub fn get_axon_settings() -> Value {
+    let file_path = get_base_dir().join("axon-settings.json");
     if file_path.exists() {
         let content = fs::read_to_string(&file_path).unwrap_or_else(|_| "{}".to_string());
         serde_json::from_str(&content).unwrap_or_else(|_| serde_json::json!({}))
@@ -27,10 +27,10 @@ pub fn get_axiom_settings() -> Value {
 }
 
 #[tauri::command]
-pub fn save_axiom_settings(settings: Value) -> Result<(), String> {
+pub fn save_axon_settings(settings: Value) -> Result<(), String> {
     let base_dir = get_base_dir();
     let _ = fs::create_dir_all(&base_dir);
-    let file_path = base_dir.join("axiom-settings.json");
+    let file_path = base_dir.join("axon-settings.json");
     let content = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(&file_path, content).map_err(|e| e.to_string())?;
     Ok(())
@@ -148,6 +148,13 @@ pub fn project_get_all() -> Result<Vec<Value>, String> {
             }
         }
     }
+
+    // Always return projects sorted newest-first (by createdAt, falling back to updatedAt)
+    projects.sort_by(|a, b| {
+        let ta = a.get("createdAt").or_else(|| a.get("updatedAt")).and_then(|v| v.as_str()).unwrap_or("");
+        let tb = b.get("createdAt").or_else(|| b.get("updatedAt")).and_then(|v| v.as_str()).unwrap_or("");
+        tb.cmp(ta)
+    });
 
     let _ = fs::create_dir_all(get_base_dir());
     let _ = fs::write(&file_path, serde_json::to_string_pretty(&projects).unwrap());
@@ -732,14 +739,14 @@ async fn ensure_git_repo_and_identity(proj_dir: &Path) -> Result<(), String> {
         .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
         .unwrap_or(false);
     if !has_email {
-        let _ = run_git_in_dir(proj_dir, &["config", "user.email", "axiom-forge@localhost"]).await;
+        let _ = run_git_in_dir(proj_dir, &["config", "user.email", "axon-forge@localhost"]).await;
     }
     let has_name = run_git_in_dir(proj_dir, &["config", "user.name"])
         .await
         .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
         .unwrap_or(false);
     if !has_name {
-        let _ = run_git_in_dir(proj_dir, &["config", "user.name", "Axiom Forge"]).await;
+        let _ = run_git_in_dir(proj_dir, &["config", "user.name", "Axon Forge"]).await;
     }
     Ok(())
 }
@@ -769,7 +776,7 @@ pub async fn project_commit(project_id: String, message: Option<String>) -> Resu
 
     let msg = message.unwrap_or_else(|| {
         format!(
-            "Axiom Forge checkpoint - {}",
+            "Axon Forge checkpoint - {}",
             chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")
         )
     });
@@ -802,7 +809,7 @@ pub async fn project_push_to_github(project_id: String) -> Result<Value, String>
 
     // 1. Ensure git repo + at least one commit exist
     if !proj_dir.join(".git").exists() {
-        let _ = project_commit(project_id.clone(), Some("Initial commit via Axiom Forge".to_string())).await?;
+        let _ = project_commit(project_id.clone(), Some("Initial commit via Axon Forge".to_string())).await?;
     }
 
     // 2. Get GitHub token from keyring
@@ -837,7 +844,7 @@ pub async fn project_push_to_github(project_id: String) -> Result<Value, String>
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent("Axiom-Forge-Desktop/1.0")
+            .user_agent("Axon-Forge-Desktop/1.0")
             .build()
             .map_err(|e| e.to_string())?;
 
@@ -874,7 +881,7 @@ pub async fn project_push_to_github(project_id: String) -> Result<Value, String>
             .header("Accept", "application/vnd.github+json")
             .json(&serde_json::json!({
                 "name": repo_name,
-                "description": format!("Created via Axiom Forge ({})", project_id),
+                "description": format!("Created via Axon Forge ({})", project_id),
                 "private": true,
                 "auto_init": false
             }))

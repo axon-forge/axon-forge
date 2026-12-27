@@ -1168,13 +1168,13 @@ pub fn build_multi_size_ico(images: &[(u8, Vec<u8>)]) -> Vec<u8> {
 // ==================== PROJECT ASSET WRITER & METADATA HELPERS ====================
 
 fn load_brand_logo_state(proj_dir: &Path) -> Option<BrandLogoState> {
-    let p = proj_dir.join(".axiom").join("brand-logo.json");
+    let p = proj_dir.join(".axon").join("brand-logo.json");
     let raw = fs::read_to_string(p).ok()?;
     serde_json::from_str::<BrandLogoState>(&raw).ok()
 }
 
 fn save_brand_logo_state(proj_dir: &Path, state: &BrandLogoState) {
-    let dir = proj_dir.join(".axiom");
+    let dir = proj_dir.join(".axon");
     let _ = fs::create_dir_all(&dir);
     let p = dir.join("brand-logo.json");
     if let Ok(pretty) = serde_json::to_string_pretty(state) {
@@ -1648,7 +1648,7 @@ pub async fn brand_logo_generate(
     }
 
     if req.use_ai {
-        let settings = crate::project::get_axiom_settings();
+        let settings = crate::project::get_axon_settings();
         let host = settings
             .get("ollamaHost")
             .and_then(|v| v.as_str())

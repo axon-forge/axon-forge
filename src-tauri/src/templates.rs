@@ -12,7 +12,7 @@
 //! - every template is optional: when its prerequisites are missing (e.g. no parsable schema,
 //!   no `User` password field) `render_deterministic_file` returns `None` and the regular LLM
 //!   pipeline handles the file,
-//! - `AXIOM_DISABLE_TEMPLATES=1` disables everything (A/B comparison).
+//! - `AXON_DISABLE_TEMPLATES=1` disables everything (A/B comparison).
 
 use std::path::Path;
 
@@ -53,7 +53,7 @@ pub struct DeterministicFile {
 
 pub fn templates_enabled() -> bool {
     !matches!(
-        std::env::var("AXIOM_DISABLE_TEMPLATES").ok().as_deref(),
+        std::env::var("AXON_DISABLE_TEMPLATES").ok().as_deref(),
         Some("1") | Some("true") | Some("TRUE")
     )
 }
@@ -932,7 +932,7 @@ pub fn render_providers_component_with_compliance(
 
 fn read_pkg_meta(proj_dir: &Path) -> (String, String, bool) {
     let mut title = String::from("Axiom App");
-    let mut desc = String::from("Generated with Axiom Forge");
+    let mut desc = String::from("Generated with Axon Forge");
     let mut pkg_has_auth = false;
     if let Ok(raw) = std::fs::read_to_string(proj_dir.join("package.json")) {
         pkg_has_auth = raw.contains("\"next-auth\"");
@@ -967,11 +967,11 @@ fn project_has_auth(proj_dir: &Path, spec_desc: &str) -> bool {
 pub fn render_root_layout(proj_dir: &Path, spec_desc: &str) -> String {
     let (title, desc, _) = read_pkg_meta(proj_dir);
     let title_json = serde_json::to_string(&title).unwrap_or_else(|_| "\"Axiom App\"".to_string());
-    let desc_json = serde_json::to_string(&desc).unwrap_or_else(|_| "\"Generated with Axiom Forge\"".to_string());
+    let desc_json = serde_json::to_string(&desc).unwrap_or_else(|_| "\"Generated with Axon Forge\"".to_string());
     let spec_low = spec_desc.to_lowercase();
     let planned_files_blob = [
-        proj_dir.join(".axiom").join("generation_state.json"),
-        proj_dir.join(".axiom").join("live_builder_guide.json"),
+        proj_dir.join(".axon").join("generation_state.json"),
+        proj_dir.join(".axon").join("live_builder_guide.json"),
     ]
     .iter()
     .filter_map(|p| std::fs::read_to_string(p).ok())
@@ -1328,9 +1328,9 @@ pub fn render_deterministic_file(
     None
 }
 
-/// Records which files were produced deterministically (`.axiom/deterministic_files.json`).
+/// Records which files were produced deterministically (`.axon/deterministic_files.json`).
 pub fn record_deterministic_file(proj_dir: &Path, file_path: &str) {
-    let axiom = proj_dir.join(".axiom");
+    let axiom = proj_dir.join(".axon");
     let _ = std::fs::create_dir_all(&axiom);
     let path = axiom.join("deterministic_files.json");
     let mut list: Vec<String> = std::fs::read_to_string(&path)

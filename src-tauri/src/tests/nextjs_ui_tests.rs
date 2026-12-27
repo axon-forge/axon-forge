@@ -379,7 +379,7 @@ export function useProjects() {
         harvest_file_contract_to_lbg(&temp_dir, "src/hooks/useProjects.ts", hook_sample);
 
         // Verify live_builder_guide.json
-        let lbg_path = temp_dir.join(".axiom").join("live_builder_guide.json");
+        let lbg_path = temp_dir.join(".axon").join("live_builder_guide.json");
         assert!(lbg_path.exists());
         let lbg_str = std::fs::read_to_string(&lbg_path).unwrap();
         let lbg: serde_json::Value = serde_json::from_str(&lbg_str).unwrap();
@@ -421,7 +421,7 @@ export function useProjects() {
     #[test]
     fn test_custom_hook_and_ui_cot_scopes() {
         let temp_dir = std::env::temp_dir().join(format!("axiom_hook_ui_cot_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let _ = std::fs::create_dir_all(temp_dir.join(".axiom"));
+        let _ = std::fs::create_dir_all(temp_dir.join(".axon"));
 
         // Setup live builder guide with endpoints and hooks
         let lbg = serde_json::json!({
@@ -438,7 +438,7 @@ export function useProjects() {
                 }
             }
         });
-        std::fs::write(temp_dir.join(".axiom/live_builder_guide.json"), serde_json::to_string_pretty(&lbg).unwrap()).unwrap();
+        std::fs::write(temp_dir.join(".axon/live_builder_guide.json"), serde_json::to_string_pretty(&lbg).unwrap()).unwrap();
 
         // 1. Verify custom hook scope
         let hook_prompt = get_expert_system_prompt("src/hooks/useProjects.ts", "nextjs", "", "", "", "", &temp_dir);

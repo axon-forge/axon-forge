@@ -109,7 +109,7 @@ export default function ClientLayout() {
         agencyName: agencyConfig.agencyName || 'Partner Agency',
         setupKey: setupKeyInput.trim(),
         brandColor: '#6366f1',
-        relayUrl: 'https://relay.axiom-forge.com'
+        relayUrl: 'https://relay.axon-forge.com'
       };
       await window.electronAPI.agency.saveAgencyConfig(newConfig);
       const updatedMode = await window.electronAPI.agency.getAppMode();

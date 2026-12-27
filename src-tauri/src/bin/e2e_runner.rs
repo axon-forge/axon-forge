@@ -2,7 +2,7 @@ use std::env;
 
 #[tokio::main]
 async fn main() {
-    env::set_var("AXIOM_E2E_HEADLESS", "1");
+    env::set_var("AXON_E2E_HEADLESS", "1");
 
     let args: Vec<String> = env::args().collect();
     let mut manifest_id = String::new();
@@ -47,7 +47,7 @@ async fn main() {
 
     let task_id = format!("e2e-task-{}", project_id);
     println!(
-        "__AXIOM_PROGRESS__:{}",
+        "__AXON_PROGRESS__:{}",
         serde_json::json!({
             "taskId": task_id,
             "projectId": project_id,
@@ -58,7 +58,7 @@ async fn main() {
         })
     );
 
-    match axiom_forge_rust_lib::orchestrator::run_orchestrator_opt(
+    match axon_forge_rust_lib::orchestrator::run_orchestrator_opt(
         None,
         task_id,
         manifest_id,
@@ -70,11 +70,11 @@ async fn main() {
     .await
     {
         Ok(()) => {
-            println!("__AXIOM_E2E_DONE__:OK");
+            println!("__AXON_E2E_DONE__:OK");
             std::process::exit(0);
         }
         Err(e) => {
-            eprintln!("__AXIOM_E2E_ERROR__:{}", e);
+            eprintln!("__AXON_E2E_ERROR__:{}", e);
             std::process::exit(1);
         }
     }

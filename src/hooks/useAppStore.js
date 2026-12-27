@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - App Store Hook
+ * Axon Forge - App Store Hook
  * Higher-level hook for common operations
  */
 
@@ -298,7 +298,7 @@ export function useAppStore() {
             console.warn("[Task Progress] Failed to reload projects:", e);
           }
 
-          const builderModelId = localStorage.getItem('axiom-forge-builder-model') || localStorage.getItem('axiom-forge-model') || 'qwen2.5-coder:7b';
+          const builderModelId = localStorage.getItem('axon-forge-builder-model') || localStorage.getItem('axon-forge-model') || 'qwen2.5-coder:7b';
           try {
             console.log(`[Task Progress] JIT Memory Swapping: Unloading Builder model '${builderModelId}' after build finished...`);
             await window.electronAPI.ollama.unloadModel(builderModelId);

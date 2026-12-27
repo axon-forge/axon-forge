@@ -165,7 +165,7 @@ fn parse_explicit_multi_tenant(val: &Value) -> Option<MultiTenantConfig> {
 
 /// Resolves multi-tenant SaaS + public subdomain/storefront configuration from the manifest
 /// (authoritative when `multiTenant` / `tenantStorefront` is declared) or conservative natural-language hints.
-/// Persists `.axiom/multi_tenant.json` when enabled so downstream generators, templates, and sanitizers align.
+/// Persists `.axon/multi_tenant.json` when enabled so downstream generators, templates, and sanitizers align.
 pub fn resolve_and_save_multi_tenant(
     proj_dir: &Path,
     manifest: &Value,
@@ -210,9 +210,9 @@ pub fn resolve_and_save_multi_tenant(
         }
     };
 
-    let mt_path = proj_dir.join(".axiom/multi_tenant.json");
+    let mt_path = proj_dir.join(".axon/multi_tenant.json");
     if cfg.enabled {
-        let _ = std::fs::create_dir_all(proj_dir.join(".axiom"));
+        let _ = std::fs::create_dir_all(proj_dir.join(".axon"));
         if let Ok(json) = serde_json::to_string_pretty(&cfg) {
             let _ = std::fs::write(&mt_path, json);
         }
@@ -224,7 +224,7 @@ pub fn resolve_and_save_multi_tenant(
 }
 
 pub fn load_multi_tenant_config(proj_dir: &Path) -> Option<MultiTenantConfig> {
-    let raw = std::fs::read_to_string(proj_dir.join(".axiom/multi_tenant.json")).ok()?;
+    let raw = std::fs::read_to_string(proj_dir.join(".axon/multi_tenant.json")).ok()?;
     let cfg = serde_json::from_str::<MultiTenantConfig>(&raw).ok()?;
     if cfg.enabled {
         Some(cfg)

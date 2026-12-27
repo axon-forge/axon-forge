@@ -89,7 +89,7 @@ fn read_project_display_name(proj_dir: &Path) -> String {
             }
         }
     }
-    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = proj_dir.join(".axon").join("live_builder_guide.json");
     if let Ok(raw) = std::fs::read_to_string(&lbg_path) {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
             if let Some(name) = json
@@ -250,14 +250,14 @@ pub fn render_expo_web_inspector_ts() -> String {
     let js_literal = serde_json::to_string(&js_body).unwrap_or_else(|_| "\"\"".to_string());
     format!(
         "import {{ Platform }} from 'react-native';\n\n\
-const AXIOM_INSPECTOR_JS: string = {};\n\n\
+const AXON_INSPECTOR_JS: string = {};\n\n\
 export function installAxiomWebInspector(): void {{\n  \
-if (Platform.OS !== 'web' || !AXIOM_INSPECTOR_JS) return;\n  \
+if (Platform.OS !== 'web' || !AXON_INSPECTOR_JS) return;\n  \
 const w = (globalThis as any).window;\n  \
 const d = (globalThis as any).document;\n  \
 if (!w || !d || w.__axiom_inspect_injected) return;\n  \
 const s = d.createElement('script');\n  \
-s.textContent = AXIOM_INSPECTOR_JS;\n  \
+s.textContent = AXON_INSPECTOR_JS;\n  \
 (d.head || d.documentElement)?.appendChild(s);\n\
 }}\n",
         js_literal
@@ -347,7 +347,7 @@ fn read_lbg_theme_override(proj_dir: &Path) -> (String, String, String, String, 
     let mut text = "#f8fafc".to_string();
     let mut border = "#334155".to_string();
 
-    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = proj_dir.join(".axon").join("live_builder_guide.json");
     if let Ok(raw) = std::fs::read_to_string(&lbg_path) {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
             let ds = json

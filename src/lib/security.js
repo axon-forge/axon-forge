@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Security Manager
+ * Axon Forge - Security Manager
  * 
  * This module handles all sensitive token storage and encryption.
  * It is designed to be auditable, transparent, and secure.
@@ -63,7 +63,7 @@ export class SecurityManager {
       process.arch
     ].join('|');
 
-    const appSecret = process.env.AXIOM_ENCRYPTION_KEY || 'axiom-forge-default-secret-do-not-use-in-production';
+    const appSecret = process.env.AXON_ENCRYPTION_KEY || 'axon-forge-default-secret-do-not-use-in-production';
     
     // Use PBKDF2 to derive a strong key
     const salt = crypto.createHash('sha256').update(machineData).digest();

@@ -3,7 +3,7 @@ use crate::*;
 // ==================== SECURITY API ====================
 
 pub fn get_entry(key: &str) -> Result<Entry, String> {
-    Entry::new("axiom_forge", key).map_err(|e| e.to_string())
+    Entry::new("axon_forge", key).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

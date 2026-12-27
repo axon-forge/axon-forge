@@ -777,7 +777,7 @@ fn collect_safe_expo_external_imports(proj_dir: &std::path::Path) -> std::collec
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 if !matches!(
                     name,
-                    "node_modules" | ".expo" | ".expo-e2e-dist" | ".expo-verify" | ".git" | ".next" | "dist" | ".axiom" | "android" | "ios"
+                    "node_modules" | ".expo" | ".expo-e2e-dist" | ".expo-verify" | ".git" | ".next" | "dist" | ".axon" | "android" | "ios"
                 ) {
                     stack.push(path);
                 }
@@ -2583,8 +2583,8 @@ pub async fn run_npm_install_with_auto_healing_opt(
                     "message": msg,
                     "progress": progress
                 }));
-            } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
-                println!("__AXIOM_PROGRESS__:{}", serde_json::json!({
+            } else if std::env::var("AXON_E2E_HEADLESS").is_ok() {
+                println!("__AXON_PROGRESS__:{}", serde_json::json!({
                     "taskId": task_id,
                     "projectId": project_id,
                     "phase": "install-deps",

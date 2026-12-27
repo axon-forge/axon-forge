@@ -230,7 +230,7 @@ model Analytics {
     #[test]
     fn test_api_route_cot_and_prisma_singleton_scope() {
         let temp_dir = std::env::temp_dir().join(format!("axiom_api_cot_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let _ = std::fs::create_dir_all(temp_dir.join(".axiom"));
+        let _ = std::fs::create_dir_all(temp_dir.join(".axon"));
 
         // 1. Verify src/lib/prisma.ts gets singleton scope
         let prisma_lib_prompt = get_expert_system_prompt("src/lib/prisma.ts", "nextjs", "", "", "", "", &temp_dir);
@@ -257,7 +257,7 @@ model Analytics {
                 "hooks": {}
             }
         });
-        std::fs::write(temp_dir.join(".axiom/live_builder_guide.json"), serde_json::to_string_pretty(&lbg).unwrap()).unwrap();
+        std::fs::write(temp_dir.join(".axon/live_builder_guide.json"), serde_json::to_string_pretty(&lbg).unwrap()).unwrap();
 
         // 3. Verify API route prompt gets CoT, domain archetype, and active models
         let api_prompt = get_expert_system_prompt("src/app/api/courses/route.ts", "nextjs", "", "", "", "", &temp_dir);

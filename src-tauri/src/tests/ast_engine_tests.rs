@@ -568,7 +568,7 @@ export interface ETA_Prediction {
         std::fs::create_dir_all(temp_dir.join("src/app")).unwrap();
         std::fs::create_dir_all(temp_dir.join("src/components")).unwrap();
         std::fs::create_dir_all(temp_dir.join("src/hooks")).unwrap();
-        std::fs::create_dir_all(temp_dir.join(".axiom")).unwrap();
+        std::fs::create_dir_all(temp_dir.join(".axon")).unwrap();
         std::fs::create_dir_all(temp_dir.join("node_modules/react-icons/hi2")).unwrap();
 
         std::fs::write(
@@ -583,13 +583,13 @@ export interface ETA_Prediction {
         std::fs::write(temp_dir.join("node_modules/react-icons/hi/index.d.ts"), "export declare const HiOutlineBell: any;\n").unwrap();
         std::fs::write(temp_dir.join("node_modules/react-icons/hi2/index.d.ts"), "export declare const HiOutlineBellAlert: any;\n").unwrap();
 
-        std::fs::create_dir_all(temp_dir.join(".axiom")).unwrap();
+        std::fs::create_dir_all(temp_dir.join(".axon")).unwrap();
         std::fs::write(
-            temp_dir.join(".axiom/generation_state.json"),
+            temp_dir.join(".axon/generation_state.json"),
             r#"{"name":"TunnelSense QA","projectDescription":"Industrial bore sensor telemetry and automated SaaS subscription compliance tracking."}"#,
         ).unwrap();
         std::fs::write(
-            temp_dir.join(".axiom/service_intent.json"),
+            temp_dir.join(".axon/service_intent.json"),
             r#"{"includePricing":true,"includeBlog":false,"pricingRationale":"Commercial B2B SaaS","blogRationale":"Operational portal","decidedBy":"test"}"#,
         ).unwrap();
         std::fs::write(
@@ -673,7 +673,7 @@ export interface ETA_Prediction {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&temp_dir);
-        let _ = std::fs::create_dir_all(temp_dir.join(".axiom"));
+        let _ = std::fs::create_dir_all(temp_dir.join(".axon"));
 
         let cp_data = serde_json::json!({
             "projectId": "test-resilient-proj",
@@ -696,11 +696,11 @@ export interface ETA_Prediction {
             "completedFiles": ["package.json", "src/lib/prisma.ts", "src/types/Incident.ts"]
         });
         crate::orchestrator::save_generation_checkpoint(&temp_dir, &cp_data_v2);
-        assert!(temp_dir.join(".axiom/generation_state.json.bak").exists(), "Backup checkpoint must exist");
+        assert!(temp_dir.join(".axon/generation_state.json.bak").exists(), "Backup checkpoint must exist");
 
         // 3. Simulate sudden power outage: primary file zero-filled by NTFS
         let zero_bytes = vec![0u8; 4096];
-        std::fs::write(temp_dir.join(".axiom/generation_state.json"), &zero_bytes).unwrap();
+        std::fs::write(temp_dir.join(".axon/generation_state.json"), &zero_bytes).unwrap();
 
         // 4. Load must gracefully fallback to .bak instead of failing/crashing
         let recovered = crate::orchestrator::load_generation_checkpoint(&temp_dir);
@@ -1136,7 +1136,7 @@ export const config = { matcher: ['/dashboard/:path*', '/settings/:path*'] };
         assert!(rt.block_on(crate::orchestrator::validate_file_with_project_context(&temp_dir, "src/renderer/components/W.tsx", bad_client_db, "qwen")).is_err());
 
         // 7. Katastar scrubs CUID project IDs so PostCSS errors group into one signature
-        let scrubbed = crate::katastar::scrub_sensitive_text("Syntax error: C:\\Users\\PC\\AppData\\Local\\axiom-forge\\projects\\cmwnn3uou0003abwe04b7vorp\\src\\app\\globals.css The `ring-primary` class does not exist.");
+        let scrubbed = crate::katastar::scrub_sensitive_text("Syntax error: C:\\Users\\PC\\AppData\\Local\\axon-forge\\projects\\cmwnn3uou0003abwe04b7vorp\\src\\app\\globals.css The `ring-primary` class does not exist.");
         assert!(scrubbed.contains("projects\\<PROJ>\\src\\app\\globals.css"), "{}", scrubbed);
         assert!(!scrubbed.contains("cmwnn3uou0003abwe04b7vorp"), "{}", scrubbed);
 

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 #[tokio::main]
 async fn main() {
-    env::set_var("AXIOM_E2E_HEADLESS", "1");
+    env::set_var("AXON_E2E_HEADLESS", "1");
 
     let args: Vec<String> = env::args().collect();
     let mut mode = "single".to_string();
@@ -60,7 +60,7 @@ async fn main() {
     }
 
     let started = Instant::now();
-    let proj_dir = axiom_forge_rust_lib::project::get_project_path(&project_id);
+    let proj_dir = axon_forge_rust_lib::project::get_project_path(&project_id);
     if !proj_dir.is_dir() {
         eprintln!("Project directory not found: {}", proj_dir.display());
         std::process::exit(1);
@@ -86,14 +86,14 @@ async fn main() {
                 .and_then(|raw| serde_json::from_str(&raw).ok());
 
             println!(
-                "__AXIOM_EDIT_PROGRESS__:{}",
+                "__AXON_EDIT_PROGRESS__:{}",
                 serde_json::json!({
                     "status": format!("Pozivam editor_ai_edit za '{}'...", rel_file),
                     "percent": 20.0
                 })
             );
 
-            match axiom_forge_rust_lib::editor_ai::editor_ai_edit(
+            match axon_forge_rust_lib::editor_ai::editor_ai_edit(
                 rel_file.clone(),
                 before_content.clone(),
                 prompt.clone(),
@@ -117,13 +117,13 @@ async fn main() {
                             changed = new_src.trim() != before_content.trim();
                             if apply {
                                 println!(
-                                    "__AXIOM_EDIT_PROGRESS__:{}",
+                                    "__AXON_EDIT_PROGRESS__:{}",
                                     serde_json::json!({
                                         "status": format!("Snimam izmene preko editor_write_file ({})...", rel_file),
                                         "percent": 80.0
                                     })
                                 );
-                                let wr = axiom_forge_rust_lib::project::editor_write_file(
+                                let wr = axon_forge_rust_lib::project::editor_write_file(
                                     project_id.clone(),
                                     rel_file.clone(),
                                     new_src.clone(),
@@ -149,7 +149,7 @@ async fn main() {
                         "applied": applied_ok,
                         "error": res.error.or(write_err)
                     });
-                    println!("__AXIOM_EDIT_RESULT__:{}", payload);
+                    println!("__AXON_EDIT_RESULT__:{}", payload);
                     std::process::exit(if payload["success"].as_bool() == Some(true) { 0 } else { 1 });
                 }
                 Err(e) => {
@@ -161,13 +161,13 @@ async fn main() {
                         "durationSec": started.elapsed().as_secs(),
                         "error": e
                     });
-                    println!("__AXIOM_EDIT_RESULT__:{}", payload);
+                    println!("__AXON_EDIT_RESULT__:{}", payload);
                     std::process::exit(1);
                 }
             }
         }
         "project" => {
-            match axiom_forge_rust_lib::editor_ai::editor_ai_project_edit_opt(
+            match axon_forge_rust_lib::editor_ai::editor_ai_project_edit_opt(
                 None,
                 project_id.clone(),
                 prompt.clone(),
@@ -201,7 +201,7 @@ async fn main() {
                                     }
                                     modified_paths.push(rel.clone());
                                     if apply {
-                                        let wr = axiom_forge_rust_lib::project::editor_write_file(
+                                        let wr = axon_forge_rust_lib::project::editor_write_file(
                                             project_id.clone(),
                                             rel.clone(),
                                             new_src.clone(),
@@ -234,7 +234,7 @@ async fn main() {
                         "appliedCount": applied_count,
                         "error": res.error.or_else(|| if write_errors.is_empty() { None } else { Some(write_errors.join("; ")) })
                     });
-                    println!("__AXIOM_EDIT_RESULT__:{}", payload);
+                    println!("__AXON_EDIT_RESULT__:{}", payload);
                     std::process::exit(if payload["success"].as_bool() == Some(true) { 0 } else { 1 });
                 }
                 Err(e) => {
@@ -245,7 +245,7 @@ async fn main() {
                         "durationSec": started.elapsed().as_secs(),
                         "error": e
                     });
-                    println!("__AXIOM_EDIT_RESULT__:{}", payload);
+                    println!("__AXON_EDIT_RESULT__:{}", payload);
                     std::process::exit(1);
                 }
             }

@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Floating Progress Window
+ * Axon Forge - Floating Progress Window
  * Always-on-top draggable window for generation/deployment progress
  * Supports Play/Pause, Stop with confirmation modal, and Crash/Kill Recovery.
  */

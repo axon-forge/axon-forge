@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Main Entry Point
+ * Axon Forge - Main Entry Point
  */
 
 import React from 'react';

@@ -1,5 +1,5 @@
 /**
- * Axiom Forge - Ollama Client
+ * Axon Forge - Ollama Client
  * 
  * Handles all communication with local Ollama instance for code generation.
  * Supports sequential file generation with context injection.

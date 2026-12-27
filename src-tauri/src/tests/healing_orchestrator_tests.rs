@@ -168,7 +168,7 @@ export const version = "1.0.0";
         let map_res = generate_axiom_map(&temp_dir);
         assert!(map_res.is_ok());
 
-        let map_path = temp_dir.join("axiom-map.json");
+        let map_path = temp_dir.join("axon-map.json");
         assert!(map_path.exists());
 
         let map_content = std::fs::read_to_string(map_path).unwrap();
@@ -544,7 +544,7 @@ export default function DashboardPage() {
 
         generate_project_metadata(&temp_dir, "test-proj", &files_list);
 
-        let meta_file = temp_dir.join(".axiom").join("metadata.json");
+        let meta_file = temp_dir.join(".axon").join("metadata.json");
         assert!(meta_file.exists());
         let meta_str = std::fs::read_to_string(&meta_file).unwrap();
         let meta_val: serde_json::Value = serde_json::from_str(&meta_str).unwrap();
@@ -563,10 +563,10 @@ export default function DashboardPage() {
             "axiom_contracts_test_{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
-        std::fs::create_dir_all(temp_dir.join(".axiom")).unwrap();
+        std::fs::create_dir_all(temp_dir.join(".axon")).unwrap();
         // Simulate corrupted/empty stub like v0.1.45 CarbonChain Navigator
         std::fs::write(
-            temp_dir.join(".axiom").join("axiom-contracts.json"),
+            temp_dir.join(".axon").join("axon-contracts.json"),
             r#"{"lastUpdated":"2026-01-01T00:00:00Z","totalFilesTracked":0}"#,
         ).unwrap();
 
@@ -597,7 +597,7 @@ export default function DashboardPage() {
         harvest_file_to_axiom_contracts(&temp_dir, "proj-1", "src/components/Navbar.tsx", nav_code, &files_list);
 
         let root_contracts: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(temp_dir.join("axiom-contracts.json")).unwrap()
+            &std::fs::read_to_string(temp_dir.join("axon-contracts.json")).unwrap()
         ).unwrap();
         assert_eq!(root_contracts["version"], serde_json::json!("1.0"));
         assert_eq!(root_contracts["projectId"], serde_json::json!("proj-1"));
@@ -630,7 +630,7 @@ export default function DashboardPage() {
         ).unwrap();
         refresh_axiom_contracts_for_project(&temp_dir, "proj-1", &files_list);
         let refreshed: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(temp_dir.join(".axiom").join("axiom-contracts.json")).unwrap()
+            &std::fs::read_to_string(temp_dir.join(".axon").join("axon-contracts.json")).unwrap()
         ).unwrap();
         assert_eq!(refreshed["totalFilesTracked"], serde_json::json!(5));
         assert!(refreshed["files"].as_array().unwrap().iter().any(|f| f["path"] == "src/components/MissingWidget.tsx"));
@@ -747,7 +747,7 @@ export function useMaintenanceAlerts() {
         crate::orchestrator::refresh_axiom_contracts_for_project(&temp_dir, "proj-v47", &[]);
 
         let contracts_val: Value = serde_json::from_str(
-            &std::fs::read_to_string(temp_dir.join(".axiom/axiom-contracts.json")).unwrap(),
+            &std::fs::read_to_string(temp_dir.join(".axon/axon-contracts.json")).unwrap(),
         )
         .unwrap();
         let files_arr = contracts_val["files"].as_array().unwrap();
@@ -971,7 +971,7 @@ export function useMaintenanceAlerts() {
             "axiom_v49_feat_{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
-        std::fs::create_dir_all(temp_dir.join(".axiom")).unwrap();
+        std::fs::create_dir_all(temp_dir.join(".axon")).unwrap();
         let dup_input = vec![
             serde_json::json!({ "path": "src/hooks/useItems.ts" }),
             serde_json::json!({ "path": "src\\hooks\\useItems.ts" }),
@@ -979,7 +979,7 @@ export function useMaintenanceAlerts() {
             serde_json::json!({ "path": "src/app/items/page.tsx" }),
         ];
         crate::editor_ai::generate_axiom_features_json(&temp_dir, "sample-app", &dup_input);
-        let feat_val: Value = serde_json::from_str(&std::fs::read_to_string(temp_dir.join("axiom-features.json")).unwrap()).unwrap();
+        let feat_val: Value = serde_json::from_str(&std::fs::read_to_string(temp_dir.join("axon-features.json")).unwrap()).unwrap();
         assert_eq!(feat_val["totalFiles"].as_u64(), Some(3), "totalFiles must count deduplicated unique files");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -1045,7 +1045,7 @@ model Shipment {
         .unwrap();
 
         crate::orchestrator::generate_axiom_map(&temp_dir).unwrap();
-        let map_val: Value = serde_json::from_str(&std::fs::read_to_string(temp_dir.join("axiom-map.json")).unwrap()).unwrap();
+        let map_val: Value = serde_json::from_str(&std::fs::read_to_string(temp_dir.join("axon-map.json")).unwrap()).unwrap();
         let fmt_deps = map_val["files"]["src/lib/format.ts"]["dependencies"]
             .as_array()
             .unwrap()
@@ -1054,7 +1054,7 @@ model Shipment {
             .collect::<Vec<_>>();
         assert!(
             fmt_deps.contains(&"src/lib/helpers/index.ts"),
-            "Multiline + barrel import must resolve in axiom-map.json: {:?}",
+            "Multiline + barrel import must resolve in axon-map.json: {:?}",
             fmt_deps
         );
         let method_keys: Vec<&str> = map_val["methods"]
@@ -1072,7 +1072,7 @@ model Shipment {
 
         // generate_project_metadata with empty files_list must still scan disk and resolve relative `../` imports
         crate::healer::generate_project_metadata(&temp_dir, "proj_v49", &[]);
-        let meta_val: Value = serde_json::from_str(&std::fs::read_to_string(temp_dir.join(".axiom/metadata.json")).unwrap()).unwrap();
+        let meta_val: Value = serde_json::from_str(&std::fs::read_to_string(temp_dir.join(".axon/metadata.json")).unwrap()).unwrap();
         let hook_deps = meta_val["dependencies"]["src/hooks/useShipments.ts"]
             .as_array()
             .unwrap()
@@ -1089,7 +1089,7 @@ model Shipment {
         // refresh_axiom_contracts_for_project must capture capabilities.members and surface schema models/enums
         crate::orchestrator::refresh_axiom_contracts_for_project(&temp_dir, "proj_v49", &[]);
         let contracts_val: Value = serde_json::from_str(
-            &std::fs::read_to_string(temp_dir.join(".axiom/axiom-contracts.json")).unwrap(),
+            &std::fs::read_to_string(temp_dir.join(".axon/axon-contracts.json")).unwrap(),
         )
         .unwrap();
         let hook_members = contracts_val["files"]
@@ -1671,7 +1671,7 @@ export async function PUT(request: Request) {
             "axiom_ai_edit_v62_{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
-        std::fs::create_dir_all(temp_dir.join(".axiom")).unwrap();
+        std::fs::create_dir_all(temp_dir.join(".axon")).unwrap();
         std::fs::create_dir_all(temp_dir.join("src/app/patients")).unwrap();
         std::fs::create_dir_all(temp_dir.join("src/app/api/patients/[id]")).unwrap();
         std::fs::create_dir_all(temp_dir.join("src/hooks")).unwrap();
@@ -1685,7 +1685,7 @@ export async function PUT(request: Request) {
         .unwrap();
 
         std::fs::write(
-            temp_dir.join(".axiom/axiom-contracts.json"),
+            temp_dir.join(".axon/axon-contracts.json"),
             serde_json::to_string_pretty(&serde_json::json!({
                 "version": "1.0",
                 "files": [
@@ -1738,7 +1738,7 @@ export async function PUT(request: Request) {
 
         // 1. Backward-compatible `features` + new `verticalFeatures`
         crate::editor_ai::generate_axiom_features_json(&temp_dir, "clinic-app", &files_specs);
-        let feat_val: Value = serde_json::from_str(&std::fs::read_to_string(temp_dir.join("axiom-features.json")).unwrap()).unwrap();
+        let feat_val: Value = serde_json::from_str(&std::fs::read_to_string(temp_dir.join("axon-features.json")).unwrap()).unwrap();
         assert_eq!(feat_val["totalFiles"].as_u64(), Some(8));
         let layer_names: Vec<String> = feat_val["features"].as_array().unwrap().iter()
             .filter_map(|f| f["name"].as_str().map(|s| s.to_string())).collect();
@@ -1771,16 +1771,16 @@ export async function PUT(request: Request) {
 
         // 3. Reconciler strips internal metadata/lock files
         let mut existing: Vec<String> = files_specs.iter().filter_map(|v| v["path"].as_str().map(|s| s.to_string())).collect();
-        existing.push("axiom-features.json".to_string());
+        existing.push("axon-features.json".to_string());
         existing.push("package-lock.json".to_string());
-        existing.push(".axiom/axiom-contracts.json".to_string());
+        existing.push(".axon/axon-contracts.json".to_string());
         let routed = crate::editor_ai::reconcile_router_target_files(
             vec![
                 "src/app/patients/page.tsx".to_string(),
-                "axiom-features.json".to_string(),
-                "axiom-map.json".to_string(),
+                "axon-features.json".to_string(),
+                "axon-map.json".to_string(),
                 "package-lock.json".to_string(),
-                ".axiom/axiom-contracts.json".to_string(),
+                ".axon/axon-contracts.json".to_string(),
             ],
             &existing,
             "rename title on patients page",

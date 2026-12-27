@@ -32,13 +32,13 @@ pub fn is_ignored_or_meta_edit_path(path: &str) -> bool {
     let low = path.trim().replace('\\', "/").to_ascii_lowercase();
     let norm = low.trim_start_matches("./");
     norm.is_empty()
-        || norm.starts_with(".axiom/")
-        || norm == ".axiom"
+        || norm.starts_with(".axon/")
+        || norm == ".axon"
         || matches!(
             norm,
-            "axiom-features.json"
-                | "axiom-map.json"
-                | "axiom-contracts.json"
+            "axon-features.json"
+                | "axon-map.json"
+                | "axon-contracts.json"
                 | "package-lock.json"
                 | "yarn.lock"
                 | "pnpm-lock.yaml"
@@ -191,7 +191,7 @@ fn build_vertical_features(proj_dir: &std::path::Path, deduped_files: &[Value]) 
     }
 
     let mut contracts_by_path: HashMap<String, ContractMeta> = HashMap::new();
-    let contracts_path = proj_dir.join(".axiom").join("axiom-contracts.json");
+    let contracts_path = proj_dir.join(".axon").join("axon-contracts.json");
     if let Ok(raw) = fs::read_to_string(&contracts_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             if let Some(arr) = val.get("files").and_then(|f| f.as_array()) {
@@ -223,7 +223,7 @@ fn build_vertical_features(proj_dir: &std::path::Path, deduped_files: &[Value]) 
     }
 
     let mut map_deps_by_path: HashMap<String, Vec<String>> = HashMap::new();
-    let map_path = proj_dir.join("axiom-map.json");
+    let map_path = proj_dir.join("axon-map.json");
     if let Ok(raw) = fs::read_to_string(&map_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             if let Some(files_obj) = val.get("files").and_then(|f| f.as_object()) {
@@ -521,7 +521,7 @@ fn build_vertical_features(proj_dir: &std::path::Path, deduped_files: &[Value]) 
 }
 
 pub fn format_features_for_router(proj_dir: &std::path::Path, max_chars: usize) -> String {
-    let features_path = proj_dir.join("axiom-features.json");
+    let features_path = proj_dir.join("axon-features.json");
     let Ok(raw) = fs::read_to_string(&features_path) else {
         return String::new();
     };
@@ -628,7 +628,7 @@ pub fn format_reverse_dependents_prompt(
 
     let mut callers: BTreeSet<String> = BTreeSet::new();
 
-    let contracts_path = proj_dir.join(".axiom").join("axiom-contracts.json");
+    let contracts_path = proj_dir.join(".axon").join("axon-contracts.json");
     if let Ok(raw) = fs::read_to_string(&contracts_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             if let Some(files) = val.get("files").and_then(|f| f.as_array()) {
@@ -662,7 +662,7 @@ pub fn format_reverse_dependents_prompt(
     }
 
     if callers.is_empty() {
-        let map_path = proj_dir.join("axiom-map.json");
+        let map_path = proj_dir.join("axon-map.json");
         if let Ok(raw) = fs::read_to_string(&map_path) {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                 if let Some(files_obj) = val.get("files").and_then(|f| f.as_object()) {
@@ -759,7 +759,7 @@ pub fn sync_project_maps_now(
             if p.is_dir() {
                 if !matches!(
                     name.as_str(),
-                    "node_modules" | ".next" | ".expo" | ".expo-verify" | ".expo-e2e-dist" | ".git" | ".axiom" | "dist" | "build" | "target"
+                    "node_modules" | ".next" | ".expo" | ".expo-verify" | ".expo-e2e-dist" | ".git" | ".axon" | "dist" | "build" | "target"
                 ) {
                     stack.push(p);
                 }
@@ -793,9 +793,9 @@ pub fn sync_project_maps_now(
     }
     let _ = crate::orchestrator::generate_axiom_map(proj_dir);
 
-    // Sync `.axiom/metadata.json` directly from the freshly built `axiom-map.json` so both files never drift
+    // Sync `.axon/metadata.json` directly from the freshly built `axon-map.json` so both files never drift
     let mut deps_map = serde_json::Map::new();
-    if let Ok(raw_map) = fs::read_to_string(proj_dir.join("axiom-map.json")) {
+    if let Ok(raw_map) = fs::read_to_string(proj_dir.join("axon-map.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw_map) {
             if let Some(files_obj) = val.get("files").and_then(|f| f.as_object()) {
                 for (path, info) in files_obj {
@@ -808,7 +808,7 @@ pub fn sync_project_maps_now(
             }
         }
     }
-    let axiom_dir = proj_dir.join(".axiom");
+    let axiom_dir = proj_dir.join(".axon");
     let _ = fs::create_dir_all(&axiom_dir);
     let metadata = serde_json::json!({
         "projectId": project_id,
@@ -819,7 +819,7 @@ pub fn sync_project_maps_now(
         let _ = fs::write(axiom_dir.join("metadata.json"), meta_str);
     }
 
-    let proj_name = fs::read_to_string(proj_dir.join("axiom-features.json"))
+    let proj_name = fs::read_to_string(proj_dir.join("axon-features.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|v| v.get("projectName").and_then(|s| s.as_str()).map(|s| s.to_string()))
@@ -829,7 +829,7 @@ pub fn sync_project_maps_now(
     generate_axiom_features_json(proj_dir, &proj_name, &files_specs);
 }
 
-/// Ensures `axiom-map.json` and `.axiom/metadata.json` are up-to-date before editor/healer context assembly.
+/// Ensures `axon-map.json` and `.axon/metadata.json` are up-to-date before editor/healer context assembly.
 /// Pure filesystem mtime check + synchronous Rust harvest (~10-20ms, zero LLM cost).
 pub fn ensure_fresh_project_maps(
     proj_dir: &std::path::Path,
@@ -839,8 +839,8 @@ pub fn ensure_fresh_project_maps(
     if !proj_dir.is_dir() {
         return;
     }
-    let map_path = proj_dir.join("axiom-map.json");
-    let meta_path = proj_dir.join(".axiom").join("metadata.json");
+    let map_path = proj_dir.join("axon-map.json");
+    let meta_path = proj_dir.join(".axon").join("metadata.json");
     let map_mtime = fs::metadata(&map_path).and_then(|m| m.modified()).ok();
     let meta_mtime = fs::metadata(&meta_path).and_then(|m| m.modified()).ok();
     let target_norm = target_rel_path.replace('\\', "/").trim_start_matches("./").to_string();
@@ -1013,7 +1013,7 @@ fn tokenize_symbol_for_match(sym: &str) -> Vec<String> {
         .collect()
 }
 
-/// Validates local `@/...` / `./...` named imports in a candidate TS/JS file against fresh `axiom-map.json`:
+/// Validates local `@/...` / `./...` named imports in a candidate TS/JS file against fresh `axon-map.json`:
 /// - Step A: If an imported symbol doesn't exist in target module `M`, but uniquely exists in another project
 ///   module `P`, deterministically redirects that symbol's import to `P` (0 LLM cost).
 /// - Step B: Otherwise produces a compact (~60-90 token) contract hint showing `M`'s real exports and
@@ -1037,7 +1037,7 @@ pub fn reconcile_and_validate_local_imports_against_maps(
         return unchanged;
     }
 
-    let Ok(raw_map) = fs::read_to_string(proj_dir.join("axiom-map.json")) else {
+    let Ok(raw_map) = fs::read_to_string(proj_dir.join("axon-map.json")) else {
         return unchanged;
     };
     let Ok(map_val) = serde_json::from_str::<Value>(&raw_map) else {
@@ -1371,11 +1371,11 @@ pub fn generate_axiom_features_json(proj_dir: &std::path::Path, project_name: &s
         "totalFiles": deduped_files.len(),
         "features": features,
         "verticalFeatures": vertical_features,
-        "_usage": "This file is used by the Axiom Forge AI editor. Edit 'editableDescription' to change what a feature does."
+        "_usage": "This file is used by the Axon Forge AI editor. Edit 'editableDescription' to change what a feature does."
     });
 
     if let Ok(content) = serde_json::to_string_pretty(&features_map) {
-        let _ = fs::write(proj_dir.join("axiom-features.json"), content);
+        let _ = fs::write(proj_dir.join("axon-features.json"), content);
     }
 }
 
@@ -2134,7 +2134,7 @@ pub async fn editor_ai_edit(
     let is_expo_proj = crate::templates_expo::is_expo_project_dir(&proj_dir);
     let runtime_cfg = get_ollama_runtime_config(&model);
     let aux_budget_chars: usize = if runtime_cfg.num_ctx <= 6144 { 3200 } else { 6400 };
-    let metadata_path = proj_dir.join(".axiom").join("metadata.json");
+    let metadata_path = proj_dir.join(".axon").join("metadata.json");
     let rel_file_path = if let Ok(stripped) = std::path::Path::new(&file_path).strip_prefix(&proj_dir) {
         stripped.to_str().unwrap_or("").replace('\\', "/")
     } else {
@@ -2230,7 +2230,7 @@ pub async fn editor_ai_edit(
 
     if aux_context.chars().count() < aux_budget_chars {
         let mut dep_paths: Vec<String> = Vec::new();
-        if let Ok(map_content) = fs::read_to_string(proj_dir.join("axiom-map.json")) {
+        if let Ok(map_content) = fs::read_to_string(proj_dir.join("axon-map.json")) {
             if let Ok(map_json) = serde_json::from_str::<Value>(&map_content) {
                 if let Some(files_obj) = map_json.get("files").and_then(|f| f.as_object()) {
                     for (p, info) in files_obj {
@@ -2617,7 +2617,7 @@ pub async fn editor_ai_project_edit_opt(
         if let Some(w) = window {
             let _ = w.emit("editor:project-edit-progress", payload);
         } else {
-            println!("__AXIOM_EDIT_PROGRESS__:{}", payload);
+            println!("__AXON_EDIT_PROGRESS__:{}", payload);
         }
     };
 
@@ -2677,7 +2677,7 @@ pub async fn editor_ai_project_edit_opt(
         - For UI, copy, color, styling, or layout tweaks, select ONLY the 1-2 directly relevant UI files (NEVER touch schema.prisma, API routes, or hooks).\n\
         - Include schema/models, API routes, hooks, and UI together ONLY when the request explicitly adds or changes stored data fields, validation, or backend endpoints.\n\
         - If the request adds or modifies user roles or role-based UI views, also include the affected role-sensitive UI files (`dashboard/layout.tsx`, `dashboard/page.tsx`, `account/page.tsx`, or impacted views) so every role's UI is audited and updated.\n\
-        - Never select `axiom-*.json`, `.axiom/*`, or lockfiles.\n\
+        - Never select `axiom-*.json`, `.axon/*`, or lockfiles.\n\
         Respond ONLY with a JSON array of relative file paths.";
     let routing_user_prompt = format!(
         "Project Files:\n{}\n{}\nUser Request: {}\n\nJSON array of files to modify or create:",
@@ -3051,11 +3051,11 @@ mod editor_ai_contract_tests {
         .unwrap();
 
         ensure_fresh_project_maps(&base, "test_proj", "src/components/Navbar.tsx");
-        assert!(base.join("axiom-map.json").is_file(), "axiom-map.json must be created");
-        let meta_raw = fs::read_to_string(base.join(".axiom/metadata.json")).expect("metadata.json must be synced");
+        assert!(base.join("axon-map.json").is_file(), "axon-map.json must be created");
+        let meta_raw = fs::read_to_string(base.join(".axon/metadata.json")).expect("metadata.json must be synced");
         assert!(
             meta_raw.contains("\"src/components/Navbar.tsx\"") && meta_raw.contains("\"src/hooks/useUserTier.ts\""),
-            "metadata.json must stay in sync with axiom-map.json:\n{}",
+            "metadata.json must stay in sync with axon-map.json:\n{}",
             meta_raw
         );
 

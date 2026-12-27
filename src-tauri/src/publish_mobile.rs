@@ -487,7 +487,7 @@ pub async fn run_eas_cli_update(
         .trim()
         .to_string();
     let safe_msg = if safe_msg.is_empty() {
-        "OTA update via Axiom Forge".to_string()
+        "OTA update via Axon Forge".to_string()
     } else {
         safe_msg
     };

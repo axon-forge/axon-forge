@@ -35,7 +35,7 @@ pub fn shared_tauri_target_dir() -> PathBuf {
     let base = crate::project::get_base_dir();
     base.parent()
         .map(|p| p.join("tauri-target-cache"))
-        .unwrap_or_else(|| std::env::temp_dir().join("axiom-forge-tauri-target-cache"))
+        .unwrap_or_else(|| std::env::temp_dir().join("axon-forge-tauri-target-cache"))
 }
 
 fn to_tauri_slug(raw: &str) -> String {

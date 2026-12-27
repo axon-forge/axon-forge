@@ -84,12 +84,12 @@ pub fn find_task_control(id: &str) -> Option<Arc<TaskControl>> {
 }
 
 pub fn get_checkpoint_path(proj_dir: &std::path::Path) -> std::path::PathBuf {
-    proj_dir.join(".axiom").join("generation_state.json")
+    proj_dir.join(".axon").join("generation_state.json")
 }
 
 pub fn load_generation_checkpoint(proj_dir: &std::path::Path) -> Option<Value> {
     let path = get_checkpoint_path(proj_dir);
-    let bak_path = proj_dir.join(".axiom").join("generation_state.json.bak");
+    let bak_path = proj_dir.join(".axon").join("generation_state.json.bak");
 
     for cand in [&path, &bak_path] {
         if cand.exists() {
@@ -1319,11 +1319,11 @@ pub async fn validate_file_with_project_context(
             let roles_mentioned = roles.iter().filter(|r| trimmed.contains(r.as_str())).count();
             let has_role_wiring = trimmed.contains("useState")
                 && trimmed.contains("useEffect")
-                && trimmed.contains("axiom-role-change");
+                && trimmed.contains("axon-role-change");
             if roles_mentioned < 2 || !has_role_wiring {
                 let roles_csv = roles.join(", ");
                 return Err(format!(
-                    "Dashboard overview `{}` must implement reactive multi-role perspective switching for Prisma roles `[{}]`. Store `activeRole` in `useState`, load/listen for `'axiom-role-change'` / `localStorage` `'axiom_active_role_{}'` inside `useEffect` (never read `localStorage` synchronously during render), render interactive role switcher tabs, and show distinct role-scoped KPIs/panels for EACH role (`{}`).",
+                    "Dashboard overview `{}` must implement reactive multi-role perspective switching for Prisma roles `[{}]`. Store `activeRole` in `useState`, load/listen for `'axon-role-change'` / `localStorage` `'axon_active_role_{}'` inside `useEffect` (never read `localStorage` synchronously during render), render interactive role switcher tabs, and show distinct role-scoped KPIs/panels for EACH role (`{}`).",
                     file_path, roles_csv, slug, roles_csv
                 ));
             }
@@ -3107,8 +3107,8 @@ pub fn resolve_app_router_route(rel_path: &str) -> Option<String> {
 pub fn get_project_routes_from_dir(proj_dir: &std::path::Path) -> Vec<(String, String)> {
     let mut routes = Vec::new();
     
-    // 1. Try reading axiom-map.json first if it exists
-    let axiom_map_path = proj_dir.join("axiom-map.json");
+    // 1. Try reading axon-map.json first if it exists
+    let axiom_map_path = proj_dir.join("axon-map.json");
     if axiom_map_path.exists() {
         if let Ok(content) = std::fs::read_to_string(&axiom_map_path) {
             if let Ok(parsed) = serde_json::from_str::<Value>(&content) {
@@ -3196,7 +3196,7 @@ pub fn generate_axiom_map(proj_dir: &std::path::Path) -> Result<(), String> {
                         && name != ".next"
                         && name != "build"
                         && name != "dist"
-                        && name != ".axiom"
+                        && name != ".axon"
                         && name != ".git"
                         && name != "target"
                     {
@@ -3420,7 +3420,7 @@ pub fn generate_axiom_map(proj_dir: &std::path::Path) -> Result<(), String> {
     });
 
     if let Ok(pretty) = serde_json::to_string_pretty(&axiom_map) {
-        let _ = fs::write(proj_dir.join("axiom-map.json"), pretty);
+        let _ = fs::write(proj_dir.join("axon-map.json"), pretty);
     }
 
     Ok(())
@@ -3639,7 +3639,7 @@ Before finalizing navigation, dashboards, or role-gated UI components, execute t
    - ADD: missing role-dedicated sections, moderation/approval queues, admin/management panels, or self-service actions belonging to that role.
    - MODIFY: role-tailored metrics, labels, filters, and data visibility scopes fitting that role's responsibilities.
    - REMOVE / HIDE: privileged admin/financial/destructive controls or irrelevant panels that must NOT appear when operating as another role.
-4. REACTIVE PERSPECTIVE SWITCHING: Synchronize the active role from `useSession()` and interactive Role Switcher events (`axiom-role-change` + persisted local role key inside `useEffect`), so switching roles visibly updates the rendered UI rather than displaying one identical static view."#;
+4. REACTIVE PERSPECTIVE SWITCHING: Synchronize the active role from `useSession()` and interactive Role Switcher events (`axon-role-change` + persisted local role key inside `useEffect`), so switching roles visibly updates the rendered UI rather than displaying one identical static view."#;
 
 pub const METACOGNITIVE_UI_STATE_RULEPACK: &str = r#"METACOGNITIVE UI COMPONENT STATE & INTERACTION PROTOCOL (MANDATORY FOR ALL UI FILES):
 You are writing a React UI component. Before emitting the JSX markup, you MUST follow this strict 3-phase cognitive sequence:
@@ -4343,7 +4343,7 @@ pub fn reconcile_feature_ledger_with_files(
 }
 
 pub fn save_feature_ledger(proj_dir: &std::path::Path, ledger: &FeatureLedger) {
-    let axiom_dir = proj_dir.join(".axiom");
+    let axiom_dir = proj_dir.join(".axon");
     let _ = std::fs::create_dir_all(&axiom_dir);
     if let Ok(json_str) = serde_json::to_string_pretty(ledger) {
         let _ = std::fs::write(axiom_dir.join("feature_ledger.json"), json_str);
@@ -4465,7 +4465,7 @@ pub fn get_project_design_archetype_from_dir(proj_dir: &std::path::Path) -> Stri
     let mut proj_desc = String::new();
     let mut category = String::new();
 
-    let cp_path = proj_dir.join(".axiom").join("generation_state.json");
+    let cp_path = proj_dir.join(".axon").join("generation_state.json");
     if cp_path.exists() {
         if let Ok(content) = fs::read_to_string(&cp_path) {
             if let Ok(val) = serde_json::from_str::<Value>(&content) {
@@ -4475,7 +4475,7 @@ pub fn get_project_design_archetype_from_dir(proj_dir: &std::path::Path) -> Stri
         }
     }
 
-    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = proj_dir.join(".axon").join("live_builder_guide.json");
     if lbg_path.exists() {
         if let Ok(content) = fs::read_to_string(&lbg_path) {
             if let Ok(val) = serde_json::from_str::<Value>(&content) {
@@ -4539,7 +4539,7 @@ pub fn get_project_ux_blueprint_from_dir(proj_dir: &std::path::Path, project_typ
     let mut proj_desc = String::new();
     let mut category = String::new();
 
-    let cp_path = proj_dir.join(".axiom").join("generation_state.json");
+    let cp_path = proj_dir.join(".axon").join("generation_state.json");
     if let Ok(content) = fs::read_to_string(&cp_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&content) {
             proj_name = val.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -4547,7 +4547,7 @@ pub fn get_project_ux_blueprint_from_dir(proj_dir: &std::path::Path, project_typ
         }
     }
 
-    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = proj_dir.join(".axon").join("live_builder_guide.json");
     if let Ok(content) = fs::read_to_string(&lbg_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&content) {
             if let Some(cat) = val.get("projectSpecification").and_then(|s| s.get("category")).and_then(|c| c.as_str()) {
@@ -4662,7 +4662,7 @@ pub fn get_project_database_archetype_from_dir(proj_dir: &std::path::Path) -> St
     let mut proj_desc = String::new();
     let mut category = String::new();
 
-    let cp_path = proj_dir.join(".axiom").join("generation_state.json");
+    let cp_path = proj_dir.join(".axon").join("generation_state.json");
     if cp_path.exists() {
         if let Ok(content) = fs::read_to_string(&cp_path) {
             if let Ok(val) = serde_json::from_str::<Value>(&content) {
@@ -4672,7 +4672,7 @@ pub fn get_project_database_archetype_from_dir(proj_dir: &std::path::Path) -> St
         }
     }
 
-    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = proj_dir.join(".axon").join("live_builder_guide.json");
     if lbg_path.exists() {
         if let Ok(content) = fs::read_to_string(&lbg_path) {
             if let Ok(val) = serde_json::from_str::<Value>(&content) {
@@ -5246,9 +5246,9 @@ pub fn extract_hook_contract(file_path: &str, content: &str) -> Vec<String> {
     hooks
 }
 
-/// Harvests metadata from newly generated files into `.axiom/live_builder_guide.json`.
+/// Harvests metadata from newly generated files into `.axon/live_builder_guide.json`.
 pub fn harvest_file_contract_to_lbg(proj_dir: &std::path::Path, file_path: &str, content: &str) {
-    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = proj_dir.join(".axon").join("live_builder_guide.json");
     let mut lbg: Value = if lbg_path.exists() {
         if let Ok(c) = std::fs::read_to_string(&lbg_path) {
             serde_json::from_str(&c).unwrap_or_else(|_| serde_json::json!({}))
@@ -5319,7 +5319,7 @@ pub fn harvest_file_contract_to_lbg(proj_dir: &std::path::Path, file_path: &str,
     }
 }
 
-/// Harvests and maintains the unified `.axiom/axiom-contracts.json` and `axiom-contracts.json` in real time.
+/// Harvests and maintains the unified `.axon/axon-contracts.json` and `axon-contracts.json` in real time.
 /// Dynamically extracts:
 /// 1. Internal dependencies (imported project files with @/ or relative paths) and external npm packages.
 /// 2. Role (ui-component, page-route, client-hook, api-route, database-schema, layout, config).
@@ -5830,9 +5830,9 @@ pub fn harvest_file_to_axiom_contracts(
     content: &str,
     files_list: &[Value],
 ) {
-    let axiom_dir = proj_dir.join(".axiom");
+    let axiom_dir = proj_dir.join(".axon");
     let _ = std::fs::create_dir_all(&axiom_dir);
-    let contracts_path = axiom_dir.join("axiom-contracts.json");
+    let contracts_path = axiom_dir.join("axon-contracts.json");
 
     let mut contracts_root: Value = if contracts_path.exists() {
         if let Ok(c) = std::fs::read_to_string(&contracts_path) {
@@ -5857,20 +5857,20 @@ pub fn harvest_file_to_axiom_contracts(
 
     if let Ok(pretty) = serde_json::to_string_pretty(&contracts_root) {
         let _ = std::fs::write(&contracts_path, &pretty);
-        let _ = std::fs::write(proj_dir.join("axiom-contracts.json"), &pretty);
+        let _ = std::fs::write(proj_dir.join("axon-contracts.json"), &pretty);
     }
 }
 
 /// Scans all generated/healed project files on disk and writes the up-to-date
-/// `.axiom/axiom-contracts.json` and root `axiom-contracts.json` in a single pass.
+/// `.axon/axon-contracts.json` and root `axon-contracts.json` in a single pass.
 pub fn refresh_axiom_contracts_for_project(
     proj_dir: &std::path::Path,
     project_id: &str,
     files_list: &[Value],
 ) {
-    let axiom_dir = proj_dir.join(".axiom");
+    let axiom_dir = proj_dir.join(".axon");
     let _ = std::fs::create_dir_all(&axiom_dir);
-    let contracts_path = axiom_dir.join("axiom-contracts.json");
+    let contracts_path = axiom_dir.join("axon-contracts.json");
 
     let mut contracts_root = serde_json::json!({
         "version": "1.0",
@@ -5888,7 +5888,7 @@ pub fn refresh_axiom_contracts_for_project(
                     if name != "node_modules"
                         && name != ".next"
                         && name != ".git"
-                        && name != ".axiom"
+                        && name != ".axon"
                         && name != "dist"
                         && name != "build"
                         && name != "target"
@@ -5954,14 +5954,14 @@ pub fn refresh_axiom_contracts_for_project(
 
     if let Ok(pretty) = serde_json::to_string_pretty(&contracts_root) {
         let _ = std::fs::write(&contracts_path, &pretty);
-        let _ = std::fs::write(proj_dir.join("axiom-contracts.json"), &pretty);
+        let _ = std::fs::write(proj_dir.join("axon-contracts.json"), &pretty);
     }
 }
 
-/// Formats cross-file dependency and capability contracts from `.axiom/axiom-contracts.json`
+/// Formats cross-file dependency and capability contracts from `.axon/axon-contracts.json`
 /// into a compact, dependency-prioritized context block for subsequent LLM generations.
 pub fn format_axiom_contracts_prompt(proj_dir: &std::path::Path, current_file_path: &str) -> String {
-    let contracts_path = proj_dir.join(".axiom").join("axiom-contracts.json");
+    let contracts_path = proj_dir.join(".axon").join("axon-contracts.json");
     if !contracts_path.exists() {
         return String::new();
     }
@@ -5998,7 +5998,7 @@ pub fn format_axiom_contracts_prompt(proj_dir: &std::path::Path, current_file_pa
         })
         .unwrap_or_default();
 
-    if let Ok(map_raw) = std::fs::read_to_string(proj_dir.join("axiom-map.json")) {
+    if let Ok(map_raw) = std::fs::read_to_string(proj_dir.join("axon-map.json")) {
         if let Ok(map_val) = serde_json::from_str::<Value>(&map_raw) {
             if let Some(files_obj) = map_val.get("files").and_then(|f| f.as_object()) {
                 for (p, info) in files_obj {
@@ -6146,7 +6146,7 @@ pub fn format_axiom_contracts_prompt(proj_dir: &std::path::Path, current_file_pa
     if lines.is_empty() {
         String::new()
     } else {
-        format!("CROSS-FILE CONTRACTS REGISTRY (.axiom/axiom-contracts.json):\n{}\n", lines.join("\n"))
+        format!("CROSS-FILE CONTRACTS REGISTRY (.axon/axon-contracts.json):\n{}\n", lines.join("\n"))
     }
 }
 
@@ -6260,7 +6260,7 @@ fn parse_lbg_field_name_and_type(raw: &str) -> (String, Option<(String, bool)>) 
 /// - Rejects one-sided broken relations whose target model has neither an opposite relation nor FK,
 /// - Keeps `typedFields` and `fields` consistent by pruning removed relation/undeclared model refs.
 /// Preserves single-model (`models.len() < 2`) partial database contracts unchanged.
-/// Synchronizes `generationPipeline[*].status` inside `.axiom/live_builder_guide.json`
+/// Synchronizes `generationPipeline[*].status` inside `.axon/live_builder_guide.json`
 /// based on completed files (marking phases `completed`, `in_progress`, or `pending`),
 /// or sets all non-empty pipeline phases to `completed` once generation completes (`all_done = true`).
 pub fn sync_live_builder_guide_pipeline_status(
@@ -6268,7 +6268,7 @@ pub fn sync_live_builder_guide_pipeline_status(
     completed_files: &[String],
     all_done: bool,
 ) {
-    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = proj_dir.join(".axon").join("live_builder_guide.json");
     if !lbg_path.is_file() {
         return;
     }
@@ -7261,7 +7261,7 @@ pub fn get_expert_system_prompt_with_semantics(
     }
 
     // Read Live Builder Guide contracts if available
-    let lbg_path = proj_dir.join(".axiom").join("live_builder_guide.json");
+    let lbg_path = proj_dir.join(".axon").join("live_builder_guide.json");
     let lbg_val: Option<Value> = if lbg_path.exists() {
         fs::read_to_string(&lbg_path).ok().and_then(|c| serde_json::from_str::<Value>(&c).ok())
     } else {
@@ -7750,7 +7750,7 @@ pub fn get_expert_system_prompt_with_semantics(
                 prompt.push_str(&format!(
                     "SCOPED MULTI-ROLE DASHBOARD ARCHITECTURE (DETECTED PRISMA ROLES: [{}]):\n\
                      - This application defines multiple user roles (`{}`). Do NOT render one identical static view for every user!\n\
-                     - Resolve the active role from `useSession()` (`(session?.user as any)?.role`) with a live Role Switcher synchronized via `localStorage` (`axiom_active_role_{}`) and `'axiom-role-change'` window CustomEvent, defaulting to `'{}'`.\n\
+                     - Resolve the active role from `useSession()` (`(session?.user as any)?.role`) with a live Role Switcher synchronized via `localStorage` (`axon_active_role_{}`) and `'axon-role-change'` window CustomEvent, defaulting to `'{}'`.\n\
                      - Render an interactive Role Switcher bar (`{}`, etc.) at the top of the dashboard AND conditionally switch/tailor KPI cards, quick actions, and operational sections for EACH role (`{}`).\n\
                      - Every Recharts chart (`BarChart`, `AreaChart`, `LineChart`, `PieChart`) MUST be wrapped in `<div className=\"h-72 w-full\"><ResponsiveContainer width=\"100%\" height=\"100%\">...</ResponsiveContainer></div>`.\n\n",
                     roles_csv, roles_csv, slug, default_role, default_role, roles_csv
@@ -8244,7 +8244,7 @@ export default function RegisterPage() {{
 }
 
 fn is_e2e_pause_active() -> bool {
-    std::env::var("AXIOM_E2E_PAUSE_FILE")
+    std::env::var("AXON_E2E_PAUSE_FILE")
         .ok()
         .map(|p| std::path::Path::new(&p).exists())
         .unwrap_or(false)
@@ -9048,7 +9048,7 @@ export default function RootLayout({
 
 /// Metacognitive local-LLM decision procedure determining whether optional public SaaS/editorial
 /// service routes (`/pricing` and `/blog`) are genuinely necessary for this application archetype.
-/// Persists its decision and rationale to `.axiom/service_intent.json`.
+/// Persists its decision and rationale to `.axon/service_intent.json`.
 pub async fn decide_optional_service_pages_with_llm(
     client: &reqwest::Client,
     proj_dir: &Path,
@@ -9197,9 +9197,9 @@ Respond ONLY with a valid JSON object matching:\n\
         }
     }
 
-    let _ = fs::create_dir_all(proj_dir.join(".axiom"));
+    let _ = fs::create_dir_all(proj_dir.join(".axon"));
     if let Ok(serialized) = serde_json::to_string_pretty(&intent) {
-        let _ = fs::write(proj_dir.join(".axiom/service_intent.json"), serialized);
+        let _ = fs::write(proj_dir.join(".axon/service_intent.json"), serialized);
     }
     debug_log_to_file(format!(
         "[Orchestrator] Metacognitive Intent ({}): domain={} ({}), includePricing={} ({}), includeBlog={} ({})",
@@ -9262,8 +9262,8 @@ pub async fn run_orchestrator_opt(
         });
         if let Some(ref win) = window {
             let _ = win.app_handle().emit("task:progress", payload);
-        } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
-            println!("__AXIOM_PROGRESS__:{}", payload);
+        } else if std::env::var("AXON_E2E_HEADLESS").is_ok() {
+            println!("__AXON_PROGRESS__:{}", payload);
         }
     };
     let emit_live_code = |phase: &str, msg: &str, progress: f64, current_file: &str, file_desc: &str, file_idx: usize, total_files: usize, token_count: usize, live_code: &str| {
@@ -9290,8 +9290,8 @@ pub async fn run_orchestrator_opt(
                 "tokenCount": token_count,
                 "liveCode": live_code
             }));
-        } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() && (token_count == 0 || token_count % 25 == 0) {
-            println!("__AXIOM_PROGRESS__:{}", serde_json::json!({
+        } else if std::env::var("AXON_E2E_HEADLESS").is_ok() && (token_count == 0 || token_count % 25 == 0) {
+            println!("__AXON_PROGRESS__:{}", serde_json::json!({
                 "taskId": task_id,
                 "projectId": project_id,
                 "phase": phase,
@@ -9308,7 +9308,7 @@ pub async fn run_orchestrator_opt(
 
     let proj_dir = get_project_path(&project_id);
     let _ = fs::create_dir_all(&proj_dir);
-    let axiom_dir = proj_dir.join(".axiom");
+    let axiom_dir = proj_dir.join(".axon");
     let _ = fs::create_dir_all(&axiom_dir);
 
     let task_control = find_task_control(&task_id)
@@ -9442,12 +9442,12 @@ pub async fn run_orchestrator_opt(
         });
     } else {
         let api_base = host.as_deref().unwrap_or("https://idea-analyzer-ten.vercel.app");
-        let url = format!("{}/api/axiom/manifest/{}", api_base, manifest_id);
+        let url = format!("{}/api/axon/manifest/{}", api_base, manifest_id);
         
         let mut manifest_opt: Option<Value> = None;
         if let Ok(res) = client.get(&url)
             .header("Authorization", format!("Bearer {}", token))
-            .header("X-Axiom-Version", env!("CARGO_PKG_VERSION"))
+            .header("X-Axon-Version", env!("CARGO_PKG_VERSION"))
             .timeout(std::time::Duration::from_secs(30))
             .send()
             .await
@@ -9457,10 +9457,10 @@ pub async fn run_orchestrator_opt(
                     err_json
                         .get("error")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("Your Axiom Forge Desktop version is too old. Please update before generating.")
+                        .unwrap_or("Your Axon Forge Desktop version is too old. Please update before generating.")
                         .to_string()
                 } else {
-                    "Your Axiom Forge Desktop version is too old. Please update before generating.".to_string()
+                    "Your Axon Forge Desktop version is too old. Please update before generating.".to_string()
                 };
                 debug_log_to_file(format!("[Orchestrator] Server rejected manifest fetch with HTTP 426: {}", err_msg));
                 return Err(format!("DESKTOP_UPDATE_REQUIRED: {}", err_msg));
@@ -9678,7 +9678,7 @@ pub async fn run_orchestrator_opt(
     }
 
     // Load tech version overrides from settings
-    let settings_path = get_base_dir().join("axiom-settings.json");
+    let settings_path = get_base_dir().join("axon-settings.json");
     let settings: Value = if settings_path.exists() {
         let content = fs::read_to_string(&settings_path).unwrap_or_else(|_| "{}".to_string());
         serde_json::from_str(&content).unwrap_or_else(|_| serde_json::json!({}))
@@ -9969,7 +9969,7 @@ pub async fn run_orchestrator_opt(
                                                             "manifest-expansion",
                                                             &format!("AI designing manifest architecture... ({} tokens)", manifest_token_count),
                                                             13.0,
-                                                            ".axiom/manifest.json",
+                                                            ".axon/manifest.json",
                                                             "Expanding project architecture, routes, database models, and UI components",
                                                             0,
                                                             0,
@@ -10368,7 +10368,7 @@ pub async fn run_orchestrator_opt(
     save_generation_checkpoint(&proj_dir, &checkpoint_state);
 
     // Initialize and write the Live Builder Guide (LBG) to disk
-    let axiom_dir = proj_dir.join(".axiom");
+    let axiom_dir = proj_dir.join(".axon");
     let _ = fs::create_dir_all(&axiom_dir);
     let lbg_path = axiom_dir.join("live_builder_guide.json");
     
@@ -10682,7 +10682,7 @@ pub async fn run_orchestrator_opt(
             };
             let role_hint = if is_dashboard_overview && prisma_roles.len() >= 2 {
                 format!(
-                    "\nMulti-Role Requirement: Support interactive role tabs for [{}] using `useState` + `useEffect` listening to `'axiom-role-change'` and `localStorage` key `'axiom_active_role_{}'` (never read localStorage during render), with distinct KPIs/panels per role.",
+                    "\nMulti-Role Requirement: Support interactive role tabs for [{}] using `useState` + `useEffect` listening to `'axon-role-change'` and `localStorage` key `'axon_active_role_{}'` (never read localStorage during render), with distinct KPIs/panels per role.",
                     prisma_roles.join(", "),
                     slug_for_roles
                 )
@@ -11052,7 +11052,7 @@ pub async fn run_orchestrator_opt(
         };
         record_project_llm_zone(&proj_dir, zone);
 
-        if std::env::var("AXIOM_E2E_HEADLESS").ok().as_deref() == Some("1") {
+        if std::env::var("AXON_E2E_HEADLESS").ok().as_deref() == Some("1") {
             let strategy = if was_deterministic {
                 "deterministic"
             } else if scoped_passes == 3 {
@@ -11063,7 +11063,7 @@ pub async fn run_orchestrator_opt(
                 "single-pass"
             };
             println!(
-                "__AXIOM_LLM_METRIC__:{}",
+                "__AXON_LLM_METRIC__:{}",
                 serde_json::json!({
                     "file": file_path,
                     "mode": if was_deterministic { "deterministic" } else { "llm" },
@@ -11255,8 +11255,8 @@ pub async fn run_orchestrator_opt(
             });
             if let Some(ref win) = window {
                 let _ = win.app_handle().emit("task:progress", pause_payload);
-            } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
-                println!("__AXIOM_PROGRESS__:{}", pause_payload);
+            } else if std::env::var("AXON_E2E_HEADLESS").is_ok() {
+                println!("__AXON_PROGRESS__:{}", pause_payload);
             }
 
             unregister_task_control(&task_id, &project_id);
@@ -11353,7 +11353,7 @@ pub async fn run_orchestrator_opt(
 
         // Refresh structural graphs & cross-file contracts BEFORE compiler self-healing so healer gets complete disk state
         if let Err(e) = generate_axiom_map(&proj_dir) {
-            debug_log_to_file(format!("[Axiom Map] Error creating pre-heal axiom-map.json: {}", e));
+            debug_log_to_file(format!("[Axiom Map] Error creating pre-heal axon-map.json: {}", e));
         }
         generate_project_metadata(&proj_dir, &project_id, &files_to_generate);
         generate_axiom_features_json(&proj_dir, name, &files_to_generate);
@@ -11417,7 +11417,7 @@ pub async fn run_orchestrator_opt(
     }
 
     if let Err(e) = generate_axiom_map(&proj_dir) {
-        debug_log_to_file(format!("[Axiom Map] Error creating axiom-map.json: {}", e));
+        debug_log_to_file(format!("[Axiom Map] Error creating axon-map.json: {}", e));
     }
     generate_project_metadata(&proj_dir, &project_id, &files_to_generate);
     generate_axiom_features_json(&proj_dir, name, &files_to_generate);
@@ -11517,8 +11517,8 @@ pub async fn run_orchestrator_opt(
     });
     if let Some(ref win) = window {
         let _ = win.app_handle().emit("task:progress", final_payload);
-    } else if std::env::var("AXIOM_E2E_HEADLESS").is_ok() {
-        println!("__AXIOM_PROGRESS__:{}", final_payload);
+    } else if std::env::var("AXON_E2E_HEADLESS").is_ok() {
+        println!("__AXON_PROGRESS__:{}", final_payload);
     }
 
     Ok(())
@@ -12871,7 +12871,7 @@ export default function DashboardPage() {
             "qwen2.5-coder:7b",
         )
         .await;
-        assert!(res_non_reactive.is_err(), "Non-reactive local role variable without useState/useEffect/axiom-role-change must fail 5e2");
+        assert!(res_non_reactive.is_err(), "Non-reactive local role variable without useState/useEffect/axon-role-change must fail 5e2");
 
         let broken_syntax = r#""use client";
 import React from 'react';
@@ -12906,8 +12906,8 @@ export default function DashboardPage() {
   const [activeRole, setActiveRole] = useState('RESIDENT');
   useEffect(() => {
     const onRole = (e: any) => setActiveRole(e?.detail?.role || 'RESIDENT');
-    window.addEventListener('axiom-role-change', onRole);
-    return () => window.removeEventListener('axiom-role-change', onRole);
+    window.addEventListener('axon-role-change', onRole);
+    return () => window.removeEventListener('axon-role-change', onRole);
   }, []);
   return (
     <div>
@@ -13221,8 +13221,8 @@ pub fn build_scoped_contracts_slice(
         out.push_str(&format!("Valid App Routes:\n{}\n\n", r_trim));
     }
 
-    // 2. Scoped API endpoints & hooks from `.axiom/live_builder_guide.json`
-    let lbg_path = proj_dir.join(".axiom/live_builder_guide.json");
+    // 2. Scoped API endpoints & hooks from `.axon/live_builder_guide.json`
+    let lbg_path = proj_dir.join(".axon/live_builder_guide.json");
     if let Ok(raw) = std::fs::read_to_string(&lbg_path) {
         if let Ok(lbg) = serde_json::from_str::<Value>(&raw) {
             if let Some(endpoints) = lbg
@@ -13416,7 +13416,7 @@ pub fn classify_llm_abstraction_zone(
 }
 
 pub fn record_project_llm_zone(proj_dir: &Path, zone: &str) {
-    let summary_path = proj_dir.join(".axiom").join("llm_zone_summary.json");
+    let summary_path = proj_dir.join(".axon").join("llm_zone_summary.json");
     if let Some(parent) = summary_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -13637,7 +13637,7 @@ pub(crate) fn emit_manifest_planner_metric(
     let prompt_tok = (prompt_chars + 3) / 4;
     let zone = classify_llm_abstraction_zone(prompt_tok, output_tokens, 1, succeeded, false);
     println!(
-        "__AXIOM_LLM_METRIC__:{}",
+        "__AXON_LLM_METRIC__:{}",
         serde_json::json!({
             "file": label,
             "mode": "llm",
