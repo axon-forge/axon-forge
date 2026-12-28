@@ -3471,7 +3471,8 @@ pub const NEXTJS_REACT_RULEPACK: &str = r#"REACT JSX SYNTAX, HOOKS & STYLING RUL
 - FORBIDDEN (v4): `useQuery('metrics', fetchMetrics)`
 - MANDATORY (v5): `useQuery({ queryKey: ['metrics'], queryFn: fetchMetrics })`
 - FORBIDDEN (v4): `useMutation(postTodo)`
-- MANDATORY (v5): `useMutation({ mutationFn: postTodo })`"#;
+- MANDATORY (v5): `useMutation({ mutationFn: postTodo })`
+28. NEXT.JS 14 & REACT 18 PEER COMPATIBILITY: Projects are pinned to `next@14.2.35` and `react@18.2.0`. NEVER install or import Next.js 15/16-only or React 19-only framework adapters (such as `@polar-sh/nextjs`, `next-auth@5`, or `next-intl@4`). For payments and third-party services, use framework-agnostic SDKs (`@polar-sh/sdk`, `stripe`) inside standard Next.js 14 App Router `route.ts` handlers."#;
 
 pub const CONFIG_FILES_RULEPACK: &str = r#"CONFIGURATION & TSCONFIG RULES:
 1. TSCONFIG.JSON CONCISENESS & VALIDITY: `tsconfig.json` MUST be a valid, compact, non-redundant JSON object (maximum 30 lines). NEVER repeat compilerOptions flags or output duplicate keys (`strictNullChecks`, `noImplicitAny`). Redundant repetition loops corrupt the file and crash compilers.
@@ -8374,7 +8375,7 @@ export async function POST(request: Request) {
 pub fn build_default_metamanifest(project_type: &str) -> serde_json::Value {
     if project_type == "nextjs" {
         serde_json::json!({
-            "rootFiles": ["package.json", "tsconfig.json", "next.config.js", "tailwind.config.js", "postcss.config.js", "next-env.d.ts"],
+            "rootFiles": ["package.json", "tsconfig.json", "next.config.js", "tailwind.config.js", "postcss.config.js", "next-env.d.ts", ".npmrc"],
             "rootFilesMoveFromSrc": true,
             "requiredFilesTemplates": [
                 {
@@ -8441,6 +8442,12 @@ pub fn build_default_metamanifest(project_type: &str) -> serde_json::Value {
                     "description": "Next.js configuration.",
                     "language": "javascript",
                     "defaultContent": "/** @type {import('next').NextConfig} */\nconst nextConfig = {\n  reactStrictMode: true,\n  swcMinify: true,\n};\nmodule.exports = nextConfig;"
+                },
+                {
+                    "path": ".npmrc",
+                    "description": "npm configuration ensuring consistent peer dependency resolution on Vercel and CI.",
+                    "language": "ini",
+                    "defaultContent": "# Axon Forge npm peer-dependency compatibility\nlegacy-peer-deps=true\n"
                 },
                 {
                     "path": "src/app/globals.css",
@@ -8818,7 +8825,7 @@ export default function RootLayout({
         })
     } else if project_type == "electron" {
         serde_json::json!({
-            "rootFiles": ["package.json", "tsconfig.json", "next.config.js", "tailwind.config.js", "postcss.config.js", "next-env.d.ts", "main.js", "preload.js"],
+            "rootFiles": ["package.json", "tsconfig.json", "next.config.js", "tailwind.config.js", "postcss.config.js", "next-env.d.ts", ".npmrc", "main.js", "preload.js"],
             "rootFilesMoveFromSrc": true,
             "requiredFilesTemplates": [
                 {
@@ -8884,6 +8891,12 @@ export default function RootLayout({
                     "defaultContent": "/** @type {import('next').NextConfig} */\nconst nextConfig = {\n  reactStrictMode: true,\n  swcMinify: true,\n};\nmodule.exports = nextConfig;"
                 },
                 {
+                    "path": ".npmrc",
+                    "description": "npm configuration ensuring consistent peer dependency resolution on Vercel and CI.",
+                    "language": "ini",
+                    "defaultContent": "# Axon Forge npm peer-dependency compatibility\nlegacy-peer-deps=true\n"
+                },
+                {
                     "path": "src/app/globals.css",
                     "description": "Global CSS file containing Tailwind directives.",
                     "language": "css",
@@ -8923,7 +8936,7 @@ export default function RootLayout({
     } else if crate::templates_tauri::is_tauri_project_type(project_type) {
         let tauri_pkg = crate::templates_tauri::tauri_default_package_merge();
         serde_json::json!({
-            "rootFiles": ["package.json", "tsconfig.json", "next.config.js", "tailwind.config.js", "postcss.config.js", "next-env.d.ts"],
+            "rootFiles": ["package.json", "tsconfig.json", "next.config.js", "tailwind.config.js", "postcss.config.js", "next-env.d.ts", ".npmrc"],
             "rootFilesMoveFromSrc": true,
             "requiredFilesTemplates": [
                 {
@@ -8955,6 +8968,12 @@ export default function RootLayout({
                     "description": "Next.js configuration.",
                     "language": "javascript",
                     "defaultContent": "/** @type {import('next').NextConfig} */\nconst nextConfig = {\n  reactStrictMode: true,\n  swcMinify: true,\n};\nmodule.exports = nextConfig;"
+                },
+                {
+                    "path": ".npmrc",
+                    "description": "npm configuration ensuring consistent peer dependency resolution on Vercel and CI.",
+                    "language": "ini",
+                    "defaultContent": "# Axon Forge npm peer-dependency compatibility\nlegacy-peer-deps=true\n"
                 },
                 {
                     "path": "src/app/globals.css",

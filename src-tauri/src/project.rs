@@ -736,6 +736,25 @@ async fn ensure_git_repo_and_identity(proj_dir: &Path) -> Result<(), String> {
         }
         let _ = run_git_in_dir(proj_dir, &["branch", "-M", "main"]).await;
     }
+    let local_email = run_git_in_dir(proj_dir, &["config", "--local", "user.email"])
+        .await
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let global_email = run_git_in_dir(proj_dir, &["config", "--global", "user.email"])
+        .await
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let has_valid_global_email =
+        !global_email.is_empty() && !global_email.to_lowercase().ends_with("@localhost");
+    if local_email.eq_ignore_ascii_case("axon-forge@localhost") && has_valid_global_email {
+        let _ = run_git_in_dir(proj_dir, &["config", "--local", "--unset-all", "user.email"]).await;
+        let _ = run_git_in_dir(proj_dir, &["config", "--local", "--unset-all", "user.name"]).await;
+    }
+
     let has_email = run_git_in_dir(proj_dir, &["config", "user.email"])
         .await
         .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())

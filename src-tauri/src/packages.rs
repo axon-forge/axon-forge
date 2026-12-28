@@ -20,7 +20,7 @@ pub fn ensure_packages_db_exists() -> std::path::PathBuf {
     let mut needs_write = !db_path.exists();
     if db_path.exists() {
         if let Ok(content) = std::fs::read_to_string(&db_path) {
-            if !content.contains("\"dbVersion\": 8") {
+            if !content.contains("\"dbVersion\": 9") {
                 needs_write = true;
             }
         }
@@ -28,7 +28,7 @@ pub fn ensure_packages_db_exists() -> std::path::PathBuf {
     
     if needs_write {
         let default_db = serde_json::json!({
-            "dbVersion": 8,
+            "dbVersion": 9,
             "packages": [
                 {
                     "name": "resend",
@@ -342,6 +342,17 @@ pub fn ensure_packages_db_exists() -> std::path::PathBuf {
                     "importExamples": ["import { io } from 'socket.io-client';"],
                     "compatibility": {},
                     "bestPractices": "Guard `io(process.env.NEXT_PUBLIC_SOCKET_URL || '')` inside `useEffect` in `'use client'` components, skip auto-connect or fall back gracefully to HTTP polling when `NEXT_PUBLIC_SOCKET_URL` is unset, and call `socket.disconnect()` on cleanup."
+                },
+                {
+                    "name": "@polar-sh/sdk",
+                    "version": "^0.49.0",
+                    "aliases": [],
+                    "importExamples": ["import { Polar } from '@polar-sh/sdk';"],
+                    "compatibility": {
+                        "node": ">=18.0.0",
+                        "next": ">=14.0.0"
+                    },
+                    "bestPractices": "Use framework-agnostic `@polar-sh/sdk` directly inside standard Next.js 14 App Router `route.ts` handlers instead of `@polar-sh/nextjs` (which requires Next.js 15/16 peer dependencies). Instantiate `new Polar({ accessToken: process.env.POLAR_ACCESS_TOKEN || '' })` server-side only."
                 }
             ]
         });
@@ -828,6 +839,172 @@ fn collect_safe_expo_external_imports(proj_dir: &std::path::Path) -> std::collec
     found
 }
 
+/// Ensures `<proj_dir>/.npmrc` configures `legacy-peer-deps=true` idempotently.
+/// Preserves existing lines and leaves any explicit `legacy-peer-deps=...` setting untouched.
+/// Returns `Ok(true)` if `.npmrc` was created or updated, `Ok(false)` if already configured.
+pub fn ensure_legacy_peer_deps_npmrc(proj_dir: &std::path::Path) -> Result<bool, String> {
+    let npmrc_path = proj_dir.join(".npmrc");
+    let existing = std::fs::read_to_string(&npmrc_path).unwrap_or_default();
+    let has_legacy_peer_deps = existing.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with(';')
+            && trimmed.split('=').next().map(|k| k.trim()) == Some("legacy-peer-deps")
+    });
+    if has_legacy_peer_deps {
+        return Ok(false);
+    }
+    let updated = if existing.is_empty() {
+        "# Axon Forge npm peer-dependency compatibility\nlegacy-peer-deps=true\n".to_string()
+    } else {
+        let mut next = existing;
+        if !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str("legacy-peer-deps=true\n");
+        next
+    };
+    std::fs::write(&npmrc_path, updated).map_err(|e| format!("Failed writing .npmrc: {}", e))?;
+    Ok(true)
+}
+
+fn extract_major_version(spec: &str) -> Option<u32> {
+    let mut started = false;
+    let mut digits = String::new();
+    for ch in spec.chars() {
+        if ch.is_ascii_digit() {
+            started = true;
+            digits.push(ch);
+        } else if started {
+            break;
+        }
+    }
+    digits.parse::<u32>().ok()
+}
+
+fn peer_range_excludes_major(range: &str, installed_major: u32) -> bool {
+    let trimmed = range.trim();
+    if trimmed.is_empty() || trimmed == "*" || trimmed.eq_ignore_ascii_case("latest") {
+        return false;
+    }
+    let mut parsed_any = false;
+    for raw_branch in trimmed.split("||") {
+        let branch = raw_branch.trim();
+        if branch.is_empty() {
+            continue;
+        }
+        if branch == "*" || branch.eq_ignore_ascii_case("latest") {
+            return false;
+        }
+        if let Some(rest) = branch.strip_prefix(">=") {
+            if let Some(maj) = extract_major_version(rest) {
+                parsed_any = true;
+                if installed_major >= maj {
+                    return false;
+                }
+            }
+        } else if let Some(rest) = branch.strip_prefix('>') {
+            if let Some(maj) = extract_major_version(rest) {
+                parsed_any = true;
+                if installed_major > maj {
+                    return false;
+                }
+            }
+        } else if let Some(rest) = branch.strip_prefix("<=") {
+            if let Some(maj) = extract_major_version(rest) {
+                parsed_any = true;
+                if installed_major <= maj {
+                    return false;
+                }
+            }
+        } else if let Some(rest) = branch.strip_prefix('<') {
+            if let Some(maj) = extract_major_version(rest) {
+                parsed_any = true;
+                if installed_major < maj {
+                    return false;
+                }
+            }
+        } else if let Some(maj) = extract_major_version(branch) {
+            parsed_any = true;
+            if installed_major == maj {
+                return false;
+            }
+        }
+    }
+    parsed_any
+}
+
+/// Checks installed direct dependencies' `peerDependencies.next` and `peerDependencies.react`
+/// against the project's pinned `next` and `react` major versions.
+pub fn detect_nextjs_peer_mismatches(proj_dir: &std::path::Path) -> Vec<String> {
+    let pkg_path = proj_dir.join("package.json");
+    let Ok(raw) = std::fs::read_to_string(&pkg_path) else {
+        return Vec::new();
+    };
+    let Ok(pkg_json) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(deps) = pkg_json.get("dependencies").and_then(|d| d.as_object()) else {
+        return Vec::new();
+    };
+
+    let next_ver = deps.get("next").and_then(|v| v.as_str()).unwrap_or("");
+    let next_major = extract_major_version(next_ver);
+    let react_ver = deps.get("react").and_then(|v| v.as_str()).unwrap_or("");
+    let react_major = extract_major_version(react_ver);
+    if next_major.is_none() && react_major.is_none() {
+        return Vec::new();
+    }
+
+    let mut dep_names: Vec<&str> = deps
+        .keys()
+        .map(|k| k.as_str())
+        .filter(|k| !matches!(*k, "next" | "react" | "react-dom"))
+        .collect();
+    dep_names.sort();
+
+    let mut warnings = Vec::new();
+    for dep in dep_names {
+        let dep_pkg_path = proj_dir.join("node_modules").join(dep).join("package.json");
+        let Ok(dep_raw) = std::fs::read_to_string(&dep_pkg_path) else {
+            continue;
+        };
+        let Ok(dep_json) = serde_json::from_str::<Value>(&dep_raw) else {
+            continue;
+        };
+        let Some(peers) = dep_json.get("peerDependencies").and_then(|p| p.as_object()) else {
+            continue;
+        };
+        let dep_ver = dep_json
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+
+        if let (Some(maj), Some(peer_next)) =
+            (next_major, peers.get("next").and_then(|v| v.as_str()))
+        {
+            if peer_range_excludes_major(peer_next, maj) {
+                warnings.push(format!(
+                    "{}@{} declares peerDependencies.next=\"{}\" (project uses next@{})",
+                    dep, dep_ver, peer_next, next_ver
+                ));
+            }
+        }
+        if let (Some(maj), Some(peer_react)) =
+            (react_major, peers.get("react").and_then(|v| v.as_str()))
+        {
+            if peer_range_excludes_major(peer_react, maj) {
+                warnings.push(format!(
+                    "{}@{} declares peerDependencies.react=\"{}\" (project uses react@{})",
+                    dep, dep_ver, peer_react, react_ver
+                ));
+            }
+        }
+    }
+    warnings
+}
+
 pub fn repair_package_json_dependencies(proj_dir: &std::path::Path) {
     let pkg_path = proj_dir.join("package.json");
     if !pkg_path.exists() {
@@ -1109,6 +1286,7 @@ pub fn repair_package_json_dependencies(proj_dir: &std::path::Path) {
                 let is_nextjs_proj = is_nextjs_proj || has_next_dep;
 
                 if is_nextjs_proj {
+                    let _ = ensure_legacy_peer_deps_npmrc(proj_dir);
                     let scripts = pkg_obj.entry("scripts").or_insert(serde_json::json!({}));
                     if let Some(scripts_obj) = scripts.as_object_mut() {
                         for (k, v) in [("dev", "next dev"), ("build", "next build"), ("start", "next start")] {
@@ -2868,6 +3046,13 @@ pub async fn run_npm_install_with_auto_healing_opt(
                 }
                 emit_log(&format!("> {} install completed successfully.\n", active_tool), false);
                 lock_installed_dependencies(&pkg_path);
+                let peer_warnings = detect_nextjs_peer_mismatches(proj_dir);
+                if !peer_warnings.is_empty() {
+                    let _ = ensure_legacy_peer_deps_npmrc(proj_dir);
+                    for w in peer_warnings {
+                        emit_log(&format!("> [peer-compat warn] {}\n", w), false);
+                    }
+                }
                 return NpmInstallOutcome::Installed;
             }
             Ok(exit_status) => {

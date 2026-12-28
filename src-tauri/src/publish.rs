@@ -257,6 +257,18 @@ pub struct PublishResult {
     pub eas_qr_url: Option<String>,
     #[serde(default)]
     pub eas_update_url: Option<String>,
+    #[serde(default)]
+    pub health_check: Option<HealthCheckResult>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthCheckResult {
+    pub checked: bool,
+    pub ok: bool,
+    pub http_status: Option<u16>,
+    pub db_status: String,
+    pub message: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -407,11 +419,275 @@ pub fn extract_safe_local_env_vars(proj_dir: &Path) -> HashMap<String, String> {
     vars
 }
 
+/// Ensures a safe serverless Prisma build script (`scripts/axon-prisma-build.cjs`) exists
+/// and is wired into `package.json`'s `build` script.
+///
+/// The script always runs `prisma generate`. It runs `prisma migrate deploy` (if migrations exist)
+/// or `prisma db push --skip-generate` ONLY when `DATABASE_URL` is present AND either `VERCEL=1`
+/// or `AXON_AUTO_PRISMA_SYNC=1` (so Docker VPS builds and local offline builds are unaffected).
+/// If `DIRECT_URL` is unset and Vercel's `DATABASE_URL_UNPOOLED` is present, it bridges the two.
+pub fn ensure_prisma_build_script(proj_dir: &Path) -> Result<bool, String> {
+    if !proj_dir.join("prisma").join("schema.prisma").is_file() {
+        return Ok(false);
+    }
+    let mut changed = false;
+
+    let scripts_dir = proj_dir.join("scripts");
+    let script_path = scripts_dir.join("axon-prisma-build.cjs");
+    let script_content = concat!(
+        "const { execSync } = require('child_process');\n",
+        "const fs = require('fs');\n",
+        "const path = require('path');\n\n",
+        "execSync('npx prisma generate', { stdio: 'inherit' });\n\n",
+        "const shouldSync =\n",
+        "  Boolean(process.env.DATABASE_URL) &&\n",
+        "  (process.env.VERCEL === '1' || process.env.AXON_AUTO_PRISMA_SYNC === '1');\n\n",
+        "if (shouldSync) {\n",
+        "  const env = { ...process.env };\n",
+        "  if (!env.DIRECT_URL && env.DATABASE_URL_UNPOOLED) {\n",
+        "    env.DIRECT_URL = env.DATABASE_URL_UNPOOLED;\n",
+        "  }\n",
+        "  const migDir = path.join(process.cwd(), 'prisma', 'migrations');\n",
+        "  let hasMigrations = false;\n",
+        "  try {\n",
+        "    hasMigrations = fs.readdirSync(migDir, { withFileTypes: true }).some((d) => d.isDirectory());\n",
+        "  } catch {}\n",
+        "  const syncCmd = hasMigrations\n",
+        "    ? 'npx prisma migrate deploy'\n",
+        "    : 'npx prisma db push --skip-generate';\n",
+        "  try {\n",
+        "    console.log(`[axon-prisma-build] Running: ${syncCmd}`);\n",
+        "    execSync(syncCmd, { stdio: 'inherit', env });\n",
+        "  } catch (err) {\n",
+        "    console.warn('[axon-prisma-build] Schema sync skipped/failed:', err && err.message ? err.message : err);\n",
+        "  }\n",
+        "}\n",
+    );
+
+    let existing_script = fs::read_to_string(&script_path).unwrap_or_default();
+    if existing_script != script_content {
+        fs::create_dir_all(&scripts_dir)
+            .map_err(|e| format!("Failed creating scripts directory: {}", e))?;
+        fs::write(&script_path, script_content)
+            .map_err(|e| format!("Failed writing scripts/axon-prisma-build.cjs: {}", e))?;
+        changed = true;
+    }
+
+    let pkg_path = proj_dir.join("package.json");
+    if pkg_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&pkg_path) {
+            if let Ok(mut pkg) = serde_json::from_str::<Value>(&raw) {
+                let mut pkg_changed = false;
+                if pkg.get("scripts").is_none() {
+                    if let Some(obj) = pkg.as_object_mut() {
+                        obj.insert("scripts".to_string(), json!({}));
+                    }
+                }
+                if let Some(scripts) = pkg.get_mut("scripts").and_then(|s| s.as_object_mut()) {
+                    let postinstall = scripts
+                        .get("postinstall")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !postinstall.contains("prisma generate") {
+                        scripts.insert("postinstall".to_string(), json!("prisma generate"));
+                        pkg_changed = true;
+                    }
+                    let build_cmd = scripts
+                        .get("build")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("next build");
+                    if build_cmd.contains("next build") && !build_cmd.contains("axon-prisma-build.cjs") {
+                        let next_build = if let Some(idx) = build_cmd.find("next build") {
+                            let tail = &build_cmd[idx..];
+                            format!("node scripts/axon-prisma-build.cjs && {}", tail)
+                        } else {
+                            "node scripts/axon-prisma-build.cjs && next build".to_string()
+                        };
+                        scripts.insert("build".to_string(), json!(next_build));
+                        pkg_changed = true;
+                    }
+                }
+                if pkg_changed {
+                    if let Ok(pretty) = serde_json::to_string_pretty(&pkg) {
+                        fs::write(&pkg_path, pretty)
+                            .map_err(|e| format!("Failed writing package.json: {}", e))?;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(changed)
+}
+
+/// Auto-scaffolds `src/app/api/health/route.ts` if the project uses Next.js App Router
+/// and doesn't already provide a `/api/health` route handler.
+fn ensure_health_route(proj_dir: &Path, has_prisma: bool) -> Result<bool, String> {
+    let app_dir = proj_dir.join("src").join("app");
+    if !app_dir.is_dir() {
+        return Ok(false);
+    }
+    let health_dir = app_dir.join("api").join("health");
+    if health_dir.join("route.ts").is_file() || health_dir.join("route.js").is_file() {
+        return Ok(false);
+    }
+    fs::create_dir_all(&health_dir)
+        .map_err(|e| format!("Failed creating src/app/api/health: {}", e))?;
+
+    let content = if has_prisma {
+        let prisma_init = if proj_dir.join("src").join("lib").join("prisma.ts").is_file() {
+            "import { prisma } from '@/lib/prisma';\n"
+        } else {
+            "import { PrismaClient } from '@prisma/client';\nconst globalForPrisma = globalThis as unknown as { __axonHealthPrisma?: PrismaClient };\nconst prisma = globalForPrisma.__axonHealthPrisma ?? new PrismaClient();\nif (process.env.NODE_ENV !== 'production') globalForPrisma.__axonHealthPrisma = prisma;\n"
+        };
+        format!(
+            concat!(
+                "export const dynamic = 'force-dynamic';\n",
+                "import {{ NextResponse }} from 'next/server';\n",
+                "{prisma_init}\n",
+                "export async function GET() {{\n",
+                "  if (!process.env.DATABASE_URL) {{\n",
+                "    return NextResponse.json(\n",
+                "      {{ ok: true, db: 'not_configured', message: 'DATABASE_URL is not configured' }},\n",
+                "      {{ status: 200 }}\n",
+                "    );\n",
+                "  }}\n",
+                "  try {{\n",
+                "    await prisma.$queryRawUnsafe('SELECT 1');\n",
+                "    return NextResponse.json(\n",
+                "      {{ ok: true, db: 'connected', message: 'App and database are healthy' }},\n",
+                "      {{ status: 200 }}\n",
+                "    );\n",
+                "  }} catch (err: any) {{\n",
+                "    return NextResponse.json(\n",
+                "      {{ ok: false, db: 'error', message: String(err?.message || err).slice(0, 200) }},\n",
+                "      {{ status: 503 }}\n",
+                "    );\n",
+                "  }}\n",
+                "}}\n"
+            ),
+            prisma_init = prisma_init
+        )
+    } else {
+        concat!(
+            "export const dynamic = 'force-dynamic';\n",
+            "import { NextResponse } from 'next/server';\n\n",
+            "export async function GET() {\n",
+            "  return NextResponse.json(\n",
+            "    { ok: true, db: 'not_applicable', message: 'App is healthy' },\n",
+            "    { status: 200 }\n",
+            "  );\n",
+            "}\n",
+        )
+        .to_string()
+    };
+
+    fs::write(health_dir.join("route.ts"), content)
+        .map_err(|e| format!("Failed writing src/app/api/health/route.ts: {}", e))?;
+    Ok(true)
+}
+
+/// Probes `{base_url}/api/health` after deployment completes across Vercel, VPS, Coolify, and Fly.io.
+pub async fn run_post_deploy_health_check_at(
+    client: &reqwest::Client,
+    base_url: &str,
+    has_prisma: bool,
+    max_attempts: usize,
+) -> HealthCheckResult {
+    let url = format!("{}/api/health", base_url.trim_end_matches('/'));
+    let attempts = max_attempts.max(1);
+    let mut last_status: Option<u16> = None;
+    let mut last_err = String::new();
+
+    for attempt in 0..attempts {
+        match client.get(&url).timeout(Duration::from_secs(10)).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                last_status = Some(status.as_u16());
+                let body = resp.text().await.unwrap_or_default();
+
+                if let Ok(json_body) = serde_json::from_str::<Value>(&body) {
+                    let ok = json_body
+                        .get("ok")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(status.is_success());
+                    let db_status = json_body
+                        .get("db")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(if has_prisma { "unknown" } else { "not_applicable" })
+                        .to_string();
+                    let message = json_body
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(if ok { "Healthy" } else { "Health check failed" })
+                        .to_string();
+                    if status.is_server_error() && attempt + 1 < attempts {
+                        last_err = message;
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        continue;
+                    }
+                    return HealthCheckResult {
+                        checked: true,
+                        ok,
+                        http_status: Some(status.as_u16()),
+                        db_status,
+                        message,
+                    };
+                }
+
+                if status.is_success() {
+                    return HealthCheckResult {
+                        checked: true,
+                        ok: true,
+                        http_status: Some(status.as_u16()),
+                        db_status: if has_prisma {
+                            "unknown".to_string()
+                        } else {
+                            "not_applicable".to_string()
+                        },
+                        message: "Health endpoint responded HTTP 200".to_string(),
+                    };
+                }
+
+                last_err = format!("HTTP {}", status);
+                if status.is_server_error() && attempt + 1 < attempts {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+                return HealthCheckResult {
+                    checked: true,
+                    ok: false,
+                    http_status: Some(status.as_u16()),
+                    db_status: "unreachable".to_string(),
+                    message: format!("Health check returned HTTP {}", status),
+                };
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt + 1 < attempts {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+    }
+
+    HealthCheckResult {
+        checked: true,
+        ok: false,
+        http_status: last_status,
+        db_status: "unreachable".to_string(),
+        message: format!("Health check could not reach {}: {}", url, last_err),
+    }
+}
+
 /// Ensures the generated project is safe and ready to push to GitHub and build on Vercel:
 /// 1. Writes/augments `.gitignore` so `node_modules`, `.next`, `.env*`, and `.axon` are never pushed.
 /// 2. Ensures `package.json` runs `prisma generate` on `postinstall` and before `next build` when Prisma exists,
 ///    and strips broken LLM `peerDependencies`.
-/// 3. Ensures App Router `src/app/api/**/route.ts` files declare `export const dynamic = 'force-dynamic';`
+/// 3. Ensures `.npmrc` configures `legacy-peer-deps=true` when `package.json` exists so Vercel's `npm install`
+///    matches local/Docker `--legacy-peer-deps` resolution (e.g. packages with Next.js 15/16 peer ranges).
+/// 4. Ensures App Router `src/app/api/**/route.ts` files declare `export const dynamic = 'force-dynamic';`
 ///    so Next.js 14 does not statically prerender DB API routes during Vercel build.
 pub fn prepare_project_for_vercel_publish(proj_dir: &Path) -> Result<Vec<String>, String> {
     let mut notes = Vec::new();
@@ -466,29 +742,6 @@ pub fn prepare_project_for_vercel_publish(proj_dir: &Path) -> Result<Vec<String>
         if let Ok(raw) = fs::read_to_string(&pkg_path) {
             if let Ok(mut pkg) = serde_json::from_str::<Value>(&raw) {
                 let mut pkg_changed = false;
-                if has_prisma {
-                    if let Some(scripts) = pkg.get_mut("scripts").and_then(|s| s.as_object_mut()) {
-                        let postinstall = scripts
-                            .get("postinstall")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if !postinstall.contains("prisma generate") {
-                            scripts.insert("postinstall".to_string(), json!("prisma generate"));
-                            pkg_changed = true;
-                        }
-                        let build_cmd = scripts
-                            .get("build")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("next build");
-                        if build_cmd.contains("next build") && !build_cmd.contains("prisma generate") {
-                            scripts.insert(
-                                "build".to_string(),
-                                json!(format!("prisma generate && {}", build_cmd)),
-                            );
-                            pkg_changed = true;
-                        }
-                    }
-                }
                 if pkg.get("peerDependencies").is_some() {
                     if let Some(obj) = pkg.as_object_mut() {
                         obj.remove("peerDependencies");
@@ -498,11 +751,25 @@ pub fn prepare_project_for_vercel_publish(proj_dir: &Path) -> Result<Vec<String>
                 if pkg_changed {
                     if let Ok(pretty) = serde_json::to_string_pretty(&pkg) {
                         let _ = fs::write(&pkg_path, pretty);
-                        notes.push("Updated package.json for Vercel Prisma build".to_string());
+                        notes.push("Removed broken peerDependencies from package.json".to_string());
                     }
                 }
             }
         }
+
+        if has_prisma && ensure_prisma_build_script(proj_dir)? {
+            notes.push("Configured scripts/axon-prisma-build.cjs for safe serverless Prisma sync".to_string());
+        }
+
+        // 2b. Ensure .npmrc sets legacy-peer-deps=true so Vercel npm install doesn't fail with ERESOLVE
+        if crate::packages::ensure_legacy_peer_deps_npmrc(proj_dir)? {
+            notes.push("Configured .npmrc (legacy-peer-deps=true) for Vercel npm install".to_string());
+        }
+    }
+
+    // 2c. Ensure /api/health route exists for post-deploy verification across all providers
+    if ensure_health_route(proj_dir, has_prisma)? {
+        notes.push("Added /api/health endpoint for post-deploy verification".to_string());
     }
 
     // 3. Ensure Next.js App Router API routes declare `export const dynamic = 'force-dynamic';`
@@ -610,6 +877,54 @@ async fn run_git_cmd(proj_dir: &Path, args: &[&str]) -> Result<String, String> {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         Err(if !stderr.is_empty() { stderr } else { stdout })
+    }
+}
+
+/// Resolves a GitHub-recognized commit author `(name, email)` that Vercel accepts.
+/// Never falls back to invalid `@localhost` addresses.
+fn resolve_github_commit_identity(gh_user: &Value, gh_username: &str) -> (String, String) {
+    let name = gh_user
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(gh_username)
+        .to_string();
+    let email = gh_user
+        .get("email")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.to_lowercase().ends_with("@localhost"))
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            if let Some(id) = gh_user.get("id").and_then(|v| v.as_u64()) {
+                format!("{}+{}@users.noreply.github.com", id, gh_username)
+            } else {
+                format!("{}@users.noreply.github.com", gh_username)
+            }
+        });
+    (name, email)
+}
+
+async fn configure_git_identity_for_github(
+    proj_dir: &Path,
+    gh_user: &Value,
+    gh_username: &str,
+) {
+    let global_email = run_git_cmd(proj_dir, &["config", "--global", "user.email"])
+        .await
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let has_valid_global_email =
+        !global_email.is_empty() && !global_email.to_lowercase().ends_with("@localhost");
+    if has_valid_global_email {
+        let _ = run_git_cmd(proj_dir, &["config", "--local", "--unset-all", "user.email"]).await;
+        let _ = run_git_cmd(proj_dir, &["config", "--local", "--unset-all", "user.name"]).await;
+    } else {
+        let (name, email) = resolve_github_commit_identity(gh_user, gh_username);
+        let _ = run_git_cmd(proj_dir, &["config", "user.email", &email]).await;
+        let _ = run_git_cmd(proj_dir, &["config", "user.name", &name]).await;
     }
 }
 
@@ -786,46 +1101,8 @@ pub fn ensure_vercel_prisma_readiness(proj_dir: &Path, use_direct_url: bool) -> 
         }
     }
 
-    let pkg_path = proj_dir.join("package.json");
-    if pkg_path.is_file() {
-        if let Ok(raw) = fs::read_to_string(&pkg_path) {
-            if let Ok(mut pkg) = serde_json::from_str::<Value>(&raw) {
-                let mut changed = false;
-                if pkg.get("scripts").is_none() {
-                    if let Some(obj) = pkg.as_object_mut() {
-                        obj.insert("scripts".to_string(), json!({}));
-                    }
-                }
-                if let Some(scripts) = pkg.get_mut("scripts").and_then(|s| s.as_object_mut()) {
-                    let postinstall = scripts
-                        .get("postinstall")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if !postinstall.contains("prisma generate") {
-                        scripts.insert("postinstall".to_string(), json!("prisma generate"));
-                        changed = true;
-                    }
-                    let build_cmd = scripts
-                        .get("build")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("next build");
-                    if build_cmd.contains("next build") && !build_cmd.contains("prisma generate") {
-                        scripts.insert(
-                            "build".to_string(),
-                            json!(format!("prisma generate && {}", build_cmd)),
-                        );
-                        changed = true;
-                    }
-                }
-                if changed {
-                    if let Ok(pretty) = serde_json::to_string_pretty(&pkg) {
-                        if fs::write(&pkg_path, pretty).is_ok() {
-                            notes.push("Ensured prisma generate in package.json scripts".to_string());
-                        }
-                    }
-                }
-            }
-        }
+    if let Ok(true) = ensure_prisma_build_script(proj_dir) {
+        notes.push("Ensured prisma generate & safe sync in scripts/axon-prisma-build.cjs".to_string());
     }
 
     notes
@@ -1540,6 +1817,7 @@ pub async fn publish_project_fullstack(
                 eas_build_url: None,
                 eas_qr_url: None,
                 eas_update_url: None,
+                health_check: None,
             });
         }
 
@@ -1607,8 +1885,7 @@ pub async fn publish_project_fullstack(
             run_git_cmd(&proj_dir, &["init"]).await?;
             let _ = run_git_cmd(&proj_dir, &["branch", "-M", "main"]).await;
         }
-        let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axon-forge@localhost"]).await;
-        let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axon Forge"]).await;
+        configure_git_identity_for_github(&proj_dir, &gh_user, &gh_username).await;
         let _ = run_git_cmd(&proj_dir, &["rm", "--cached", "--ignore-unmatch", ".env", ".env.local"]).await;
         run_git_cmd(&proj_dir, &["add", "-A"]).await?;
         let commit_msg = format!("Axon Forge — Desktop Release {}", tag_name);
@@ -1681,6 +1958,7 @@ pub async fn publish_project_fullstack(
             eas_build_url: None,
             eas_qr_url: None,
             eas_update_url: None,
+            health_check: None,
         });
     }
 
@@ -1805,8 +2083,7 @@ pub async fn publish_project_fullstack(
                 run_git_cmd(&proj_dir, &["init"]).await?;
                 let _ = run_git_cmd(&proj_dir, &["branch", "-M", "main"]).await;
             }
-            let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axon-forge@localhost"]).await;
-            let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axon Forge"]).await;
+            configure_git_identity_for_github(&proj_dir, &gh_user, &gh_username).await;
             let _ = run_git_cmd(&proj_dir, &["rm", "--cached", "--ignore-unmatch", ".env", ".env.local"]).await;
             run_git_cmd(&proj_dir, &["add", "-A"]).await?;
             let _ = run_git_cmd(&proj_dir, &["commit", "-m", &format!("Axon Forge — Mobile Release {}", tag_name)]).await;
@@ -1875,6 +2152,7 @@ pub async fn publish_project_fullstack(
                 eas_build_url: None,
                 eas_qr_url: None,
                 eas_update_url: None,
+                health_check: None,
             });
         }
 
@@ -1933,6 +2211,7 @@ pub async fn publish_project_fullstack(
                 eas_build_url: None,
                 eas_qr_url: qr_url,
                 eas_update_url: update_url,
+                health_check: None,
             });
         }
 
@@ -1993,6 +2272,7 @@ pub async fn publish_project_fullstack(
             eas_build_url: build_url,
             eas_qr_url: qr_url,
             eas_update_url: None,
+            health_check: None,
         });
     }
 
@@ -2227,8 +2507,7 @@ pub async fn publish_project_fullstack(
         run_git_cmd(&proj_dir, &["init"]).await?;
         let _ = run_git_cmd(&proj_dir, &["branch", "-M", "main"]).await;
     }
-    let _ = run_git_cmd(&proj_dir, &["config", "user.email", "axon-forge@localhost"]).await;
-    let _ = run_git_cmd(&proj_dir, &["config", "user.name", "Axon Forge"]).await;
+    configure_git_identity_for_github(&proj_dir, &gh_user, &gh_username).await;
     // Untrack any accidentally committed env files so secrets never leak to GitHub
     let _ = run_git_cmd(&proj_dir, &["rm", "--cached", "--ignore-unmatch", ".env", ".env.local"]).await;
     run_git_cmd(&proj_dir, &["add", "-A"]).await?;
@@ -2713,6 +2992,12 @@ pub async fn publish_project_fullstack(
             state.domain_verified = domain_verified;
         }
 
+        emit_progress("health", 96, "Verifying live app & database health (/api/health)...");
+        let hc = run_post_deploy_health_check_at(&client, &deploy_url, has_prisma, 3).await;
+        if !hc.ok || hc.db_status == "not_configured" {
+            warnings.push(format!("Health check (/api/health): {} ({})", hc.message, hc.db_status));
+        }
+
         state.deploy_provider = Some(provider.clone());
         state.deploy_url = Some(deploy_url.clone());
         state.updated_at = Some(chrono::Utc::now().to_rfc3339());
@@ -2743,6 +3028,7 @@ pub async fn publish_project_fullstack(
             eas_build_url: None,
             eas_qr_url: None,
             eas_update_url: None,
+            health_check: Some(hc),
         });
     }
 
@@ -2954,6 +3240,12 @@ pub async fn publish_project_fullstack(
         }
     }
 
+    emit_progress("health", 96, "Verifying live app & database health (/api/health)...");
+    let hc = run_post_deploy_health_check_at(&client, &deploy_url, has_prisma, 3).await;
+    if !hc.ok || hc.db_status == "not_configured" {
+        warnings.push(format!("Health check (/api/health): {} ({})", hc.message, hc.db_status));
+    }
+
     state.deploy_provider = Some("vercel".to_string());
     state.updated_at = Some(chrono::Utc::now().to_rfc3339());
     save_publish_state(&proj_dir, &state);
@@ -2983,6 +3275,7 @@ pub async fn publish_project_fullstack(
         eas_build_url: None,
         eas_qr_url: None,
         eas_update_url: None,
+        health_check: Some(hc),
     })
 }
 
@@ -3140,8 +3433,22 @@ mod tests {
 
         let pkg: Value = serde_json::from_str(&fs::read_to_string(dir.join("package.json")).unwrap()).unwrap();
         assert_eq!(pkg["scripts"]["postinstall"].as_str(), Some("prisma generate"));
-        assert_eq!(pkg["scripts"]["build"].as_str(), Some("prisma generate && next build"));
+        assert_eq!(
+            pkg["scripts"]["build"].as_str(),
+            Some("node scripts/axon-prisma-build.cjs && next build")
+        );
         assert!(pkg.get("peerDependencies").is_none());
+
+        let build_script = fs::read_to_string(dir.join("scripts/axon-prisma-build.cjs")).unwrap();
+        assert!(build_script.contains("DATABASE_URL_UNPOOLED"));
+        assert!(build_script.contains("VERCEL === '1'"));
+
+        let health_route = fs::read_to_string(dir.join("src/app/api/health/route.ts")).unwrap();
+        assert!(health_route.contains("SELECT 1"));
+        assert!(health_route.contains("not_configured"));
+
+        let npmrc = fs::read_to_string(dir.join(".npmrc")).unwrap();
+        assert!(npmrc.contains("legacy-peer-deps=true"));
 
         let route = fs::read_to_string(dir.join("src/app/api/invoices/route.ts")).unwrap();
         assert!(route.starts_with("export const dynamic = 'force-dynamic';\n"));
@@ -3151,6 +3458,38 @@ mod tests {
         assert!(notes2.is_empty(), "expected idempotent second run, got: {:?}", notes2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_prepare_project_for_vercel_publish_preserves_existing_npmrc() {
+        let dir1 = std::env::temp_dir().join(format!("axiom-publish-npmrc-append-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir1);
+        fs::create_dir_all(&dir1).unwrap();
+        fs::write(dir1.join("package.json"), r#"{"name":"demo"}"#).unwrap();
+        fs::write(dir1.join(".npmrc"), "registry=https://registry.npmjs.org/\n").unwrap();
+
+        let _notes1 = prepare_project_for_vercel_publish(&dir1).unwrap();
+        let npmrc1 = fs::read_to_string(dir1.join(".npmrc")).unwrap();
+        assert!(npmrc1.contains("registry=https://registry.npmjs.org/\n"));
+        assert!(npmrc1.contains("legacy-peer-deps=true\n"));
+        assert_eq!(npmrc1.matches("legacy-peer-deps").count(), 1);
+
+        let notes1_again = prepare_project_for_vercel_publish(&dir1).unwrap();
+        assert!(notes1_again.is_empty(), "expected idempotent second run, got: {:?}", notes1_again);
+        let _ = fs::remove_dir_all(&dir1);
+
+        let dir2 = std::env::temp_dir().join(format!("axiom-publish-npmrc-explicit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir2);
+        fs::create_dir_all(&dir2).unwrap();
+        fs::write(dir2.join("package.json"), r#"{"name":"demo"}"#).unwrap();
+        let original = "legacy-peer-deps=false\n";
+        fs::write(dir2.join(".npmrc"), original).unwrap();
+
+        let notes2 = prepare_project_for_vercel_publish(&dir2).unwrap();
+        assert!(!notes2.iter().any(|n| n.contains(".npmrc")));
+        let npmrc2 = fs::read_to_string(dir2.join(".npmrc")).unwrap();
+        assert_eq!(npmrc2, original);
+        let _ = fs::remove_dir_all(&dir2);
     }
 
     #[test]
@@ -3304,7 +3643,10 @@ mod tests {
 
         let pkg: Value = serde_json::from_str(&fs::read_to_string(dir.join("package.json")).unwrap()).unwrap();
         assert_eq!(pkg["scripts"]["postinstall"].as_str(), Some("prisma generate"));
-        assert_eq!(pkg["scripts"]["build"].as_str(), Some("prisma generate && next build"));
+        assert_eq!(
+            pkg["scripts"]["build"].as_str(),
+            Some("node scripts/axon-prisma-build.cjs && next build")
+        );
 
         // Idempotent second run
         let notes2 = ensure_vercel_prisma_readiness(&dir, true);
@@ -3386,5 +3728,65 @@ mod tests {
         assert_eq!(fallback["gitSource"]["repo"], "svetnege-rs");
         assert_eq!(fallback["gitSource"]["ref"], "main");
         assert!(fallback["gitSource"].get("repoId").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_run_post_deploy_health_check_at_mock_server() {
+        let client = reqwest::Client::new();
+
+        let ok_base = spawn_mock_http(vec![(
+            200,
+            r#"{"ok":true,"db":"connected","message":"App and database are healthy"}"#.to_string(),
+        )])
+        .await;
+        let ok_res = run_post_deploy_health_check_at(&client, &ok_base, true, 1).await;
+        assert!(ok_res.checked && ok_res.ok);
+        assert_eq!(ok_res.db_status, "connected");
+        assert_eq!(ok_res.http_status, Some(200));
+
+        let nodb_base = spawn_mock_http(vec![(
+            200,
+            r#"{"ok":true,"db":"not_configured","message":"DATABASE_URL is not configured"}"#.to_string(),
+        )])
+        .await;
+        let nodb_res = run_post_deploy_health_check_at(&client, &nodb_base, true, 1).await;
+        assert!(nodb_res.checked && nodb_res.ok);
+        assert_eq!(nodb_res.db_status, "not_configured");
+
+        let err_base = spawn_mock_http(vec![(
+            503,
+            r#"{"ok":false,"db":"error","message":"Connection refused"}"#.to_string(),
+        )])
+        .await;
+        let err_res = run_post_deploy_health_check_at(&client, &err_base, true, 1).await;
+        assert!(err_res.checked && !err_res.ok);
+        assert_eq!(err_res.db_status, "error");
+        assert_eq!(err_res.http_status, Some(503));
+        assert!(err_res.message.contains("Connection refused"));
+    }
+
+    #[test]
+    fn test_resolve_github_commit_identity() {
+        let (n1, e1) = resolve_github_commit_identity(
+            &json!({ "id": 42, "name": "Stefan Vasic", "email": "stefan@example.com" }),
+            "StefanVasic123",
+        );
+        assert_eq!(n1, "Stefan Vasic");
+        assert_eq!(e1, "stefan@example.com");
+
+        let (n2, e2) = resolve_github_commit_identity(
+            &json!({ "id": 42, "name": "", "email": null }),
+            "StefanVasic123",
+        );
+        assert_eq!(n2, "StefanVasic123");
+        assert_eq!(e2, "42+StefanVasic123@users.noreply.github.com");
+
+        let (n3, e3) = resolve_github_commit_identity(
+            &json!({ "email": "axon-forge@localhost" }),
+            "StefanVasic123",
+        );
+        assert_eq!(n3, "StefanVasic123");
+        assert_eq!(e3, "StefanVasic123@users.noreply.github.com");
+        assert!(!e3.ends_with("@localhost"));
     }
 }

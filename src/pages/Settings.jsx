@@ -23,12 +23,15 @@ import {
   Check,
   Loader2,
   ChevronDown,
+  ChevronUp,
   ChevronRight,
+  HelpCircle,
   Send
 } from 'lucide-react';
 import { useAppStore } from '../hooks/useAppStore';
 import { useI18n, LanguageSelector } from '../i18n/I18nContext';
 import { verifyCompatibility } from '../lib/compatibility';
+import { TOKEN_GUIDES } from '../lib/token-guides';
 
 // Token input component
 function TokenInput({ 
@@ -45,6 +48,8 @@ function TokenInput({
   const [isChecking, setIsChecking] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState(null);
+  const [showGuide, setShowGuide] = useState(false);
+  const guide = TOKEN_GUIDES[tokenKey];
 
   useEffect(() => {
     checkToken();
@@ -146,20 +151,54 @@ function TokenInput({
           )}
         </label>
         
-        {helpUrl && (
-          <a
-            href={helpUrl}
-            onClick={(e) => {
-              e.preventDefault();
-              window.electronAPI.shell.openExternal(helpUrl);
-            }}
-            className="flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300"
-          >
-            <ExternalLink className="w-3 h-3" />
-            Get Token
-          </a>
-        )}
+        <div className="flex items-center gap-3">
+          {guide && (
+            <button
+              type="button"
+              onClick={() => setShowGuide((v) => !v)}
+              className="flex items-center gap-1 text-xs text-slate-400 hover:text-indigo-300 transition-colors"
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+              How to do this?
+              {showGuide ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </button>
+          )}
+          {helpUrl && (
+            <a
+              href={helpUrl}
+              onClick={(e) => {
+                e.preventDefault();
+                window.electronAPI.shell.openExternal(helpUrl);
+              }}
+              className="flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300"
+            >
+              <ExternalLink className="w-3 h-3" />
+              Get Token
+            </a>
+          )}
+        </div>
       </div>
+
+      {showGuide && guide && (
+        <div className="rounded-lg bg-slate-900/80 border border-indigo-500/25 p-3 space-y-2 text-xs">
+          <p className="text-slate-200 leading-relaxed">{guide.summary}</p>
+          <ol className="list-decimal list-inside space-y-1 text-slate-400">
+            {guide.steps.map((step, idx) => (
+              <li key={idx} className="leading-relaxed">{step}</li>
+            ))}
+          </ol>
+          {guide.url && (
+            <button
+              type="button"
+              onClick={() => window.electronAPI.shell.openExternal(guide.url)}
+              className="inline-flex items-center gap-1.5 text-indigo-400 hover:text-indigo-300 font-medium pt-0.5"
+            >
+              <ExternalLink className="w-3 h-3" />
+              {guide.linkLabel || 'Open Provider Console'}
+            </button>
+          )}
+        </div>
+      )}
       
       {description && (
         <p className="text-xs text-slate-500">{description}</p>

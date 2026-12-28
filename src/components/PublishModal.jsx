@@ -27,8 +27,10 @@ import {
   Monitor,
   Package,
   Smartphone,
-  QrCode
+  QrCode,
+  HelpCircle
 } from 'lucide-react';
+import { TOKEN_GUIDES } from '../lib/token-guides';
 
 const MOBILE_MODES = [
   {
@@ -365,6 +367,7 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
   const [repoName, setRepoName] = useState('');
   const [isPrivateRepo, setIsPrivateRepo] = useState(false);
   const [dbMode, setDbMode] = useState('neon'); // 'neon' | 'custom_url' | 'skip'
+  const [openTokenGuide, setOpenTokenGuide] = useState(null);
   const [neonRegion, setNeonRegion] = useState('aws-eu-central-1');
   const [customDatabaseUrl, setCustomDatabaseUrl] = useState('');
   const [runPrismaPush, setRunPrismaPush] = useState(true);
@@ -1055,7 +1058,50 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                           Cloudflare DNS Auto-Configured
                         </span>
                       )}
+                      {publishResult.healthCheck?.checked && (
+                        publishResult.healthCheck.ok && publishResult.healthCheck.dbStatus === 'connected' ? (
+                          <span
+                            className="px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 inline-flex items-center gap-1"
+                            title={publishResult.healthCheck.message}
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            App + DB Healthy
+                          </span>
+                        ) : publishResult.healthCheck.ok && publishResult.healthCheck.dbStatus === 'not_configured' ? (
+                          <span
+                            className="px-2.5 py-1 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 inline-flex items-center gap-1"
+                            title={publishResult.healthCheck.message}
+                          >
+                            <AlertCircle className="w-3 h-3" />
+                            App Live — DB Not Configured
+                          </span>
+                        ) : publishResult.healthCheck.ok ? (
+                          <span
+                            className="px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 inline-flex items-center gap-1"
+                            title={publishResult.healthCheck.message}
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            App Healthy
+                          </span>
+                        ) : (
+                          <span
+                            className="px-2.5 py-1 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-300 inline-flex items-center gap-1"
+                            title={publishResult.healthCheck.message}
+                          >
+                            <AlertCircle className="w-3 h-3" />
+                            Health Warning: {publishResult.healthCheck.dbStatus}
+                          </span>
+                        )
+                      )}
                     </div>
+
+                    {publishResult.healthCheck?.checked &&
+                      (!publishResult.healthCheck.ok || publishResult.healthCheck.dbStatus === 'not_configured') && (
+                        <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
+                          <span className="font-semibold">Health check (/api/health):</span>{' '}
+                          {publishResult.healthCheck.message}
+                        </p>
+                      )}
 
                     {publishResult.easQrUrl && (
                       <div className="pt-2 flex flex-col sm:flex-row items-center gap-4 p-3 rounded-xl bg-slate-950/60 border border-slate-700/70">
@@ -1939,9 +1985,44 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                       {dbMode === 'neon' && (
                         <div className="space-y-2 pt-1">
                           {!preflight.hasNeonToken ? (
-                            <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
-                              Neon API Key is not configured yet. Add it in Settings or switch to Custom PostgreSQL URL.
-                            </p>
+                            <div className="space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
+                                <span>
+                                  Neon API Key is not configured yet. Add it in Settings or switch to Custom PostgreSQL URL.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenTokenGuide((prev) => (prev === 'neon-token' ? null : 'neon-token'))}
+                                  className="inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200 font-medium shrink-0"
+                                >
+                                  <HelpCircle className="w-3.5 h-3.5" />
+                                  How to do this?
+                                  {openTokenGuide === 'neon-token' ? (
+                                    <ChevronUp className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </div>
+                              {openTokenGuide === 'neon-token' && TOKEN_GUIDES['neon-token'] && (
+                                <div className="rounded-lg bg-slate-900/80 border border-indigo-500/25 p-3 space-y-2 text-xs">
+                                  <p className="text-slate-200 leading-relaxed">{TOKEN_GUIDES['neon-token'].summary}</p>
+                                  <ol className="list-decimal list-inside space-y-1 text-slate-400">
+                                    {TOKEN_GUIDES['neon-token'].steps.map((step, idx) => (
+                                      <li key={idx} className="leading-relaxed">{step}</li>
+                                    ))}
+                                  </ol>
+                                  <button
+                                    type="button"
+                                    onClick={() => openExternal(TOKEN_GUIDES['neon-token'].url)}
+                                    className="inline-flex items-center gap-1.5 text-indigo-400 hover:text-indigo-300 font-medium pt-0.5"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                    {TOKEN_GUIDES['neon-token'].linkLabel}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           ) : (
                             <div>
                               <label className="text-xs text-slate-400 block mb-1">Neon Region</label>
@@ -1972,6 +2053,12 @@ export default function PublishModal({ isOpen, onClose, project, onPublished }) 
                             className="input w-full font-mono text-xs"
                           />
                         </div>
+                      )}
+
+                      {dbMode === 'skip' && preflight.hasPrisma && (
+                        <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
+                          This app uses Prisma — routes that query the database require <code className="text-amber-200">DATABASE_URL</code> configured on your hosting provider, otherwise server pages may return 500 errors.
+                        </p>
                       )}
 
                       {dbMode !== 'skip' && (

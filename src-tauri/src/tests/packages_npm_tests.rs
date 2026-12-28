@@ -508,4 +508,94 @@ use crate::*;
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
+    #[test]
+    fn test_ensure_legacy_peer_deps_npmrc_and_repair_nextjs() {
+        let dir1 = std::env::temp_dir().join(format!("axon_npmrc_repair_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir1);
+        std::fs::create_dir_all(dir1.join("src/app")).unwrap();
+        std::fs::write(
+            dir1.join("package.json"),
+            r#"{"name":"next-app","dependencies":{"next":"14.2.35","react":"^18.2.0","react-dom":"^18.2.0"}}"#,
+        ).unwrap();
+
+        crate::packages::repair_package_json_dependencies(&dir1);
+        let npmrc1 = std::fs::read_to_string(dir1.join(".npmrc")).unwrap();
+        assert!(npmrc1.contains("legacy-peer-deps=true\n"));
+        assert!(!crate::packages::ensure_legacy_peer_deps_npmrc(&dir1).unwrap());
+        let _ = std::fs::remove_dir_all(&dir1);
+
+        let dir2 = std::env::temp_dir().join(format!("axon_npmrc_append_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir2);
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(dir2.join(".npmrc"), "registry=https://registry.npmjs.org/\n").unwrap();
+        assert!(crate::packages::ensure_legacy_peer_deps_npmrc(&dir2).unwrap());
+        let npmrc2 = std::fs::read_to_string(dir2.join(".npmrc")).unwrap();
+        assert!(npmrc2.contains("registry=https://registry.npmjs.org/\n"));
+        assert!(npmrc2.contains("legacy-peer-deps=true\n"));
+        assert_eq!(npmrc2.matches("legacy-peer-deps").count(), 1);
+        assert!(!crate::packages::ensure_legacy_peer_deps_npmrc(&dir2).unwrap());
+        let _ = std::fs::remove_dir_all(&dir2);
+
+        let dir3 = std::env::temp_dir().join(format!("axon_npmrc_explicit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir3);
+        std::fs::create_dir_all(&dir3).unwrap();
+        let explicit = "legacy-peer-deps=false\n";
+        std::fs::write(dir3.join(".npmrc"), explicit).unwrap();
+        assert!(!crate::packages::ensure_legacy_peer_deps_npmrc(&dir3).unwrap());
+        assert_eq!(std::fs::read_to_string(dir3.join(".npmrc")).unwrap(), explicit);
+        let _ = std::fs::remove_dir_all(&dir3);
+    }
+
+    #[test]
+    fn test_detect_nextjs_peer_mismatches() {
+        let dir = std::env::temp_dir().join(format!("axon_peer_mismatch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("node_modules/@polar-sh/nextjs")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/next-auth")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/next-intl")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/react19-only")).unwrap();
+
+        std::fs::write(
+            dir.join("package.json"),
+            serde_json::json!({
+                "name": "peer-test-app",
+                "dependencies": {
+                    "next": "14.2.35",
+                    "react": "^18.2.0",
+                    "react-dom": "^18.2.0",
+                    "@polar-sh/nextjs": "^0.9.6",
+                    "next-auth": "^4.24.7",
+                    "next-intl": "^3.15.0",
+                    "react19-only": "^1.0.0"
+                }
+            }).to_string(),
+        ).unwrap();
+
+        std::fs::write(
+            dir.join("node_modules/@polar-sh/nextjs/package.json"),
+            r#"{"name":"@polar-sh/nextjs","version":"0.9.6","peerDependencies":{"next":"^15.0.0 || ^16.0.0"}}"#,
+        ).unwrap();
+        std::fs::write(
+            dir.join("node_modules/next-auth/package.json"),
+            r#"{"name":"next-auth","version":"4.24.15","peerDependencies":{"next":"^12.2.5 || ^13 || ^14 || ^15 || ^16"}}"#,
+        ).unwrap();
+        std::fs::write(
+            dir.join("node_modules/next-intl/package.json"),
+            r#"{"name":"next-intl","version":"3.15.0","peerDependencies":{"next":">=13.0.0"}}"#,
+        ).unwrap();
+        std::fs::write(
+            dir.join("node_modules/react19-only/package.json"),
+            r#"{"name":"react19-only","version":"1.0.0","peerDependencies":{"react":"^19.0.0"}}"#,
+        ).unwrap();
+
+        let warnings = crate::packages::detect_nextjs_peer_mismatches(&dir);
+        assert_eq!(warnings.len(), 2, "unexpected warnings: {:?}", warnings);
+        assert!(warnings.iter().any(|w| w.contains("@polar-sh/nextjs@0.9.6") && w.contains("next@14.2.35")));
+        assert!(warnings.iter().any(|w| w.contains("react19-only@1.0.0") && w.contains("react@^18.2.0")));
+        assert!(!warnings.iter().any(|w| w.contains("next-auth")));
+        assert!(!warnings.iter().any(|w| w.contains("next-intl")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 

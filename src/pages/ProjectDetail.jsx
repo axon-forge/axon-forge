@@ -378,7 +378,7 @@ function ProjectDetail() {
             </Link>
           )}
           
-          {(project.status === 'ready' || project.status === 'error' || project.status === 'live') && (
+          {(project.status === 'ready' || project.status === 'error' || project.status === 'live' || project.status === 'deployed') && (
             <button
               onClick={handleDeploy}
               disabled={isDeploying}
@@ -394,7 +394,7 @@ function ProjectDetail() {
                   <Rocket className="w-4 h-4" />
                   {project.status === 'error'
                     ? t('projectDetail.retryDeploy')
-                    : project.status === 'live'
+                    : (project.status === 'live' || project.status === 'deployed')
                     ? 'Publish / Domain'
                     : t('projectDetail.deploy')}
                 </>
@@ -402,7 +402,7 @@ function ProjectDetail() {
             </button>
           )}
 
-          {(project.status === 'ready' || project.status === 'error' || project.status === 'live') && (
+          {(project.status === 'ready' || project.status === 'error' || project.status === 'live' || project.status === 'deployed') && (
             <button
               onClick={handleCommitToGitHub}
               disabled={isCommitting || isDeploying}
