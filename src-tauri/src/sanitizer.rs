@@ -9086,6 +9086,27 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
             if let Ok(re_lucide_jsx) = regex::Regex::new(r"<LucideIcon(\s+[^>]*?)?\s+icon=\{([A-Za-z_$][A-Za-z0-9_$]*)\}") {
                 out = re_lucide_jsx.replace_all(&out, "<$2$1").into_owned();
             }
+            // Replace hallucinated `<LucideIcon name="Logo" />` or bare `<LucideIcon ... />` with valid `<Layers />`
+            if out.contains("<LucideIcon") {
+                if let Ok(re_lucide_fallback) = regex::Regex::new(r"<LucideIcon(?:\s+[^>]*)?/>") {
+                    let replaced = re_lucide_fallback.replace_all(&out, r#"<Layers className="w-5 h-5" />"#).into_owned();
+                    if replaced != out {
+                        out = replaced;
+                        if let Ok(re_lucide_imp) = regex::Regex::new(
+                            r#"(?m)^([ \t]*import\s+\{)([^}]*)(\}\s+from\s+['"]lucide-react['"])"#,
+                        ) {
+                            if let Some(m) = re_lucide_imp.find(&out) {
+                                let imp_line = &out[m.start()..m.end()];
+                                if !regex::Regex::new(r"\bLayers\b").unwrap().is_match(imp_line) {
+                                    out = re_lucide_imp.replace(&out, "${1} Layers,${2}${3}").into_owned();
+                                }
+                            } else {
+                                out = insert_import_after_use_client(&out, "import { Layers } from 'lucide-react';");
+                            }
+                        }
+                    }
+                }
+            }
         }
         if let Ok(re_lucide_default_named) = regex::Regex::new(
             r#"(?m)^([ \t]*import\s+)LucideIcon\s*,\s*(\{[^}]+\}\s+from\s+['"]lucide-react['"])"#,
@@ -9101,6 +9122,21 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
                 r#"(?m)^[ \t]*import\s+LucideIcon\s+from\s+['"]lucide-react['"]\s*;?[ \t]*\r?\n?"#,
             ) {
                 out = re_lucide_only_def.replace_all(&out, "").into_owned();
+            }
+            if let Ok(re_lucide_only_named) = regex::Regex::new(
+                r#"(?m)^[ \t]*import\s+\{\s*LucideIcon\s*\}\s+from\s+['"]lucide-react['"]\s*;?[ \t]*\r?\n?"#,
+            ) {
+                out = re_lucide_only_named.replace_all(&out, "").into_owned();
+            }
+            if let Ok(re_lucide_lead) = regex::Regex::new(
+                r#"(?m)^([ \t]*import\s+\{\s*)LucideIcon\s*,\s*([^}]+\}\s+from\s+['"]lucide-react['"])"#,
+            ) {
+                out = re_lucide_lead.replace_all(&out, "$1$2").into_owned();
+            }
+            if let Ok(re_lucide_trail) = regex::Regex::new(
+                r#"(?m)^([ \t]*import\s+\{[^}]*?),\s*LucideIcon(\s*\}\s+from\s+['"]lucide-react['"])"#,
+            ) {
+                out = re_lucide_trail.replace_all(&out, "$1$2").into_owned();
             }
         }
         if out.contains("ZapOn") {
@@ -9837,6 +9873,223 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
                 out = re_colon_json.replace_all(&out, ": any").into_owned();
             }
         }
+    }
+
+    // 27. Fix malformed JSX `{cond ? a : b}.map(` (premature closing brace -> TS1382/TS1381)
+    if (low.ends_with(".tsx") || low.ends_with(".jsx")) && out.contains("}.map(") {
+        if let Ok(re_jsx_map) = regex::Regex::new(r"(?m)^([ \t]*)\{([^\n{}]+)\}\.map\(") {
+            out = re_jsx_map.replace_all(&out, "${1}{(${2}).map(").into_owned();
+        }
+    }
+
+    // 28. Prevent TS2693 when `User` is imported as a type from `@/types` but rendered as JSX `<User />`
+    if (low.ends_with(".tsx") || low.ends_with(".jsx")) && out.contains("<User") && !out.contains("UserIcon") {
+        let imports_user_from_types = regex::Regex::new(
+            r#"(?m)^[ \t]*import\s+(?:type\s+)?\{[^}]*\bUser\b[^}]*\}\s+from\s+['"]@/types"#,
+        )
+        .ok()
+        .map_or(false, |re| re.is_match(&out));
+        let imports_user_from_lucide = regex::Regex::new(
+            r#"(?m)^[ \t]*import\s+\{[^}]*\bUser\b[^}]*\}\s+from\s+['"]lucide-react['"]"#,
+        )
+        .ok()
+        .map_or(false, |re| re.is_match(&out));
+        if imports_user_from_types && !imports_user_from_lucide {
+            if let Ok(re_open_user) = regex::Regex::new(r"<User(\s|/?>)") {
+                let next = re_open_user.replace_all(&out, "<UserIcon$1").into_owned();
+                if next != out {
+                    out = next;
+                    out = out.replace("</User>", "</UserIcon>");
+                    out = insert_import_after_use_client(
+                        &out,
+                        "import { User as UserIcon } from 'lucide-react';",
+                    );
+                }
+            }
+        }
+    }
+
+    // 29. Auto-alias singular/plural hook export mismatch (e.g. `useTrustScore.ts` exporting `useTrustScores` -> TS2724)
+    if (low.starts_with("src/hooks/use") || low.starts_with("hooks/use"))
+        && (low.ends_with(".ts") || low.ends_with(".tsx"))
+    {
+        if let Some(stem) = std::path::Path::new(rel_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| s.starts_with("use") && s.len() > 4)
+        {
+            let counterpart = if stem.ends_with('s') {
+                stem[..stem.len() - 1].to_string()
+            } else {
+                format!("{}s", stem)
+            };
+            let exports_sym = |src: &str, sym: &str| -> bool {
+                let esc = regex::escape(sym);
+                let pat = format!(
+                    r"(?m)(?:^export\s+(?:const|function|async\s+function)\s+{0}\b|^export\s*\{{[^}}]*\b(?:as\s+)?{0}\b[^}}]*\}})",
+                    esc
+                );
+                regex::Regex::new(&pat).ok().map_or(false, |re| re.is_match(src))
+            };
+            if exports_sym(&out, &counterpart) && !exports_sym(&out, stem) {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&format!("export {{ {} as {} }};\n", counterpart, stem));
+            }
+        }
+    }
+
+    // 30. Widen Select.tsx props so callers passing `string[]` or `(e) => set(e.target.value)` compile cleanly
+    if low.ends_with("/select.tsx") || low == "select.tsx" {
+        if let Ok(re_opts) = regex::Regex::new(r"options\?\s*:\s*\{\s*value:\s*string\s*;\s*label:\s*string\s*;?\s*\}\[\]\s*;?") {
+            out = re_opts
+                .replace_all(&out, "options?: Array<string | { value: string; label: string }>;")
+                .into_owned();
+        }
+        if let Ok(re_onch) = regex::Regex::new(r"onChange\?\s*:\s*\(\s*value:\s*string\s*\)\s*=>\s*void\s*;?") {
+            out = re_onch
+                .replace_all(&out, "onChange?: (valueOrEvent: any) => void;")
+                .into_owned();
+        }
+        if out.contains("options.map((option) => (") && !out.contains("typeof option === 'string'") {
+            if let Ok(re_opt_map) = regex::Regex::new(
+                r"\{options\.map\(\(option\)\s*=>\s*\(\s*<option\s+key=\{option\.value\}\s+value=\{option\.value\}>\s*\{option\.label\}\s*</option>\s*\)\)\}",
+            ) {
+                out = re_opt_map
+                    .replace_all(
+                        &out,
+                        "{options.map((option) => {\n        const optValue = typeof option === 'string' ? option : option.value;\n        const optLabel = typeof option === 'string' ? option : option.label;\n        return (\n          <option key={optValue} value={optValue}>\n            {optLabel}\n          </option>\n        );\n      })}",
+                    )
+                    .into_owned();
+            }
+        }
+    }
+
+    // 31. Hoist `const fetchX = async (...) => { ... };` out of `useEffect` when referenced by JSX `onClick={fetchX}` (TS2304)
+    if (low.ends_with(".tsx") || low.ends_with(".jsx")) && out.contains("useEffect") && out.contains("onClick={") {
+        let mut candidates: Vec<String> = Vec::new();
+        if let Ok(re_click) = regex::Regex::new(r"onClick=\{\s*((?:fetch|load|handle|refresh)[A-Za-z0-9_]*)\s*\}") {
+            for cap in re_click.captures_iter(&out) {
+                let name = cap[1].to_string();
+                if !candidates.contains(&name) {
+                    candidates.push(name);
+                }
+            }
+        }
+        for fn_name in candidates {
+            if let Ok(re_ue) = regex::Regex::new(r"(?m)^([ \t]*)useEffect\s*\(") {
+                let mut hoist: Option<(usize, usize, usize, String, String)> = None;
+                if let Some(m_ue) = re_ue.find(&out) {
+                    let ue_indent = re_ue
+                        .captures(&out)
+                        .and_then(|c| c.get(1))
+                        .map(|g| g.as_str().to_string())
+                        .unwrap_or_default();
+                    let ue_open_paren = m_ue.end() - 1;
+                    if let Some(ue_close_paren) = find_balanced_delimiter_bytes(&out, ue_open_paren, b'(', b')') {
+                        let before_ue = &out[..m_ue.start()];
+                        let after_ue = &out[ue_close_paren + 1..];
+                        let decl_pat = format!(
+                            r"(?m)\b(?:const|let|function)\s+{}\b",
+                            regex::escape(&fn_name)
+                        );
+                        let declared_outside = regex::Regex::new(&decl_pat)
+                            .ok()
+                            .map_or(false, |re| re.is_match(before_ue) || re.is_match(after_ue));
+                        if !declared_outside {
+                            let ue_body = &out[ue_open_paren..=ue_close_paren];
+                            let inner_pat = format!(
+                                r"(?m)^[ \t]*const\s+{}\s*=\s*async\s*\([^)]*\)\s*=>\s*\{{",
+                                regex::escape(&fn_name)
+                            );
+                            if let Ok(re_inner) = regex::Regex::new(&inner_pat) {
+                                if let Some(m_in) = re_inner.find(ue_body) {
+                                    let rel_brace = m_in.end() - 1;
+                                    if let Some(rel_close) = find_balanced_delimiter_bytes(ue_body, rel_brace, b'{', b'}') {
+                                        let mut rel_end = rel_close + 1;
+                                        if ue_body[rel_end..].starts_with(';') {
+                                            rel_end += 1;
+                                        }
+                                        if ue_body[rel_end..].starts_with('\r') {
+                                            rel_end += 1;
+                                        }
+                                        if ue_body[rel_end..].starts_with('\n') {
+                                            rel_end += 1;
+                                        }
+                                        let fn_src = ue_body[m_in.start()..rel_end].trim_end().to_string();
+                                        let abs_start = ue_open_paren + m_in.start();
+                                        let abs_end = ue_open_paren + rel_end;
+                                        hoist = Some((m_ue.start(), abs_start, abs_end, ue_indent, fn_src));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((ue_start, fn_start, fn_end, ue_indent, fn_src)) = hoist {
+                    let mut next = out.clone();
+                    next.replace_range(fn_start..fn_end, "");
+                    let dedented = fn_src
+                        .lines()
+                        .map(|l| format!("{}{}", ue_indent, l.strip_prefix("  ").unwrap_or(l)))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let insertion = format!("{}\n\n", dedented);
+                    next.insert_str(ue_start, &insertion);
+                    out = next;
+                }
+            }
+        }
+    }
+
+    // 32. Rewrite `import Chart from 'chart.js'` -> `import Chart from 'chart.js/auto'` (TS2613)
+    if out.contains("chart.js") {
+        if let Ok(re_chart_def) = regex::Regex::new(
+            r#"(?m)^([ \t]*import\s+Chart\s+from\s+['"])chart\.js(['"])"#,
+        ) {
+            out = re_chart_def.replace_all(&out, "${1}chart.js/auto${2}").into_owned();
+        }
+    }
+
+    // 33. Auto-import `Prisma` namespace from `@prisma/client` when `Prisma.` is referenced without import (TS2503)
+    if is_ts && out.contains("Prisma.") {
+        let has_prisma_ns_import = regex::Regex::new(
+            r#"(?m)^[ \t]*import\s+(?:type\s+)?\{[^}]*\bPrisma\b[^}]*\}\s+from\s+['"]@prisma/client['"]"#,
+        )
+        .ok()
+        .map_or(false, |re| re.is_match(&out));
+        let declares_prisma_ns = regex::Regex::new(
+            r"(?m)\b(?:namespace|type|interface|const|let|var|class|enum)\s+Prisma\b",
+        )
+        .ok()
+        .map_or(false, |re| re.is_match(&out));
+        if !has_prisma_ns_import && !declares_prisma_ns {
+            if let Ok(re_pc_imp) = regex::Regex::new(
+                r#"(?m)^([ \t]*import\s+\{)([^}]*)(\}\s+from\s+['"]@prisma/client['"])"#,
+            ) {
+                if re_pc_imp.is_match(&out) {
+                    out = re_pc_imp.replace(&out, "${1} Prisma,${2}${3}").into_owned();
+                } else {
+                    out = insert_import_after_use_client(
+                        &out,
+                        "import { Prisma } from '@prisma/client';",
+                    );
+                }
+            }
+        }
+    }
+
+    // 34. Rewrite `new FormData(e.target)` -> `new FormData(e.currentTarget)` in JSX/TSX (TS2345)
+    if (low.ends_with(".tsx") || low.ends_with(".jsx")) && out.contains("new FormData(") {
+        if let Ok(re_fd) = regex::Regex::new(r"new\s+FormData\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\.target\s*\)") {
+            out = re_fd.replace_all(&out, "new FormData($1.currentTarget)").into_owned();
+        }
+    }
+
+    // 35. Strip `export const metadata` / `generateMetadata` from `'use client'` App Router pages & layouts
+    if out.contains("metadata") || out.contains("generateMetadata") {
+        out = strip_metadata_from_client_layout(&out, rel_path);
     }
 
     out
@@ -17469,11 +17722,15 @@ pub fn widen_form_usestate_object_generics(content: &str) -> String {
 /// cleans up an orphaned `Metadata` import from `'next'` if nothing else references it.
 pub fn strip_metadata_from_client_layout(content: &str, rel_path: &str) -> String {
     let norm = rel_path.replace('\\', "/").to_lowercase();
-    let is_layout = norm == "layout.tsx"
+    let is_app_route_file = norm == "layout.tsx"
         || norm == "layout.jsx"
+        || norm == "page.tsx"
+        || norm == "page.jsx"
         || norm.ends_with("/layout.tsx")
-        || norm.ends_with("/layout.jsx");
-    if !is_layout {
+        || norm.ends_with("/layout.jsx")
+        || norm.ends_with("/page.tsx")
+        || norm.ends_with("/page.jsx");
+    if !is_app_route_file {
         return content.to_string();
     }
 
@@ -28154,6 +28411,100 @@ export default function Home() {
         assert!(home_after.contains("Most Popular") && home_after.contains("$49"), "Upgraded homepage must have styled pricing tier cards:\n{}", home_after);
         assert!(!home_after.contains("kpi1") && !home_after.contains("Question One?"), "Dummy placeholders must be gone");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_v90_regression_sanitizers() {
+        // Rule 3h: <LucideIcon name="Logo" /> fallback + unused LucideIcon import removal
+        let s_lucide = r#""use client";
+import { LucideIcon } from 'lucide-react';
+export default function H() { return <header><LucideIcon name="Logo" /></header>; }
+"#;
+        let out_lucide = sanitize_nextjs_and_zod_hallucinations(s_lucide, "src/app/admin-dashboard/page.tsx");
+        assert!(out_lucide.contains("<Layers className=\"w-5 h-5\" />"), "{}", out_lucide);
+        assert!(out_lucide.contains("Layers") && !out_lucide.contains("LucideIcon"), "{}", out_lucide);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&out_lucide, "src/app/admin-dashboard/page.tsx"), out_lucide);
+
+        // Rule 27: malformed `{cond ? a : b}.map(` -> `{(cond ? a : b).map(`
+        let s_map = "export default function D() {\n  return (\n    <div>\n      {role === 'ADMIN' ? adminKpis : []}.map((k, i) => <span key={i}>{k}</span>)\n    </div>\n  );\n}\n";
+        let out_map = sanitize_nextjs_and_zod_hallucinations(s_map, "src/app/dashboard/page.tsx");
+        assert!(out_map.contains("{(role === 'ADMIN' ? adminKpis : []).map("), "{}", out_map);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&out_map, "src/app/dashboard/page.tsx"), out_map);
+
+        // Rule 28: `User` imported from `@/types` used as `<User />` JSX tag
+        let s_user = r#""use client";
+import { User } from '@/types';
+export default function P() { return <div><User /></div>; }
+"#;
+        let out_user = sanitize_nextjs_and_zod_hallucinations(s_user, "src/app/admin-dashboard/page.tsx");
+        assert!(out_user.contains("import { User as UserIcon } from 'lucide-react';"), "{}", out_user);
+        assert!(out_user.contains("<UserIcon />"), "{}", out_user);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&out_user, "src/app/admin-dashboard/page.tsx"), out_user);
+
+        // Rule 29: singular/plural hook export alias
+        let s_hook = "const useTrustScores = () => ({ data: [] });\nexport { useTrustScores };\n";
+        let out_hook = sanitize_nextjs_and_zod_hallucinations(s_hook, "src/hooks/useTrustScore.ts");
+        assert!(out_hook.contains("export { useTrustScores as useTrustScore };"), "{}", out_hook);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&out_hook, "src/hooks/useTrustScore.ts"), out_hook);
+
+        // Rule 30: flexible Select.tsx props
+        let s_sel = r#""use client";
+export interface SelectProps {
+  options?: { value: string; label: string }[];
+  onChange?: (value: string) => void;
+}
+export default function Select({ options = [] }: SelectProps) {
+  return <select>{options.map((option) => (<option key={option.value} value={option.value}>{option.label}</option>))}</select>;
+}
+"#;
+        let out_sel = sanitize_nextjs_and_zod_hallucinations(s_sel, "src/components/Select.tsx");
+        assert!(out_sel.contains("Array<string | { value: string; label: string }>;"), "{}", out_sel);
+        assert!(out_sel.contains("onChange?: (valueOrEvent: any) => void;"), "{}", out_sel);
+        assert!(out_sel.contains("typeof option === 'string'"), "{}", out_sel);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&out_sel, "src/components/Select.tsx"), out_sel);
+
+        // Rule 31: hoist fetchPerformanceMetrics out of useEffect
+        let s_ue = r#""use client";
+import { useEffect } from 'react';
+export default function A() {
+  useEffect(() => {
+    const fetchPerformanceMetrics = async () => {
+      await fetch('/api/performance-metrics');
+    };
+    fetchPerformanceMetrics();
+  }, []);
+  return <button onClick={fetchPerformanceMetrics}>Run</button>;
+}
+"#;
+        let out_ue = sanitize_nextjs_and_zod_hallucinations(s_ue, "src/app/performance-analytics/page.tsx");
+        let idx_decl = out_ue.find("const fetchPerformanceMetrics = async").unwrap();
+        let idx_ue = out_ue.find("useEffect(").unwrap();
+        assert!(idx_decl < idx_ue, "Expected hoist before useEffect:\n{}", out_ue);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&out_ue, "src/app/performance-analytics/page.tsx"), out_ue);
+
+        // strip_metadata_from_client_layout also handles 'use client' page.tsx
+        let s_meta_page = "\"use client\";\nexport default function Home() { return <div />; }\nexport const metadata = {\n  title: \"Demo\",\n};\n";
+        let out_meta_page = strip_metadata_from_client_layout(s_meta_page, "src/app/page.tsx");
+        assert!(!out_meta_page.contains("export const metadata"), "{}", out_meta_page);
+        assert_eq!(strip_metadata_from_client_layout(&out_meta_page, "src/app/page.tsx"), out_meta_page);
+
+        // Rule 32: chart.js default import -> chart.js/auto
+        let s_chart = "import Chart from 'chart.js';\nexport const c = Chart;\n";
+        let out_chart = sanitize_nextjs_and_zod_hallucinations(s_chart, "src/components/PerformanceMetricsWidget.tsx");
+        assert!(out_chart.contains("import Chart from 'chart.js/auto';"), "{}", out_chart);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&out_chart, "src/components/PerformanceMetricsWidget.tsx"), out_chart);
+
+        // Rule 33: missing Prisma namespace auto-import
+        let s_prisma_ns = "export function q(e: Prisma.PrismaClientKnownRequestError) { return e; }\n";
+        let out_prisma_ns = sanitize_nextjs_and_zod_hallucinations(s_prisma_ns, "src/app/api/organizations/route.ts");
+        assert!(out_prisma_ns.contains("import { Prisma } from '@prisma/client';"), "{}", out_prisma_ns);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&out_prisma_ns, "src/app/api/organizations/route.ts"), out_prisma_ns);
+
+        // Rule 34: new FormData(e.target) -> new FormData(e.currentTarget)
+        let s_fd = "export default function F() { return <form onSubmit={(e) => { const d = new FormData(e.target); console.log(d); }} />; }\n";
+        let out_fd = sanitize_nextjs_and_zod_hallucinations(s_fd, "src/app/account/page.tsx");
+        assert!(out_fd.contains("new FormData(e.currentTarget)"), "{}", out_fd);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&out_fd, "src/app/account/page.tsx"), out_fd);
     }
 }
 

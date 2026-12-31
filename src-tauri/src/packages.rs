@@ -840,29 +840,53 @@ fn collect_safe_expo_external_imports(proj_dir: &std::path::Path) -> std::collec
 }
 
 /// Ensures `<proj_dir>/.npmrc` configures `legacy-peer-deps=true` idempotently.
-/// Preserves existing lines and leaves any explicit `legacy-peer-deps=...` setting untouched.
-/// Returns `Ok(true)` if `.npmrc` was created or updated, `Ok(false)` if already configured.
+/// Strips hallucinated pnpm/YAML lines (e.g. `strict-peer-dependencies=true`, `vercel:`, `ci:`),
+/// preserves valid npm settings, and leaves any explicit `legacy-peer-deps=...` setting untouched.
+/// Returns `Ok(true)` if `.npmrc` was created or updated, `Ok(false)` if already clean & configured.
 pub fn ensure_legacy_peer_deps_npmrc(proj_dir: &std::path::Path) -> Result<bool, String> {
     let npmrc_path = proj_dir.join(".npmrc");
     let existing = std::fs::read_to_string(&npmrc_path).unwrap_or_default();
-    let has_legacy_peer_deps = existing.lines().any(|line| {
+    let mut cleaned_lines: Vec<&str> = Vec::new();
+    let mut stripped_bad = false;
+    let mut has_legacy_peer_deps = false;
+
+    for line in existing.lines() {
         let trimmed = line.trim();
-        !trimmed.is_empty()
-            && !trimmed.starts_with('#')
-            && !trimmed.starts_with(';')
-            && trimmed.split('=').next().map(|k| k.trim()) == Some("legacy-peer-deps")
-    });
-    if has_legacy_peer_deps {
+        if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with(';') {
+            if let Some(key) = trimmed.split('=').next() {
+                if trimmed.contains('=') {
+                    let k = key.trim();
+                    if k.eq_ignore_ascii_case("strict-peer-dependencies") {
+                        stripped_bad = true;
+                        continue;
+                    }
+                    if k == "legacy-peer-deps" {
+                        has_legacy_peer_deps = true;
+                    }
+                } else if trimmed.contains(':') {
+                    // Strip hallucinated YAML-style lines like `vercel:`, `  buildCommand: npm run build`
+                    stripped_bad = true;
+                    continue;
+                }
+            }
+        }
+        cleaned_lines.push(line);
+    }
+
+    if !stripped_bad && has_legacy_peer_deps {
         return Ok(false);
     }
-    let updated = if existing.is_empty() {
+
+    let updated = if cleaned_lines.is_empty() {
         "# Axon Forge npm peer-dependency compatibility\nlegacy-peer-deps=true\n".to_string()
     } else {
-        let mut next = existing;
+        let mut next = cleaned_lines.join("\n");
         if !next.ends_with('\n') {
             next.push('\n');
         }
-        next.push_str("legacy-peer-deps=true\n");
+        if !has_legacy_peer_deps {
+            next.push_str("legacy-peer-deps=true\n");
+        }
         next
     };
     std::fs::write(&npmrc_path, updated).map_err(|e| format!("Failed writing .npmrc: {}", e))?;

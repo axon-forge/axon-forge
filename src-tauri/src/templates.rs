@@ -787,6 +787,7 @@ const TSCONFIG_TEMPLATE: &str = r#"{
 "#;
 
 const NEXT_CONFIG_TEMPLATE: &str = "/** @type {import('next').NextConfig} */\nconst nextConfig = {\n  reactStrictMode: true,\n  swcMinify: true,\n  eslint: { ignoreDuringBuilds: true },\n};\n\nmodule.exports = nextConfig;\n";
+pub const NPMRC_TEMPLATE: &str = "# Axon Forge npm peer-dependency compatibility\nlegacy-peer-deps=true\n";
 
 const POSTCSS_TEMPLATE: &str = "module.exports = {\n  plugins: {\n    tailwindcss: {},\n    autoprefixer: {},\n  },\n};\n";
 
@@ -1156,6 +1157,7 @@ pub fn render_deterministic_file(
             return plain(TSCONFIG_TEMPLATE);
         }
         "next.config.js" => return plain(NEXT_CONFIG_TEMPLATE),
+        ".npmrc" => return plain(NPMRC_TEMPLATE),
         "postcss.config.js" => return plain(POSTCSS_TEMPLATE),
         "tailwind.config.js" => return plain(TAILWIND_TEMPLATE),
         "main.js" if is_electron => return plain(ELECTRON_MAIN_TEMPLATE),

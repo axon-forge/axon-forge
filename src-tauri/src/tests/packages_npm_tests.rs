@@ -598,4 +598,42 @@ use crate::*;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn test_npmrc_strips_strict_peer_deps_and_yaml_and_is_deterministic() {
+        let dir = std::env::temp_dir().join(format!("axon_npmrc_clean_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let det = crate::templates::render_deterministic_file(&dir, "nextjs", ".npmrc", "")
+            .expect(".npmrc must be rendered deterministically");
+        assert!(det.content.contains("legacy-peer-deps=true"));
+        assert!(!det.content.contains("strict-peer-dependencies"));
+
+        std::fs::write(
+            dir.join(".npmrc"),
+            concat!(
+                "# comment\n",
+                "strict-peer-dependencies=true\n",
+                "registry=https://registry.npmjs.org/\n",
+                "vercel:\n",
+                "  buildCommand: npm run build\n",
+                "ci:\n",
+                "  installCommand: npm install\n",
+            ),
+        )
+        .unwrap();
+
+        assert!(crate::packages::ensure_legacy_peer_deps_npmrc(&dir).unwrap());
+        let cleaned = std::fs::read_to_string(dir.join(".npmrc")).unwrap();
+        assert!(!cleaned.contains("strict-peer-dependencies"), "{}", cleaned);
+        assert!(!cleaned.contains("vercel:"), "{}", cleaned);
+        assert!(!cleaned.contains("buildCommand:"), "{}", cleaned);
+        assert!(!cleaned.contains("ci:"), "{}", cleaned);
+        assert!(cleaned.contains("registry=https://registry.npmjs.org/"), "{}", cleaned);
+        assert!(cleaned.contains("legacy-peer-deps=true"), "{}", cleaned);
+        assert!(!crate::packages::ensure_legacy_peer_deps_npmrc(&dir).unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 
