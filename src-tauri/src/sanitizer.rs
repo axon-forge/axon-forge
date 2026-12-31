@@ -9159,6 +9159,44 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
             }
         }
     }
+    if out.contains("from 'recharts'") || out.contains("from \"recharts\"") {
+        if let Ok(re_rc_mixed) = regex::Regex::new(
+            r#"(?m)^([ \t]*import\s+)([A-Z][A-Za-z0-9_$]*)\s*,\s*\{\s*([^}]+?)\s*\}(\s+from\s+['"]recharts['"])"#,
+        ) {
+            out = re_rc_mixed
+                .replace_all(&out, |caps: &regex::Captures| {
+                    let prefix = &caps[1];
+                    let def_sym = caps[2].trim();
+                    let named = caps[3].trim();
+                    let suffix = &caps[4];
+                    if def_sym == "Recharts" {
+                        return caps[0].to_string();
+                    }
+                    let mut items: Vec<String> = vec![def_sym.to_string()];
+                    for part in named.split(',') {
+                        let p = part.trim();
+                        if !p.is_empty() && !items.iter().any(|x| x == p) {
+                            items.push(p.to_string());
+                        }
+                    }
+                    format!("{}{{ {} }}{}", prefix, items.join(", "), suffix)
+                })
+                .into_owned();
+        }
+        if let Ok(re_rc_solo) = regex::Regex::new(
+            r#"(?m)^([ \t]*import\s+)([A-Z][A-Za-z0-9_$]*)(\s+from\s+['"]recharts['"]\s*;?[ \t]*)\r?$"#,
+        ) {
+            out = re_rc_solo
+                .replace_all(&out, |caps: &regex::Captures| {
+                    let def_sym = caps[2].trim();
+                    if def_sym == "Recharts" {
+                        return caps[0].to_string();
+                    }
+                    format!("{}{{ {} }}{}", &caps[1], def_sym, &caps[3])
+                })
+                .into_owned();
+        }
+    }
     if out.contains("lucide-react") || out.contains("react-icons/") {
         if let Ok(re_icon_def) = regex::Regex::new(
             r#"(?m)^([ \t]*import\s+)([A-Z][A-Za-z0-9_$]*)(\s+from\s+['"](?:lucide-react|react-icons/[a-z0-9]+)['"]\s*;?[ \t]*)\r?$"#,
@@ -10092,7 +10130,102 @@ pub fn sanitize_nextjs_and_zod_hallucinations(content: &str, rel_path: &str) -> 
         out = strip_metadata_from_client_layout(&out, rel_path);
     }
 
+    // 36. Repair broken JSX conditional ternary where LLM wrote `cond && ( ... ) : ( ... )` instead of `cond ? ( ... ) : ( ... )`
+    if (low.ends_with(".tsx") || low.ends_with(".jsx")) && out.contains("&&") && out.contains(':') {
+        out = repair_jsx_and_as_ternary(&out);
+    }
+
     out
+}
+
+fn repair_jsx_and_as_ternary(code: &str) -> String {
+    let mut result = code.to_string();
+    let mut pos = 0usize;
+    while pos < result.len() {
+        let Some(rel_amp) = result[pos..].find("&&") else {
+            break;
+        };
+        let amp_start = pos + rel_amp;
+        let mut cursor = amp_start + 2;
+        let bytes = result.as_bytes();
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'(' {
+            pos = amp_start + 2;
+            continue;
+        }
+        let paren_pos = cursor;
+        let Some(close_paren) = find_balanced_delimiter_bytes(&result, paren_pos, b'(', b')') else {
+            pos = amp_start + 2;
+            continue;
+        };
+        let mut after_close = close_paren + 1;
+        while after_close < bytes.len() && bytes[after_close].is_ascii_whitespace() {
+            after_close += 1;
+        }
+        let followed_by_colon = after_close < bytes.len()
+            && bytes[after_close] == b':'
+            && (after_close + 1 >= bytes.len() || bytes[after_close + 1] != b':');
+        if !followed_by_colon {
+            pos = amp_start + 2;
+            continue;
+        }
+
+        // Walk backwards from `amp_start` to the enclosing unmatched `{` and check for an unclosed ternary `?`
+        let mut paren_depth = 0i32;
+        let mut bracket_depth = 0i32;
+        let mut brace_depth = 0i32;
+        let mut has_preceding_ternary = false;
+        let mut k = amp_start;
+        while k > 0 {
+            k -= 1;
+            let b = bytes[k];
+            match b {
+                b')' => paren_depth += 1,
+                b'(' => {
+                    if paren_depth > 0 {
+                        paren_depth -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                b']' => bracket_depth += 1,
+                b'[' => {
+                    if bracket_depth > 0 {
+                        bracket_depth -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                b'}' => brace_depth += 1,
+                b'{' => {
+                    if brace_depth > 0 {
+                        brace_depth -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                b'?' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                    let is_ternary = (k == 0 || bytes[k - 1] != b'?')
+                        && (k + 1 >= bytes.len() || !matches!(bytes[k + 1], b'?' | b'.'));
+                    if is_ternary {
+                        has_preceding_ternary = true;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !has_preceding_ternary {
+            result.replace_range(amp_start..amp_start + 2, "?");
+            pos = amp_start + 1;
+        } else {
+            pos = amp_start + 2;
+        }
+    }
+    result
 }
 
 /// Synchronizes domain models (`models/`, `shared/models/`) and `lib/api.ts` interfaces
@@ -20869,12 +21002,12 @@ fn build_industry_navbar_tsx(
     let has_brand_logo = proj_dir.join("public/logo-mark.svg").is_file();
     let logo_jsx = if has_brand_logo {
         format!(
-            "<img src=\"/logo-mark.svg\" alt=\"{}\" className=\"w-9 h-9 rounded-xl object-contain shrink-0\" />",
+            "<img src=\"/logo-mark.svg\" alt=\"{}\" className=\"w-8 h-8 rounded-lg object-contain shrink-0\" />",
             name_jsx
         )
     } else {
         format!(
-            "<div className=\"w-9 h-9 rounded-xl flex items-center justify-center {}\">\n            <svg className=\"w-5 h-5\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" strokeWidth=\"2.2\">\n              <path strokeLinecap=\"round\" strokeLinejoin=\"round\" d=\"M13 10V3L4 14h7v7l9-11h-7z\" />\n            </svg>\n          </div>",
+            "<div className=\"w-8 h-8 rounded-lg flex items-center justify-center shrink-0 {}\">\n            <svg className=\"w-4 h-4\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" strokeWidth=\"2.2\">\n              <path strokeLinecap=\"round\" strokeLinejoin=\"round\" d=\"M13 10V3L4 14h7v7l9-11h-7z\" />\n            </svg>\n          </div>",
             p.cta_cls
         )
     };
@@ -20885,7 +21018,7 @@ fn build_industry_navbar_tsx(
     let header_bg = if p.is_dark {
         "bg-slate-950/90 border-slate-800 text-slate-100"
     } else {
-        "bg-white/90 border-slate-200/80 text-slate-900"
+        "bg-white/95 border-slate-200/80 text-slate-900"
     };
     let nav_link_cls = if p.is_dark {
         "text-slate-300 hover:text-white hover:bg-slate-800"
@@ -20893,6 +21026,7 @@ fn build_industry_navbar_tsx(
         "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
     };
     let mobile_bg = if p.is_dark { "bg-slate-950 border-slate-800" } else { "bg-white border-slate-200" };
+    let divider_cls = if p.is_dark { "bg-slate-700" } else { "bg-slate-200" };
     let role_storage_key = format!("axon_active_role_{}", esc_js_single(&meta.slug));
     let default_role_js = esc_js_single(meta.roles.first().map(|s| s.as_str()).unwrap_or("MEMBER"));
     let (nav_extra_imports, nav_state_hook, account_badge_expr) = if meta.include_pricing {
@@ -20931,6 +21065,193 @@ fn build_industry_navbar_tsx(
     }
     let nav_hide_guard = build_pathname_hide_guard_line("pathname", &nav_hide_prefixes);
 
+    let brand_jsx = format!(
+        "<Link href=\"/\" prefetch={{false}} className=\"flex items-center gap-2.5 shrink-0\">\n          {}\n          <span className=\"text-[15px] lg:text-base font-extrabold tracking-tight max-w-[150px] lg:max-w-[220px] truncate\">{}</span>\n        </Link>",
+        logo_jsx, name_jsx
+    );
+
+    let cart_href = if p.kind == IndustryArchetypeKind::MarketplaceCommerce {
+        meta.domain_routes
+            .iter()
+            .find(|(r, _)| {
+                let low = r.trim().trim_end_matches('/').to_lowercase();
+                low == "/cart" || low == "/checkout" || low.starts_with("/cart/")
+            })
+            .map(|(r, _)| r.as_str())
+    } else {
+        None
+    };
+
+    let cart_icon_jsx = if let Some(chref) = cart_href {
+        format!(
+            "\n          <Link href=\"{}\" prefetch={{false}} aria-label=\"Cart\" className=\"inline-flex items-center justify-center w-9 h-9 rounded-full shrink-0 transition-colors {}\">\n            <svg className=\"w-4 h-4\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" strokeWidth=\"2\">\n              <path strokeLinecap=\"round\" strokeLinejoin=\"round\" d=\"M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z\" />\n            </svg>\n          </Link>",
+            esc_js_single(chref),
+            nav_link_cls
+        )
+    } else {
+        String::new()
+    };
+
+    let desktop_header_inner = match p.kind {
+        IndustryArchetypeKind::IndustrialEngineering | IndustryArchetypeKind::DevToolsInterop => {
+            let mono_cls = if p.kind == IndustryArchetypeKind::IndustrialEngineering {
+                "font-mono "
+            } else {
+                ""
+            };
+            let cta_jsx = if meta.has_auth_routes {
+                format!(
+                    "<Link href=\"/login\" prefetch={{false}} className=\"px-3 py-1.5 rounded-md text-[13px] font-semibold whitespace-nowrap shrink-0 {}\">Sign In</Link>",
+                    p.cta_cls
+                )
+            } else {
+                format!(
+                    "<Link href=\"/dashboard\" prefetch={{false}} className=\"px-3 py-1.5 rounded-md text-[13px] font-semibold whitespace-nowrap shrink-0 {}\">Open Console</Link>",
+                    p.cta_cls
+                )
+            };
+            format!(
+                r#"<div className="flex items-center gap-4 min-w-0">
+          {}
+          <span className="hidden md:block h-5 w-px shrink-0 {}" aria-hidden="true" />
+          <nav className="hidden md:flex items-center gap-1 shrink-0">
+            {{NAV_ITEMS.map((item) => {{
+              const active = pathname === item.href || (item.href !== '/' && pathname?.startsWith(item.href + '/'));
+              return (
+                <Link
+                  key={{item.href}}
+                  href={{item.href}}
+                  prefetch={{false}}
+                  className={{`shrink-0 {}px-2.5 py-1.5 rounded-md text-[13px] lg:text-sm font-medium whitespace-nowrap transition-colors ${{active ? '{}' : '{}'}}`}}
+                >
+                  {{item.label}}
+                </Link>
+              );
+            }})}}
+          </nav>
+        </div>
+
+        <div className="hidden md:flex items-center gap-2 shrink-0">
+          <Link href="/account" prefetch={{false}} className="px-2.5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 {}">
+            {}
+          </Link>
+          {}
+        </div>"#,
+                brand_jsx,
+                divider_cls,
+                mono_cls,
+                p.badge_cls,
+                nav_link_cls,
+                p.badge_cls,
+                account_badge_expr,
+                cta_jsx
+            )
+        }
+        IndustryArchetypeKind::CollaborativeB2B | IndustryArchetypeKind::MarketplaceCommerce => {
+            let pill_shell_cls = if p.is_dark {
+                "bg-slate-900/80 border border-slate-800"
+            } else {
+                "bg-slate-100/80 border border-slate-200/70"
+            };
+            let cta_jsx = if meta.has_auth_routes {
+                format!(
+                    "<Link href=\"/login\" prefetch={{false}} className=\"px-3.5 py-1.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 {}\">Sign In</Link>",
+                    p.cta_cls
+                )
+            } else {
+                format!(
+                    "<Link href=\"/dashboard\" prefetch={{false}} className=\"px-3.5 py-1.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 {}\">Workspace</Link>",
+                    p.cta_cls
+                )
+            };
+            format!(
+                r#"{}
+
+        <nav className="hidden md:flex items-center gap-1 shrink-0 rounded-full p-1 {}">
+          {{NAV_ITEMS.map((item) => {{
+            const active = pathname === item.href || (item.href !== '/' && pathname?.startsWith(item.href + '/'));
+            return (
+              <Link
+                key={{item.href}}
+                href={{item.href}}
+                prefetch={{false}}
+                className={{`shrink-0 px-2.5 py-1.5 rounded-full text-[13px] lg:text-sm font-medium whitespace-nowrap transition-colors ${{active ? '{}' : '{}'}}`}}
+              >
+                {{item.label}}
+              </Link>
+            );
+          }})}}
+        </nav>
+
+        <div className="hidden md:flex items-center gap-2 shrink-0">{}
+          <Link href="/account" prefetch={{false}} className="px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 {}">
+            {}
+          </Link>
+          {}
+        </div>"#,
+                brand_jsx,
+                pill_shell_cls,
+                p.badge_cls,
+                nav_link_cls,
+                cart_icon_jsx,
+                p.badge_cls,
+                account_badge_expr,
+                cta_jsx
+            )
+        }
+        IndustryArchetypeKind::FinTechLedger | IndustryArchetypeKind::HealthEdTech => {
+            let inactive_underline = if p.is_dark {
+                "border-transparent text-slate-300 hover:text-white hover:border-slate-600"
+            } else {
+                "border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300"
+            };
+            let active_underline = format!("border-current {}", p.accent_text);
+            let cta_jsx = if meta.has_auth_routes {
+                format!(
+                    "<Link href=\"/login\" prefetch={{false}} className=\"px-4 py-1.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 {}\">Sign In</Link>",
+                    p.cta_cls
+                )
+            } else {
+                format!(
+                    "<Link href=\"/dashboard\" prefetch={{false}} className=\"px-4 py-1.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 {}\">Open Portal</Link>",
+                    p.cta_cls
+                )
+            };
+            format!(
+                r#"{}
+
+        <nav className="hidden md:flex items-center gap-1 shrink-0">
+          {{NAV_ITEMS.map((item) => {{
+            const active = pathname === item.href || (item.href !== '/' && pathname?.startsWith(item.href + '/'));
+            return (
+              <Link
+                key={{item.href}}
+                href={{item.href}}
+                prefetch={{false}}
+                className={{`shrink-0 px-2.5 py-1.5 border-b-2 text-[13px] lg:text-sm font-medium whitespace-nowrap transition-colors ${{active ? '{}' : '{}'}}`}}
+              >
+                {{item.label}}
+              </Link>
+            );
+          }})}}
+        </nav>
+
+        <div className="hidden md:flex items-center gap-2.5 shrink-0">
+          <Link href="/account" prefetch={{false}} className="px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 {}">
+            {}
+          </Link>
+          {}
+        </div>"#,
+                brand_jsx,
+                active_underline,
+                inactive_underline,
+                p.badge_cls,
+                account_badge_expr,
+                cta_jsx
+            )
+        }
+    };
+
     format!(
 r#""use client";
 
@@ -20956,38 +21277,12 @@ const Navbar: React.FC<NavbarProps> = () => {{
   return (
     <header className="sticky top-0 z-50 w-full backdrop-blur-md border-b shadow-sm {}">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-        <Link href="/" prefetch={{false}} className="flex items-center gap-2.5 shrink-0">
-          {}
-          <span className="text-base lg:text-lg font-extrabold tracking-tight max-w-[175px] lg:max-w-[240px] truncate">{}</span>
-        </Link>
-
-        <nav className="hidden md:flex items-center gap-0.5 lg:gap-1 min-w-0 overflow-hidden">
-          {{NAV_ITEMS.map((item) => {{
-            const active = pathname === item.href || (item.href !== '/' && pathname?.startsWith(item.href + '/'));
-            return (
-              <Link
-                key={{item.href}}
-                href={{item.href}}
-                prefetch={{false}}
-                className={{`shrink-0 px-2.5 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${{active ? '{}' : '{}'}}`}}
-              >
-                {{item.label}}
-              </Link>
-            );
-          }})}}
-        </nav>
-
-        <div className="hidden md:flex items-center gap-2.5 shrink-0">
-          <Link href="/account" prefetch={{false}} className="px-3 py-1.5 rounded-full text-xs font-semibold {}">
-            {}
-          </Link>
-          {}
-        </div>
+        {}
 
         <button
           type="button"
           onClick={{() => setMobileOpen(!mobileOpen)}}
-          className="md:hidden inline-flex items-center justify-center p-2 rounded-lg {}"
+          className="md:hidden inline-flex items-center justify-center p-2 rounded-lg shrink-0 {}"
           aria-label="Toggle Menu"
         >
           <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -21036,23 +21331,7 @@ export default Navbar;
         nav_state_hook,
         nav_hide_guard.trim(),
         header_bg,
-        logo_jsx,
-        name_jsx,
-        p.badge_cls,
-        nav_link_cls,
-        p.badge_cls,
-        account_badge_expr,
-        if meta.has_auth_routes {
-            format!(
-                "<Link href=\"/login\" prefetch={{false}} className=\"px-3.5 py-2 rounded-xl text-sm {}\">Sign In</Link>",
-                p.cta_cls
-            )
-        } else {
-            format!(
-                "<Link href=\"/dashboard\" prefetch={{false}} className=\"px-3.5 py-2 rounded-xl text-sm {}\">Workspace</Link>",
-                p.cta_cls
-            )
-        },
+        desktop_header_inner,
         nav_link_cls,
         mobile_bg,
         nav_link_cls,
@@ -23280,7 +23559,7 @@ export default function ResourceDetailPage() {{
     }
 }
 
-fn is_low_quality_placeholder_homepage(content: &str) -> bool {
+fn is_low_quality_placeholder_homepage(content: &str, has_separate_dashboard: bool) -> bool {
     let low = content.to_lowercase();
     let placeholder_hits = [
         "step one",
@@ -23312,8 +23591,35 @@ fn is_low_quality_placeholder_homepage(content: &str) -> bool {
     .any(|ep| low.contains(*ep));
 
     let has_unstyled_h1 = content.contains("<h1>");
+    let missing_h1 = !low.contains("<h1");
+    let repeated_dummy_loops = content.matches("Array.from({ length:").count() >= 2;
+    let placeholder_comments = low.contains("content here */}")
+        || low.contains("// fetch real-time data here")
+        || (low.contains("/* add ") && low.contains(" here */"));
+    let defines_dashboard_component = content.contains("const Dashboard")
+        || content.contains("function Dashboard")
+        || content.contains("export default Dashboard");
+    let has_landing_cta_link = low.contains("href=\"/dashboard")
+        || low.contains("href='/dashboard")
+        || low.contains("href=\"/pricing")
+        || low.contains("href='/pricing")
+        || low.contains("href=\"/login")
+        || low.contains("href='/login")
+        || low.contains("href=\"/register")
+        || low.contains("href='/register");
+    let duplicate_dashboard_stub = has_separate_dashboard
+        && defines_dashboard_component
+        && (content.contains("-translate-x-full")
+            || content.contains("<h2>Dashboard Overview</h2>")
+            || !has_landing_cta_link);
 
-    placeholder_hits >= 2 || has_fake_marketing_api || has_unstyled_h1
+    placeholder_hits >= 2
+        || has_fake_marketing_api
+        || has_unstyled_h1
+        || missing_h1
+        || repeated_dummy_loops
+        || placeholder_comments
+        || duplicate_dashboard_stub
 }
 
 fn ensure_complete_service_pages_and_shell(proj_dir: &std::path::Path, meta: &ProjectServiceMeta) {
@@ -23620,11 +23926,13 @@ export default function MobileDashboardPage() {{
         c.lines().count() < 15
             && (c.contains("redirect('/dashboard')") || c.contains("redirect(\"/dashboard\")"))
     });
+    let has_separate_dashboard =
+        src_app.join("dashboard/page.tsx").is_file() || src_app.join("dashboard/page.jsx").is_file();
     let has_placeholder_home = !meta.is_desktop
         && !meta.is_mobile
         && existing_home_src
             .as_deref()
-            .map_or(false, is_low_quality_placeholder_homepage);
+            .map_or(false, |c| is_low_quality_placeholder_homepage(c, has_separate_dashboard));
     let should_write_rich_home = has_redirect_stub
         || has_placeholder_home
         || (!home_page.exists()
@@ -23885,11 +24193,20 @@ export default function DynamicWorkspaceSubpage() {{
         let _ = std::fs::write(&navbar_path, build_industry_navbar_tsx(proj_dir, meta, &nav_links));
     } else if navbar_path.is_file() {
         if let Ok(nav_src) = std::fs::read_to_string(&navbar_path) {
-            let domain_hits = meta
+            let public_domain_routes: Vec<&(String, String)> = meta
                 .domain_routes
+                .iter()
+                .filter(|(r, _)| is_public_top_nav_route(r))
+                .collect();
+            let domain_hits = public_domain_routes
                 .iter()
                 .filter(|(r, _)| nav_src.contains(r.as_str()))
                 .count();
+            let required_domain_hits = if public_domain_routes.is_empty() {
+                0
+            } else {
+                ((public_domain_routes.len() + 1) / 2).min(2).max(1)
+            };
             let gates_nav_on_user = (nav_src.contains("{user ?")
                 || nav_src.contains("{user?")
                 || nav_src.contains("{session ?")
@@ -23898,7 +24215,7 @@ export default function DynamicWorkspaceSubpage() {{
             let missing_desktop_nav = !nav_src.contains("<nav")
                 || !nav_src.contains("/dashboard")
                 || gates_nav_on_user
-                || (!meta.domain_routes.is_empty() && domain_hits < ((meta.domain_routes.len() + 1) / 2).min(meta.domain_routes.len()))
+                || domain_hits < required_domain_hits
                 || (!nav_src.contains("<Link") && !nav_src.contains("href="));
 
             let missing_service_nav = (meta.include_pricing && !nav_src.contains("/pricing"))
@@ -24270,18 +24587,128 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     sync_src_app_into_root_app_if_present(proj_dir);
 }
 
+fn is_public_top_nav_route(href: &str) -> bool {
+    let low = href.trim().trim_end_matches('/').to_lowercase();
+    if low.is_empty() || low == "/" {
+        return false;
+    }
+    if low.starts_with("/admin/") || low.starts_with("/api/") {
+        return false;
+    }
+    !matches!(
+        low.as_str(),
+        "/admin"
+            | "/admin-dashboard"
+            | "/checkout"
+            | "/login"
+            | "/register"
+            | "/forgot-password"
+            | "/reset-password"
+            | "/onboarding"
+            | "/settings"
+            | "/profile"
+            | "/account"
+            | "/pricing"
+            | "/about"
+            | "/blog"
+            | "/dashboard"
+    )
+}
+
+fn shorten_nav_label(label: &str) -> String {
+    let trimmed = label.trim();
+    if trimmed.chars().count() <= 16 {
+        return trimmed.to_string();
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() >= 2 {
+        format!("{} {}", words[0], words[1])
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn push_unique_nav_link(
+    nav_links: &mut Vec<(String, String)>,
+    seen_hrefs: &mut std::collections::HashSet<String>,
+    seen_labels: &mut std::collections::HashSet<String>,
+    href: &str,
+    label: &str,
+) -> bool {
+    if nav_links.len() >= 5 {
+        return false;
+    }
+    let hkey = href.trim().trim_end_matches('/').to_lowercase();
+    let lkey = label.trim().to_lowercase();
+    if hkey.is_empty() || lkey.is_empty() || seen_hrefs.contains(&hkey) || seen_labels.contains(&lkey) {
+        return false;
+    }
+    seen_hrefs.insert(hkey);
+    seen_labels.insert(lkey);
+    nav_links.push((href.trim().to_string(), label.trim().to_string()));
+    true
+}
+
 fn build_default_nav_links(meta: &ProjectServiceMeta) -> Vec<(String, String)> {
-    let mut nav_links: Vec<(String, String)> = vec![("/dashboard".to_string(), "Dashboard".to_string())];
-    for (r, l) in meta.domain_routes.iter().take(3) {
-        nav_links.push((r.clone(), l.clone()));
+    let mut nav_links: Vec<(String, String)> = Vec::new();
+    let mut seen_hrefs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_labels: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // 1. Primary workspace entry adapted to industry archetype
+    let catalog_route = if meta.profile.kind == IndustryArchetypeKind::MarketplaceCommerce {
+        meta.domain_routes.iter().find(|(r, _)| {
+            let low = r.trim().trim_end_matches('/').to_lowercase();
+            low == "/product-catalog" || low == "/catalog" || low == "/products"
+        })
+    } else {
+        None
+    };
+
+    if let Some((cat_href, _)) = catalog_route {
+        push_unique_nav_link(&mut nav_links, &mut seen_hrefs, &mut seen_labels, cat_href, "Explore");
+        push_unique_nav_link(&mut nav_links, &mut seen_hrefs, &mut seen_labels, "/dashboard", "Dashboard");
+    } else {
+        let workspace_label = match meta.profile.kind {
+            IndustryArchetypeKind::IndustrialEngineering => "Command",
+            IndustryArchetypeKind::FinTechLedger | IndustryArchetypeKind::DevToolsInterop => "Console",
+            IndustryArchetypeKind::MarketplaceCommerce | IndustryArchetypeKind::CollaborativeB2B => "Dashboard",
+            IndustryArchetypeKind::HealthEdTech => "Portal",
+        };
+        push_unique_nav_link(&mut nav_links, &mut seen_hrefs, &mut seen_labels, "/dashboard", workspace_label);
     }
+
+    // Reserve slots for /pricing (if enabled) and /about so neither is pushed out by the 5-link cap.
+    let reserved_tail = usize::from(meta.include_pricing) + 1;
+    let max_domain_links = 5usize
+        .saturating_sub(nav_links.len() + reserved_tail)
+        .min(2);
+
+    // 2. Up to 2 filtered public domain routes
+    let mut added_domain = 0usize;
+    for (r, l) in &meta.domain_routes {
+        if added_domain >= max_domain_links {
+            break;
+        }
+        if !is_public_top_nav_route(r) {
+            continue;
+        }
+        let short_label = shorten_nav_label(l);
+        if push_unique_nav_link(&mut nav_links, &mut seen_hrefs, &mut seen_labels, r, &short_label) {
+            added_domain += 1;
+        }
+    }
+
+    // 3. Pricing & About
     if meta.include_pricing {
-        nav_links.push(("/pricing".to_string(), "Pricing".to_string()));
+        push_unique_nav_link(&mut nav_links, &mut seen_hrefs, &mut seen_labels, "/pricing", "Pricing");
     }
-    nav_links.push(("/about".to_string(), "About".to_string()));
-    if meta.include_blog {
-        nav_links.push(("/blog".to_string(), "Blog".to_string()));
+    push_unique_nav_link(&mut nav_links, &mut seen_hrefs, &mut seen_labels, "/about", "About");
+
+    // 4. Optional Blog when there is still room within the 5-link cap
+    if meta.include_blog && nav_links.len() < 5 {
+        push_unique_nav_link(&mut nav_links, &mut seen_hrefs, &mut seen_labels, "/blog", "Blog");
     }
+
     nav_links
 }
 
@@ -27047,7 +27474,9 @@ enum Status {
             assert!(!code.contains("useUserTier"), "{} should not import useUserTier", label);
             assert!(!code.contains("Starter Plan"), "{} should not contain Starter Plan", label);
         }
-        assert!(navbar.contains("overflow-hidden"), "Navbar nav should prevent link overflow");
+        assert!(!navbar.contains("overflow-x-auto"), "Navbar must not render horizontal scrollbar");
+        assert!(!navbar.contains("overflow-hidden"), "Navbar must not clip links with overflow-hidden");
+        assert!(navbar.contains("whitespace-nowrap") && navbar.contains("truncate"), "Navbar links must stay unwrapped and brand title must truncate gracefully");
         assert!(layout.contains("WORKSPACE_ROLES"), "DashboardLayout should include schema Role Switcher");
         assert!(account.contains("WORKSPACE_ROLES"), "AccountPage should include schema Role Switcher");
         assert!(layout.contains("function NavIcon"), "DashboardLayout must emit valid TS `function NavIcon`");
@@ -28505,6 +28934,219 @@ export default function A() {
         let out_fd = sanitize_nextjs_and_zod_hallucinations(s_fd, "src/app/account/page.tsx");
         assert!(out_fd.contains("new FormData(e.currentTarget)"), "{}", out_fd);
         assert_eq!(sanitize_nextjs_and_zod_hallucinations(&out_fd, "src/app/account/page.tsx"), out_fd);
+    }
+
+    #[test]
+    fn test_v91_placeholder_dashboard_homepage_and_adaptive_navbar() {
+        // 1. Bare Dashboard stub homepage (matching cmybln3ka00052n6lxia2rjeb) upgrades when /dashboard exists
+        let dir = std::env::temp_dir().join(format!("axiom_v91_home_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/app/dashboard")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/pricing")).unwrap();
+        std::fs::create_dir_all(dir.join("src/components")).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"industrial-panel-compliance","description":"B2B SaaS platform for industrial panel compliance monitoring"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/dashboard/page.tsx"),
+            "export default function DashboardPage() { return <div>Dash</div>; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/pricing/page.tsx"),
+            "export default function PricingPage() { return <div>Pricing</div>; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/page.tsx"),
+            r#""use client";
+import { useState, useEffect } from "react";
+const Dashboard = () => {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  useEffect(() => {
+    // Fetch real-time data here
+  }, []);
+  return (
+    <div className="flex h-screen">
+      <aside className={`w-64 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`} />
+      <main>
+        <h2>Dashboard Overview</h2>
+        {/* Add dashboard overview content here */}
+        {Array.from({ length: 5 }).map((_, index) => (<div key={index}><h3>Panel {index + 1}</h3></div>))}
+        {Array.from({ length: 5 }).map((_, index) => (<div key={index}><h3>Report #{index + 1}</h3></div>))}
+      </main>
+    </div>
+  );
+};
+export default Dashboard;
+"#,
+        )
+        .unwrap();
+
+        let meta = detect_project_meta_and_profile(&dir);
+        ensure_complete_service_pages_and_shell(&dir, &meta);
+        let home_after = std::fs::read_to_string(dir.join("src/app/page.tsx")).unwrap();
+        assert!(home_after.to_lowercase().contains("<h1"), "Upgraded homepage must have <h1>:\n{}", home_after);
+        assert!(home_after.contains("openFaq"), "Upgraded homepage must have interactive FAQ:\n{}", home_after);
+        assert!(!home_after.contains("Panel {index + 1}"), "Dummy Panel loop must be replaced:\n{}", home_after);
+
+        // 2. build_default_nav_links filters internal routes, deduplicates, caps <= 5, keeps /dashboard /pricing /about
+        let mut rich_meta = meta;
+        rich_meta.include_pricing = true;
+        rich_meta.include_blog = true;
+        rich_meta.domain_routes = vec![
+            ("/admin".to_string(), "Admin".to_string()),
+            ("/admin-dashboard".to_string(), "Admin Dashboard".to_string()),
+            ("/checkout".to_string(), "Checkout".to_string()),
+            ("/compliance-monitoring".to_string(), "Compliance Monitoring Platform Overview".to_string()),
+            ("/compliance-monitoring".to_string(), "Compliance Monitoring Platform Overview".to_string()),
+            ("/image-diagnostics".to_string(), "Image Diagnostics".to_string()),
+            ("/settings".to_string(), "Settings".to_string()),
+            ("/api/health".to_string(), "Health".to_string()),
+        ];
+        let links = build_default_nav_links(&rich_meta);
+        assert!(links.len() <= 5, "Navbar links must be capped at 5: {:?}", links);
+        assert!(links.iter().any(|(h, _)| h == "/dashboard"), "Must keep /dashboard: {:?}", links);
+        assert!(links.iter().any(|(h, _)| h == "/pricing"), "Must keep /pricing: {:?}", links);
+        assert!(links.iter().any(|(h, _)| h == "/about"), "Must keep /about: {:?}", links);
+        for forbidden in ["/admin", "/admin-dashboard", "/checkout", "/settings", "/api/health"] {
+            assert!(!links.iter().any(|(h, _)| h == forbidden), "Must filter {}: {:?}", forbidden, links);
+        }
+        assert!(
+            links.iter().any(|(h, l)| h == "/compliance-monitoring" && l == "Compliance Monitoring"),
+            "Long domain label must shorten cleanly to first 2 words: {:?}",
+            links
+        );
+
+        // 3. Adaptive layouts across archetypes, no overflow-hidden on <nav>, no overflow-x-auto
+        rich_meta.profile = resolve_industry_profile_by_domain("industrial");
+        let nav_ind = build_industry_navbar_tsx(&dir, &rich_meta, &links);
+        assert!(nav_ind.contains("font-mono") && nav_ind.contains("w-px"), "Industrial navbar should use left-aligned command bar with divider + mono");
+
+        rich_meta.profile = resolve_industry_profile_by_domain("saas");
+        let nav_b2b = build_industry_navbar_tsx(&dir, &rich_meta, &links);
+        assert!(nav_b2b.contains("rounded-full p-1"), "CollaborativeB2B navbar should use centered pill container");
+
+        rich_meta.profile = resolve_industry_profile_by_domain("fintech");
+        let nav_fin = build_industry_navbar_tsx(&dir, &rich_meta, &links);
+        assert!(nav_fin.contains("border-b-2") && nav_fin.contains("border-current"), "FinTech navbar should use active bottom-border underline");
+
+        rich_meta.profile = resolve_industry_profile_by_domain("ecommerce");
+        let nav_mkt = build_industry_navbar_tsx(&dir, &rich_meta, &links);
+        assert!(nav_mkt.contains("aria-label=\"Cart\""), "Marketplace navbar should include Cart icon link when /checkout exists");
+
+        for (name, code) in [("ind", &nav_ind), ("b2b", &nav_b2b), ("fin", &nav_fin), ("mkt", &nav_mkt)] {
+            assert!(!code.contains("overflow-hidden"), "{} navbar must not have overflow-hidden", name);
+            assert!(!code.contains("overflow-x-auto"), "{} navbar must not have overflow-x-auto", name);
+            assert!(code.contains("NAV_ITEMS") && code.contains("/account") && code.contains("truncate"), "{} navbar missing essentials", name);
+            let tree = crate::ast_engine::parse_source("src/components/Navbar.tsx", code)
+                .unwrap_or_else(|| panic!("Failed to AST-parse {} navbar", name));
+            assert!(!tree.root_node().has_error(), "{} navbar AST has syntax error:\n{}", name, code);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_v91_dashboard_homepage_recharts_and_jsx_ternary_fixes() {
+        // 1. Bare Dashboard app homepage matching e2e-repro-panelguard-v91 upgrades when /dashboard exists
+        let dir = std::env::temp_dir().join(format!("axiom_v91_fix_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/app/dashboard")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app/pricing")).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"panelguard","description":"Industrial Panel Compliance Platform"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/dashboard/page.tsx"),
+            "export default function DashboardPage() { return <div>Dash</div>; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/pricing/page.tsx"),
+            "export default function PricingPage() { return <div>Pricing</div>; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/app/page.tsx"),
+            r#""use client";
+import { useState } from "react";
+const Dashboard: React.FC = () => {
+  const [panels] = useState([{ id: "1", name: "Panel A" }]);
+  return (
+    <div>
+      <header><h1 className="text-3xl font-bold">Industrial Panel Compliance Platform</h1></header>
+      <main>{panels.map((p) => <div key={p.id}>{p.name}</div>)}</main>
+    </div>
+  );
+};
+export default Dashboard;
+"#,
+        )
+        .unwrap();
+        let meta = detect_project_meta_and_profile(&dir);
+        ensure_complete_service_pages_and_shell(&dir, &meta);
+        let upgraded = std::fs::read_to_string(dir.join("src/app/page.tsx")).unwrap();
+        assert!(upgraded.contains("openFaq"), "Dashboard app root page must upgrade to rich landing:\n{}", upgraded);
+        assert!(!upgraded.contains("Panel A"), "Hardcoded Panel A must be replaced:\n{}", upgraded);
+
+        // 2. Genuine landing page with <h1> and CTA link to /dashboard must NOT be overwritten
+        let real_home = r#""use client";
+import Link from 'next/link';
+export default function HomePage() {
+  return (
+    <main>
+      <h1 className="text-4xl font-bold">PanelGuard</h1>
+      <Link href="/dashboard">Open Dashboard</Link>
+    </main>
+  );
+}
+"#;
+        std::fs::write(dir.join("src/app/page.tsx"), real_home).unwrap();
+        ensure_complete_service_pages_and_shell(&dir, &meta);
+        let kept = std::fs::read_to_string(dir.join("src/app/page.tsx")).unwrap();
+        assert!(kept.contains("Open Dashboard") && !kept.contains("openFaq"), "Genuine landing page must be preserved:\n{}", kept);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 3. Recharts default imports -> named imports (idempotent)
+        let rc_mixed = "import BarChart, { Bar, XAxis, YAxis, Tooltip, Legend } from 'recharts';\nexport const C = BarChart;\n";
+        let rc_mixed_out = sanitize_nextjs_and_zod_hallucinations(rc_mixed, "src/app/dashboard/page.tsx");
+        assert!(
+            rc_mixed_out.contains("import { BarChart, Bar, XAxis, YAxis, Tooltip, Legend } from 'recharts';"),
+            "{}",
+            rc_mixed_out
+        );
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&rc_mixed_out, "src/app/dashboard/page.tsx"), rc_mixed_out);
+
+        let rc_solo = "import LineChart from 'recharts';\nexport const L = LineChart;\n";
+        let rc_solo_out = sanitize_nextjs_and_zod_hallucinations(rc_solo, "src/app/dashboard/page.tsx");
+        assert!(rc_solo_out.contains("import { LineChart } from 'recharts';"), "{}", rc_solo_out);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&rc_solo_out, "src/app/dashboard/page.tsx"), rc_solo_out);
+
+        // 4. JSX conditional `cond && ( ... ) : ( ... )` -> `cond ? ( ... ) : ( ... )` (idempotent, preserves valid ternary)
+        let broken_jsx = r#"export default function D({ kpiData }: any) {
+  return (
+    <div>
+      {((kpiData as any)?.recentAudits?.length ?? 0) > 0 && (
+        <>
+          <div />
+        </>
+      ) : (
+        <p>No data</p>
+      )}
+    </div>
+  );
+}
+"#;
+        let fixed_jsx = sanitize_nextjs_and_zod_hallucinations(broken_jsx, "src/app/dashboard/page.tsx");
+        assert!(fixed_jsx.contains("((kpiData as any)?.recentAudits?.length ?? 0) > 0 ? ("), "{}", fixed_jsx);
+        assert_eq!(sanitize_nextjs_and_zod_hallucinations(&fixed_jsx, "src/app/dashboard/page.tsx"), fixed_jsx);
+
+        let valid_ternary = "export default function D({ flag, a, b, c }: any) {\n  return <div>{flag ? a && (b) : c}</div>;\n}\n";
+        let valid_out = sanitize_nextjs_and_zod_hallucinations(valid_ternary, "src/app/dashboard/page.tsx");
+        assert!(valid_out.contains("{flag ? a && (b) : c}"), "Valid ternary must remain untouched:\n{}", valid_out);
     }
 }
 
